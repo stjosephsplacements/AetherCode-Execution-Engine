@@ -86,8 +86,10 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		slog.Error("sse: get event log failed", "job_id", safeJobID, "err", err)
 	}
 
-	seen, replay := resume(events, lastEventID)
-	hasTerminal := false
+	seen, replay, hasTerminal := resume(events, lastEventID)
+	if hasTerminal {
+		replay = nil
+	}
 	for _, evt := range replay {
 		if !seen.admit(evt.ID) {
 			continue
@@ -96,8 +98,10 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		flusher.Flush()
+		// The stream contract ends at the first VERDICT.
 		if evt.IsTerminal() {
 			hasTerminal = true
+			break
 		}
 	}
 

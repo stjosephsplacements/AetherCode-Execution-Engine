@@ -80,9 +80,9 @@ async fn run_socket(socket: WebSocket, st: AppState, job_id: String, last_event_
         Vec::new()
     });
 
-    let (mut seen, missed) = Delivered::resume(&events, &last_event_id);
-    let mut terminal = false;
-    for ev in missed {
+    let (mut seen, missed, finished) = Delivered::resume(&events, &last_event_id);
+    let mut terminal = finished;
+    for ev in missed.iter().take_while(|_| !finished) {
         if !seen.admit(&ev.id) {
             continue;
         }

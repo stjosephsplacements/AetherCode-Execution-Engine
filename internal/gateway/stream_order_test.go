@@ -16,7 +16,7 @@ import (
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/queue"
 )
 
-// An event ID starts with the publishing process's start time, so the QUEUED
+// An event ID starts with a per-process epoch, so the QUEUED
 // event of a newer gateway sorts after everything an older worker publishes.
 // Delivery must not depend on that order.
 
@@ -116,6 +116,42 @@ func TestHandleStream_ResumesByLogPosition(t *testing.T) {
 			t.Fatalf("event = %s, want %s", got, want)
 		}
 	}
+}
+
+func expectEnd(ctx context.Context, t *testing.T, events <-chan eventlog.Event) {
+	t.Helper()
+	select {
+	case evt, ok := <-events:
+		if ok {
+			t.Fatalf("unexpected %s after the verdict", evt.Type)
+		}
+	case <-ctx.Done():
+		t.Fatal("stream stayed open")
+	}
+}
+
+func TestHandleStream_ReplayEndsAtTheVerdict(t *testing.T) {
+	s := newOrderStack(t, func(h *Handler) http.HandlerFunc { return h.HandleStream })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	s.publish(t, "100-1", eventlog.EventVerdict)
+	s.publish(t, "100-2", eventlog.EventRunning)
+	events := s.sse(ctx, t, "")
+	if got := nextType(ctx, t, events); got != eventlog.EventVerdict {
+		t.Fatalf("event = %s, want VERDICT", got)
+	}
+	expectEnd(ctx, t, events)
+}
+
+func TestHandleStream_ClosesWhenTheClientHasTheVerdict(t *testing.T) {
+	s := newOrderStack(t, func(h *Handler) http.HandlerFunc { return h.HandleStream })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	s.publish(t, "200-1", eventlog.EventQueued)
+	s.publish(t, "100-1", eventlog.EventVerdict)
+	expectEnd(ctx, t, s.sse(ctx, t, s.jobID+":100-1"))
 }
 
 func TestHandleWS_DeliversEventsFromAnOlderProcess(t *testing.T) {

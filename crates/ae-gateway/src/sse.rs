@@ -201,10 +201,10 @@ pub async fn stream(
         tracing::error!(job_id, error = %e, "sse: get event log failed");
         Vec::new()
     });
-    let (mut seen, missed) = Delivered::resume(&events, &last_event_id);
+    let (mut seen, missed, finished) = Delivered::resume(&events, &last_event_id);
     let mut replay = Vec::new();
-    let mut terminal = false;
-    for ev in missed {
+    let mut terminal = finished;
+    for ev in missed.iter().take_while(|_| !finished) {
         if !seen.admit(&ev.id) {
             continue;
         }

@@ -76,8 +76,10 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 		slog.Error("ws: get event log failed", "job_id", safeJobID, "err", err)
 	}
 
-	seen, replay := resume(events, lastEventID)
-	hasTerminal := false
+	seen, replay, hasTerminal := resume(events, lastEventID)
+	if hasTerminal {
+		replay = nil
+	}
 	for _, evt := range replay {
 		if !seen.admit(evt.ID) {
 			continue
@@ -85,8 +87,10 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 		if !wsSendEvent(ctx, conn, evt) {
 			return
 		}
+		// The stream contract ends at the first VERDICT.
 		if evt.IsTerminal() {
 			hasTerminal = true
+			break
 		}
 	}
 	if hasTerminal {

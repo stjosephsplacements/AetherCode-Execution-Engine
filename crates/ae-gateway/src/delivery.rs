@@ -15,21 +15,22 @@ pub(crate) struct Delivered(HashSet<String>);
 impl Delivered {
     /// Splits a job's log at the client's `Last-Event-ID`: what comes up to and including
     /// it the client has, the rest is returned to be replayed. An ID that is not in the
-    /// log (trimmed or expired) replays the whole log.
-    pub(crate) fn resume<'a>(log: &'a [Event], last_event_id: &str) -> (Self, &'a [Event]) {
+    /// log (trimmed or expired) replays the whole log. The flag means the client already
+    /// has the VERDICT, so there is nothing left to stream.
+    pub(crate) fn resume<'a>(log: &'a [Event], last_event_id: &str) -> (Self, &'a [Event], bool) {
         let mut seen = Self::default();
         if last_event_id.is_empty() {
-            return (seen, log);
+            return (seen, log, false);
         }
         seen.admit(last_event_id);
         let Some(at) = log.iter().position(|e| e.id == last_event_id) else {
-            return (seen, log);
+            return (seen, log, false);
         };
         let (had, rest) = log.split_at(at + 1);
         for ev in had {
             seen.admit(&ev.id);
         }
-        (seen, rest)
+        (seen, rest, had.iter().any(Event::is_terminal))
     }
 
     /// Records `id` and reports whether it still has to be sent.
@@ -64,7 +65,8 @@ mod tests {
     #[test]
     fn resumes_from_the_place_in_the_log() {
         let events = log(&["j:200-1", "j:100-1", "j:100-2"]);
-        let (mut seen, rest) = Delivered::resume(&events, "j:100-1");
+        let (mut seen, rest, finished) = Delivered::resume(&events, "j:100-1");
+        assert!(!finished);
         assert_eq!(rest.len(), 1);
         assert_eq!(rest[0].id, "j:100-2");
         assert!(!seen.admit("j:200-1"));
@@ -72,9 +74,18 @@ mod tests {
     }
 
     #[test]
+    fn a_client_holding_the_verdict_is_finished() {
+        let mut events = log(&["j:200-1", "j:100-1"]);
+        events[1].kind = EventType::Verdict;
+        let (_, rest, finished) = Delivered::resume(&events, "j:100-1");
+        assert!(finished);
+        assert!(rest.is_empty());
+    }
+
+    #[test]
     fn an_unknown_id_replays_the_whole_log() {
         let events = log(&["j:200-1", "j:100-1"]);
-        let (mut seen, rest) = Delivered::resume(&events, "j:1-1");
+        let (mut seen, rest, _) = Delivered::resume(&events, "j:1-1");
         assert_eq!(rest.len(), 2);
         assert!(!seen.admit("j:1-1"));
     }

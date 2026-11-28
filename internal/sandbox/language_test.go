@@ -76,8 +76,8 @@ func TestKotlinCompileUsesConstrainedJVM(t *testing.T) {
 			t.Fatalf("kotlin compile args %q missing %q", cmd.Args, want)
 		}
 	}
-	if cmd.ProcLimit < 128 {
-		t.Fatalf("kotlin CompileProc=%d, want >= 128", cmd.ProcLimit)
+	if cmd.ProcLimit != 128 {
+		t.Fatalf("kotlin CompileProc=%d, want 128", cmd.ProcLimit)
 	}
 	if !slices.Contains(cmd.Env, "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64") {
 		t.Fatalf("kotlin compile env missing JAVA_HOME: %q", cmd.Env)
