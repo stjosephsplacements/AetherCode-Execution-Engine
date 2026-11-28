@@ -679,7 +679,7 @@ async fn observer_sees_every_job_end_once() {
         [
             "stage:claim",
             "started",
-            "compiled:cpp:false",
+            "compiled:cpp:Miss",
             "stage:run",
             "stage:persist",
             "stage:publish",
