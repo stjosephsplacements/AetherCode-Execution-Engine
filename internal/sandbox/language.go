@@ -209,12 +209,24 @@ var Languages = map[string]LangConfig{
 		MinRunMem:   134_217_728,
 	},
 	"kotlin": {
-		Compiled:    true,
-		CompileArgs: []string{"/usr/bin/kotlinc", "/w/Main.kt", "-include-runtime", "-d", "/w/Main.jar"},
-		CompileEnv:  []string{"PATH=/usr/bin:/bin", "KOTLIN_HOME=/usr/share/kotlin"},
+		Compiled: true,
+		// -J flags constrain the kotlinc JVM the same way javac does; without
+		// SerialGC the compiler exhausts ProcLimit and go-judge reports OLE.
+		CompileArgs: []string{
+			"/usr/bin/kotlinc",
+			"-J-XX:TieredStopAtLevel=1",
+			"-J-XX:+UseSerialGC",
+			"-J-Xshare:auto",
+			"-J-Xmx512m",
+			"/w/Main.kt",
+			"-include-runtime",
+			"-d",
+			"/w/Main.jar",
+		},
+		CompileEnv:  []string{"PATH=/usr/bin:/bin", "KOTLIN_HOME=/usr/share/kotlin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64", "HOME=/tmp"},
 		CompileCPU:  20_000_000_000,
 		CompileMem:  1_073_741_824,
-		CompileProc: 50,
+		CompileProc: 128,
 		SourcePath:  "/w/Main.kt",
 		BinaryPath:  "/w/Main.jar",
 		RunArgs:     []string{"/usr/bin/java", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xshare:auto", "-jar", "/w/Main.jar"},

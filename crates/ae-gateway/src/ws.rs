@@ -2,8 +2,9 @@
 //! subscribe semantics; each message is JSON matching the SSE `data:` payload.
 
 use crate::auth::Identity;
+use crate::delivery::Delivered;
 use crate::handlers::{AppState, verify_token};
-use crate::sse::{LOOKUP_TIMEOUT, SSE_HEARTBEAT, SSE_MAX_LIFETIME, not_after, plain_error};
+use crate::sse::{LOOKUP_TIMEOUT, SSE_HEARTBEAT, SSE_MAX_LIFETIME, plain_error};
 use ae_core::eventlog::{Event, EventType};
 use axum::Extension;
 use axum::body::Bytes;
@@ -79,16 +80,15 @@ async fn run_socket(socket: WebSocket, st: AppState, job_id: String, last_event_
         Vec::new()
     });
 
-    let mut sent_up_to = String::new();
-    let mut terminal = false;
-    for ev in &events {
-        if not_after(&ev.id, &last_event_id) {
+    let (mut seen, missed, finished) = Delivered::resume(&events, &last_event_id);
+    let mut terminal = finished;
+    for ev in missed.iter().take_while(|_| !finished) {
+        if !seen.admit(&ev.id) {
             continue;
         }
         if send_event(&mut sink, ev).await.is_err() {
             return;
         }
-        sent_up_to.clone_from(&ev.id);
         if ev.is_terminal() {
             terminal = true;
             break;
@@ -111,7 +111,7 @@ async fn run_socket(socket: WebSocket, st: AppState, job_id: String, last_event_
     loop {
         tokio::select! {
             () = &mut deadline => {
-                if let Some(ev) = deadline_event(&st, &job_id, &last_event_id, &sent_up_to).await {
+                if let Some(ev) = deadline_event(&st, &job_id, &mut seen).await {
                     let _ = send_event(&mut sink, &ev).await;
                 }
                 break;
@@ -131,10 +131,9 @@ async fn run_socket(socket: WebSocket, st: AppState, job_id: String, last_event_
                 let Some(ev) = ev else {
                     break;
                 };
-                if not_after(&ev.id, &sent_up_to) || not_after(&ev.id, &last_event_id) {
+                if !seen.admit(&ev.id) {
                     continue;
                 }
-                sent_up_to.clone_from(&ev.id);
                 if send_event(&mut sink, &ev).await.is_err() {
                     break;
                 }
@@ -156,26 +155,16 @@ async fn send_event(
     sink.send(Message::Text(text.into())).await.map_err(|_| ())
 }
 
-async fn deadline_event(
-    st: &AppState,
-    job_id: &str,
-    last_event_id: &str,
-    sent_up_to: &str,
-) -> Option<Event> {
+async fn deadline_event(st: &AppState, job_id: &str, seen: &mut Delivered) -> Option<Event> {
     let q = &st.queue;
     let latest = tokio::time::timeout(LOOKUP_TIMEOUT, q.replay(job_id))
         .await
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
-    if let Some(ev) = latest
-        .iter()
-        .find(|e| e.is_terminal() && !not_after(&e.id, sent_up_to))
-    {
-        if not_after(&ev.id, last_event_id) {
-            return None;
-        }
-        return Some(ev.clone());
+    if let Some(ev) = latest.iter().find(|e| e.is_terminal()) {
+        // `None` when the client already has it.
+        return seen.admit(&ev.id).then(|| ev.clone());
     }
     if let Ok(Ok(Some(sub))) =
         tokio::time::timeout(LOOKUP_TIMEOUT, st.db.get_submission(job_id)).await
@@ -211,16 +200,4 @@ async fn deadline_event(
         _ => tracing::warn!(job_id, "ws: failed to persist timeout event"),
     }
     Some(ev)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sse::compare_event_ids;
-    use std::cmp::Ordering;
-
-    #[test]
-    fn reuses_sse_event_id_ordering() {
-        assert_eq!(compare_event_ids("j:1-2", "j:1-10"), Ordering::Less);
-    }
 }

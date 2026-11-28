@@ -246,7 +246,14 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 				return compileOutcome{}, err
 			}
 			if compileResult.Status != sandbox.StatusAccepted {
-				return compileOutcome{failed: true, stderr: compileResult.Files["stderr"]}, nil
+				stderr := compileResult.Files["stderr"]
+				if stderr == "" {
+					stderr = compileResult.Files["stdout"]
+				}
+				if stderr == "" && compileResult.Error != "" {
+					stderr = compileResult.Error
+				}
+				return compileOutcome{failed: true, stderr: stderr}, nil
 			}
 			compiledID := firstFileID(compileResult.FileIDs)
 			if compiledID == "" {

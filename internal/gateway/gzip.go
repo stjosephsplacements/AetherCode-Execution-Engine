@@ -19,7 +19,7 @@ func GzipDecompressMiddleware(next http.Handler) http.Handler {
 			http.Error(w, `{"error":"invalid gzip body"}`, http.StatusBadRequest)
 			return
 		}
-		defer gr.Close()
+		defer func() { _ = gr.Close() }()
 		r.Body = gr
 		r.Header.Del("Content-Encoding")
 		r.Header.Del("Content-Length")

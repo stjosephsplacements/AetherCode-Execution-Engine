@@ -76,18 +76,21 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 		slog.Error("ws: get event log failed", "job_id", safeJobID, "err", err)
 	}
 
-	hasTerminal := false
-	replayedUpTo := ""
-	for _, evt := range events {
-		if lastEventID != "" && compareEventIDs(evt.ID, lastEventID) <= 0 {
+	seen, replay, hasTerminal := resume(events, lastEventID)
+	if hasTerminal {
+		replay = nil
+	}
+	for _, evt := range replay {
+		if !seen.admit(evt.ID) {
 			continue
 		}
 		if !wsSendEvent(ctx, conn, evt) {
 			return
 		}
-		replayedUpTo = evt.ID
+		// The stream contract ends at the first VERDICT.
 		if evt.IsTerminal() {
 			hasTerminal = true
+			break
 		}
 	}
 	if hasTerminal {
@@ -102,21 +105,15 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-deadline.C:
-			if wsSendDeadlineVerdict(ctx, h, conn, parsedJobID, safeJobID, lastEventID, replayedUpTo) {
-				return
-			}
+			wsSendDeadlineVerdict(ctx, h, conn, parsedJobID, safeJobID, seen)
 			return
 		case evt, ok := <-eventCh:
 			if !ok {
 				return
 			}
-			if replayedUpTo != "" && compareEventIDs(evt.ID, replayedUpTo) <= 0 {
+			if !seen.admit(evt.ID) {
 				continue
 			}
-			if lastEventID != "" && compareEventIDs(evt.ID, lastEventID) <= 0 {
-				continue
-			}
-			replayedUpTo = evt.ID
 			if !wsSendEvent(ctx, conn, evt) {
 				return
 			}
@@ -130,13 +127,9 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 					if !ok {
 						break drainLoop
 					}
-					if replayedUpTo != "" && compareEventIDs(nextEvt.ID, replayedUpTo) <= 0 {
+					if !seen.admit(nextEvt.ID) {
 						continue
 					}
-					if lastEventID != "" && compareEventIDs(nextEvt.ID, lastEventID) <= 0 {
-						continue
-					}
-					replayedUpTo = nextEvt.ID
 					if !wsSendEvent(ctx, conn, nextEvt) {
 						return
 					}
@@ -183,20 +176,17 @@ func wsSendEvent(ctx context.Context, conn *websocket.Conn, evt eventlog.Event) 
 	return true
 }
 
-func wsSendDeadlineVerdict(ctx context.Context, h *Handler, conn *websocket.Conn, parsedJobID uuid.UUID, safeJobID, lastEventID, replayedUpTo string) bool {
+func wsSendDeadlineVerdict(ctx context.Context, h *Handler, conn *websocket.Conn, parsedJobID uuid.UUID, safeJobID string, seen delivered) {
 	checkCtx, checkCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	latestEvents, _ := h.pubsub.GetEventLog(checkCtx, safeJobID)
 	checkCancel()
 	for _, evt := range latestEvents {
 		if evt.IsTerminal() {
-			if replayedUpTo != "" && compareEventIDs(evt.ID, replayedUpTo) <= 0 {
-				continue
-			}
-			if lastEventID != "" && compareEventIDs(evt.ID, lastEventID) <= 0 {
-				return true
+			if !seen.admit(evt.ID) {
+				return
 			}
 			wsSendEvent(ctx, conn, evt)
-			return true
+			return
 		}
 	}
 
@@ -210,7 +200,7 @@ func wsSendDeadlineVerdict(ctx context.Context, h *Handler, conn *websocket.Conn
 			})
 			wsSendEvent(ctx, conn, dbEvt)
 			dbCancel()
-			return true
+			return
 		}
 	}
 	dbCancel()
@@ -225,5 +215,4 @@ func wsSendDeadlineVerdict(ctx context.Context, h *Handler, conn *websocket.Conn
 	}
 	pubCancel()
 	wsSendEvent(ctx, conn, timeoutEvt)
-	return true
 }

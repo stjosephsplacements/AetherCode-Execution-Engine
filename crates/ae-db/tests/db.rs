@@ -92,11 +92,11 @@ async fn migrate_is_idempotent() {
     e.db.migrate().await.unwrap();
     assert_eq!(
         scalar_i64(&e.db, "SELECT count(*) FROM schema_version").await,
-        8
+        9
     );
     assert_eq!(
         scalar_i64(&e.db, "SELECT max(version)::bigint FROM schema_version").await,
-        8
+        9
     );
 }
 
@@ -136,11 +136,11 @@ async fn concurrent_migrate_serialises_on_advisory_lock() {
     // A racing runner would hit the unique index on schema_version or re-run a migration.
     assert_eq!(
         scalar_i64(&db, "SELECT count(*) FROM schema_version").await,
-        8
+        9
     );
     assert_eq!(
         scalar_i64(&db, "SELECT count(DISTINCT version) FROM schema_version").await,
-        8
+        9
     );
 }
 
@@ -183,7 +183,7 @@ async fn migrates_a_database_already_migrated_by_go() {
         .fetch_all(db.pool())
         .await
         .unwrap();
-    assert_eq!(versions, (1..=8).collect::<Vec<_>>());
+    assert_eq!(versions, (1..=9).collect::<Vec<_>>());
     assert_eq!(
         scalar_i64(
             &db,
@@ -545,13 +545,13 @@ async fn app_pool_falls_back_to_main_pool_without_url() {
     let e = env().await;
     assert_eq!(
         scalar_i64(&Db::clone(&e.db), "SELECT count(*) FROM schema_version").await,
-        8
+        9
     );
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM schema_version")
         .fetch_one(e.db.app_pool())
         .await
         .unwrap();
-    assert_eq!(n, 8);
+    assert_eq!(n, 9);
 }
 
 #[test]

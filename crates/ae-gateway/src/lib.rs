@@ -4,6 +4,7 @@
 
 pub mod admission;
 pub mod auth;
+mod delivery;
 pub mod handlers;
 pub mod metrics;
 pub mod middleware;

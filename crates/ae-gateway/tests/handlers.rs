@@ -661,7 +661,11 @@ async fn livez_readyz_and_metrics() {
     // The worker hook feeds the job metrics and the admission drain rate.
     let obs = st.state.worker_observer();
     obs.job_started();
-    obs.compiled("cpp", Duration::from_millis(5), ae_core::observe::CompileCacheSource::Miss);
+    obs.compiled(
+        "cpp",
+        Duration::from_millis(5),
+        ae_core::observe::CompileCacheSource::Miss,
+    );
     obs.stage("run", Duration::from_millis(5));
     obs.job_finished(
         "cpp",
