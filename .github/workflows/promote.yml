@@ -76,21 +76,23 @@ jobs:
             exit 0
           fi
 
-          # Close any stale open PR for this pair, then open a fresh one.
-          existing="$(gh pr list --repo "$REPO" --state open \
+          # An open PR for this pair is the one to merge. Never close it: creating
+          # a replacement fails when Actions may not open pull requests, which
+          # would leave the work with no PR at all.
+          prnum="$(gh pr list --repo "$REPO" --state open \
             --base "$DST" --head "$SRC" \
-            --json number --jq '.[].number' | head -n1 || true)"
-          [ -n "${existing}" ] && {
-            echo "  closing stale PR #${existing}"
-            gh pr close "$existing" --repo "$REPO" || true
-          }
-
-          url="$(gh pr create --repo "$REPO" \
-            --base "$DST" --head "$SRC" \
-            --title "promote: ${SRC} -> ${DST}" \
-            --body "Automatic promotion of \`${SRC}\` into \`${DST}\` — CI passed.")"
-          prnum="${url##*/}"
-          echo "  opened PR #${prnum}"
+            --json number --jq '.[].number' | head -n1)"
+          if [ -z "${prnum}" ]; then
+            if ! url="$(gh pr create --repo "$REPO" \
+              --base "$DST" --head "$SRC" \
+              --title "promote: ${SRC} -> ${DST}" \
+              --body "Automatic promotion of \`${SRC}\` into \`${DST}\` — CI passed.")"; then
+              echo "::warning::Could not open a PR for ${SRC} -> ${DST}; open one by hand"
+              exit 0
+            fi
+            prnum="${url##*/}"
+          fi
+          echo "  using PR #${prnum}"
 
           # Wait (up to ~20 min) for the PR's checks to go green.
           for i in $(seq 1 60); do
@@ -109,7 +111,7 @@ jobs:
           done
 
           echo "  merging PR #${prnum}"
-          gh pr merge "$prnum" --repo "$REPO" --merge
+          gh pr merge "$prnum" --repo "$REPO" --squash
           echo "  merged ${SRC} -> ${DST}"
 
   # ── development → production (human gate) ───────────────────────────────────
@@ -150,10 +152,13 @@ jobs:
               echo "  PR #${existing} already open for ${src} -> ${dst}"
               return 0
             fi
-            url="$(gh pr create --repo "$REPO" \
+            if ! url="$(gh pr create --repo "$REPO" \
               --base "$dst" --head "$src" \
               --title "promote: ${src} -> ${dst}" \
-              --body "Automatic promotion of \`${src}\` to \`${dst}\`. **Requires an approving review from an org member before merge.**")"
+              --body "Automatic promotion of \`${src}\` to \`${dst}\`. **Requires an approving review from an org member before merge.**")"; then
+              echo "::warning::Could not open a PR for ${src} -> ${dst}; open one by hand"
+              return 0
+            fi
             echo "  opened ${url}"
           }
 
