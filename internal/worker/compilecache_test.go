@@ -29,7 +29,7 @@ func TestCompileCacheHitAndMiss(t *testing.T) {
 }
 
 func TestCompileCacheExpiry(t *testing.T) {
-	c := newCompileCache(10 * time.Millisecond, nil)
+	c := newCompileCache(10*time.Millisecond, nil)
 	key := compileCacheKey("python", "print(1)")
 
 	c.put(key, "file-xyz")
@@ -51,7 +51,7 @@ func TestCompileCacheDisabledWhenZeroTTL(t *testing.T) {
 }
 
 func TestCompileCacheEvictExpired(t *testing.T) {
-	c := newCompileCache(10 * time.Millisecond, nil)
+	c := newCompileCache(10*time.Millisecond, nil)
 	c.put(compileCacheKey("a", "1"), "f1")
 	c.put(compileCacheKey("b", "2"), "f2")
 

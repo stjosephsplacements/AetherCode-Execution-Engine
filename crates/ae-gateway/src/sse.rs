@@ -4,6 +4,7 @@
 //! stream, so a client disconnect drops it at once.
 
 use crate::auth::Identity;
+use crate::delivery::Delivered;
 use crate::handlers::{AppState, verify_token};
 use ae_core::eventlog::{Event, EventType};
 use ae_queue::Subscription;
@@ -12,7 +13,6 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -46,49 +46,18 @@ pub(crate) fn plain_error(status: StatusCode, json: &str) -> Response {
         .into_response()
 }
 
-fn parse_suffix(id: &str) -> (i64, i64) {
-    let Some(i) = id.rfind(':') else {
-        return (0, 0);
-    };
-    let suffix = &id[i + 1..];
-    match suffix.split_once('-') {
-        Some((e, s)) => (e.parse().unwrap_or(0), s.parse().unwrap_or(0)),
-        None => (0, suffix.parse().unwrap_or(0)),
-    }
-}
-
-/// Orders event ids `"<job>:<epoch>-<seq>"` (or legacy `"<job>:<seq>"`) by epoch, then seq.
-#[must_use]
-pub fn compare_event_ids(a: &str, b: &str) -> Ordering {
-    parse_suffix(a).cmp(&parse_suffix(b))
-}
-
-pub(crate) fn not_after(id: &str, mark: &str) -> bool {
-    !mark.is_empty() && compare_event_ids(id, mark) != Ordering::Greater
-}
-
 /// Live part of one stream.
 struct Live {
     st: AppState,
     job_id: String,
     sub: Option<Subscription>,
-    last_event_id: String,
-    sent_up_to: String,
+    seen: Delivered,
     deadline: Pin<Box<Sleep>>,
     heartbeat: Interval,
     done: bool,
 }
 
 impl Live {
-    /// Skips events the client already has; records the newest one sent.
-    fn admit(&mut self, ev: &Event) -> bool {
-        if not_after(&ev.id, &self.sent_up_to) || not_after(&ev.id, &self.last_event_id) {
-            return false;
-        }
-        self.sent_up_to.clone_from(&ev.id);
-        true
-    }
-
     async fn next_frame(&mut self) -> Option<Vec<u8>> {
         if self.done {
             return None;
@@ -111,7 +80,7 @@ impl Live {
                         self.done = true;
                         break Some(RECONNECT_FRAME.to_vec());
                     };
-                    if !self.admit(&ev) {
+                    if !self.seen.admit(&ev.id) {
                         continue;
                     }
                     if ev.is_terminal() {
@@ -138,14 +107,9 @@ impl Live {
             .ok()
             .and_then(Result::ok)
             .unwrap_or_default();
-        if let Some(ev) = latest
-            .iter()
-            .find(|e| e.is_terminal() && !not_after(&e.id, &self.sent_up_to))
-        {
-            if not_after(&ev.id, &self.last_event_id) {
-                return None;
-            }
-            return Some(ev.marshal_sse());
+        if let Some(ev) = latest.iter().find(|e| e.is_terminal()) {
+            // `None` when the client already has it.
+            return self.seen.admit(&ev.id).then(|| ev.marshal_sse());
         }
         if let Ok(Ok(Some(sub))) =
             tokio::time::timeout(LOOKUP_TIMEOUT, self.st.db.get_submission(&self.job_id)).await
@@ -237,15 +201,14 @@ pub async fn stream(
         tracing::error!(job_id, error = %e, "sse: get event log failed");
         Vec::new()
     });
+    let (mut seen, missed, finished) = Delivered::resume(&events, &last_event_id);
     let mut replay = Vec::new();
-    let mut sent_up_to = String::new();
-    let mut terminal = false;
-    for ev in &events {
-        if not_after(&ev.id, &last_event_id) {
+    let mut terminal = finished;
+    for ev in missed.iter().take_while(|_| !finished) {
+        if !seen.admit(&ev.id) {
             continue;
         }
         replay.extend_from_slice(&ev.marshal_sse());
-        sent_up_to.clone_from(&ev.id);
         // The stream contract ends at the first VERDICT; later log entries are not sent.
         if ev.is_terminal() {
             terminal = true;
@@ -263,8 +226,7 @@ pub async fn stream(
             st,
             job_id,
             sub,
-            last_event_id,
-            sent_up_to,
+            seen,
             deadline: Box::pin(tokio::time::sleep(SSE_MAX_LIFETIME)),
             heartbeat: tokio::time::interval_at(Instant::now() + SSE_HEARTBEAT, SSE_HEARTBEAT),
             done: false,
@@ -294,22 +256,4 @@ pub async fn stream(
         body,
     )
         .into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn event_ids_order_by_epoch_then_seq() {
-        assert_eq!(compare_event_ids("j:1-2", "j:1-10"), Ordering::Less);
-        assert_eq!(compare_event_ids("j:2-1", "j:1-10"), Ordering::Greater);
-        assert_eq!(compare_event_ids("j:1-3", "j:1-3"), Ordering::Equal);
-        assert_eq!(
-            compare_event_ids("j:5", "j:1-1"),
-            Ordering::Less,
-            "legacy ids have epoch 0"
-        );
-        assert_eq!(compare_event_ids("nocolon", "j:0-0"), Ordering::Equal);
-    }
 }
