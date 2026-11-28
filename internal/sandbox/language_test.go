@@ -67,6 +67,23 @@ func TestBuildCompileCmdWithoutDefaults(t *testing.T) {
 	}
 }
 
+// kotlinc inherits a JVM that exceeds the sandbox proc budget unless SerialGC
+// and tiered-stop flags are passed through -J, matching javac.
+func TestKotlinCompileUsesConstrainedJVM(t *testing.T) {
+	cmd := BuildCompileCmd(Languages["kotlin"], "fun main(){}")
+	for _, want := range []string{"-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1", "-J-Xmx512m"} {
+		if !slices.Contains(cmd.Args, want) {
+			t.Fatalf("kotlin compile args %q missing %q", cmd.Args, want)
+		}
+	}
+	if cmd.ProcLimit < 128 {
+		t.Fatalf("kotlin CompileProc=%d, want >= 128", cmd.ProcLimit)
+	}
+	if !slices.Contains(cmd.Env, "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64") {
+		t.Fatalf("kotlin compile env missing JAVA_HOME: %q", cmd.Env)
+	}
+}
+
 // No allowed caller flag may repeat a default: rustc fails with "Option
 // 'edition' given more than once" when --edition appears twice.
 func TestBuildCompileCmdNeverRepeatsAllowedFlag(t *testing.T) {

@@ -155,9 +155,9 @@ hello = '''
 fun main() { println("hello") }
 '''
 [languages.kotlin.compile_cmd]
-args = ["/usr/bin/kotlinc", "/w/Main.kt", "-include-runtime", "-d", "/w/Main.jar"]
-env = ["PATH=/usr/bin:/bin", "KOTLIN_HOME=/usr/share/kotlin"]
-limits = { cpu = 20_000_000_000, memory = 1_073_741_824, procs = 50 }
+args = ["/usr/bin/kotlinc", "-J-XX:TieredStopAtLevel=1", "-J-XX:+UseSerialGC", "-J-Xshare:auto", "-J-Xmx512m", "/w/Main.kt", "-include-runtime", "-d", "/w/Main.jar"]
+env = ["PATH=/usr/bin:/bin", "KOTLIN_HOME=/usr/share/kotlin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64", "HOME=/tmp"]
+limits = { cpu = 20_000_000_000, memory = 1_073_741_824, procs = 128 }
 [languages.kotlin.execute_cmd]
 args = ["/usr/bin/java", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xshare:auto", "-jar", "/w/Main.jar"]
 env = ["PATH=/usr/bin:/bin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64"]
