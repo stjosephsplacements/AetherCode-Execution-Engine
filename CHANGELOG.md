@@ -7,6 +7,15 @@ and uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Verdicts dropped between replicas** — the SSE and WebSocket streams compared
+  event IDs, which start with the publishing process's start time, to skip
+  repeats. A run queued by a newer replica and judged by an older one had its
+  live events, the `VERDICT` included, discarded; the stream hung for 5 minutes
+  and then reported no test results. Streams now skip only IDs already sent, and
+  `Last-Event-ID` resumes from that event's place in the job's log.
+
 ### Added
 
 - **Reclaimer jitter** — the queue reclaimer now waits a random 0–30s between

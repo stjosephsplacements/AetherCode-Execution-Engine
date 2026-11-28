@@ -1,0 +1,154 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+
+	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/eventlog"
+	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/queue"
+)
+
+// An event ID starts with the publishing process's start time, so the QUEUED
+// event of a newer gateway sorts after everything an older worker publishes.
+// Delivery must not depend on that order.
+
+type orderStack struct {
+	ps     *queue.PubSub
+	jobID  string
+	server *httptest.Server
+}
+
+func newOrderStack(t *testing.T, handler func(*Handler) http.HandlerFunc) orderStack {
+	t.Helper()
+	_, rdb := newTestRedis(t)
+	ps := queue.NewPubSub(rdb)
+	jobID := uuid.NewString()
+	if err := rdb.Set(context.Background(), streamTokenKeyPrefix+jobID, "token", time.Minute).Err(); err != nil {
+		t.Fatalf("store stream token: %v", err)
+	}
+	h := &Handler{rdb: rdb, pubsub: ps}
+	server := httptest.NewServer(handler(h))
+	t.Cleanup(server.Close)
+	return orderStack{ps: ps, jobID: jobID, server: server}
+}
+
+func (s orderStack) publish(t *testing.T, suffix string, typ eventlog.EventType) {
+	t.Helper()
+	evt := eventlog.Event{ID: s.jobID + ":" + suffix, JobID: s.jobID, Type: typ}
+	if err := s.ps.PublishEvent(context.Background(), evt); err != nil {
+		t.Fatalf("publish %s: %v", typ, err)
+	}
+}
+
+func (s orderStack) url() string { return s.server.URL + "?job_id=" + s.jobID + "&stream_token=token" }
+
+func (s orderStack) sse(ctx context.Context, t *testing.T, lastEventID string) <-chan eventlog.Event {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url(), nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	if lastEventID != "" {
+		req.Header.Set("Last-Event-ID", lastEventID)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET stream: %v", err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	events := make(chan eventlog.Event, 16)
+	go readSSE(ctx, resp.Body, events)
+	return events
+}
+
+func nextType(ctx context.Context, t *testing.T, events <-chan eventlog.Event) eventlog.EventType {
+	t.Helper()
+	select {
+	case evt, ok := <-events:
+		if !ok {
+			t.Fatal("stream closed early")
+		}
+		return evt.Type
+	case <-ctx.Done():
+		t.Fatal("no event arrived")
+	}
+	return ""
+}
+
+func TestHandleStream_DeliversEventsFromAnOlderProcess(t *testing.T) {
+	s := newOrderStack(t, func(h *Handler) http.HandlerFunc { return h.HandleStream })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	s.publish(t, "200-1", eventlog.EventQueued)
+	events := s.sse(ctx, t, "")
+	if got := nextType(ctx, t, events); got != eventlog.EventQueued {
+		t.Fatalf("first event = %s, want QUEUED", got)
+	}
+	s.publish(t, "100-1", eventlog.EventRunning)
+	s.publish(t, "100-2", eventlog.EventVerdict)
+	for _, want := range []eventlog.EventType{eventlog.EventRunning, eventlog.EventVerdict} {
+		if got := nextType(ctx, t, events); got != want {
+			t.Fatalf("event = %s, want %s", got, want)
+		}
+	}
+}
+
+func TestHandleStream_ResumesByLogPosition(t *testing.T) {
+	s := newOrderStack(t, func(h *Handler) http.HandlerFunc { return h.HandleStream })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	s.publish(t, "200-1", eventlog.EventQueued)
+	s.publish(t, "100-1", eventlog.EventRunning)
+	s.publish(t, "100-2", eventlog.EventVerdict)
+	events := s.sse(ctx, t, s.jobID+":200-1")
+	for _, want := range []eventlog.EventType{eventlog.EventRunning, eventlog.EventVerdict} {
+		if got := nextType(ctx, t, events); got != want {
+			t.Fatalf("event = %s, want %s", got, want)
+		}
+	}
+}
+
+func TestHandleWS_DeliversEventsFromAnOlderProcess(t *testing.T) {
+	s := newOrderStack(t, func(h *Handler) http.HandlerFunc { return h.HandleWS })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	s.publish(t, "200-1", eventlog.EventQueued)
+	conn, resp, err := websocket.Dial(ctx, strings.Replace(s.url(), "http://", "ws://", 1), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close() //nolint:errcheck // best-effort: test response body
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "") //nolint:errcheck // best-effort: test teardown
+
+	read := func() eventlog.EventType {
+		_, payload, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		var evt eventlog.Event
+		if err := json.Unmarshal(payload, &evt); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return evt.Type
+	}
+	if got := read(); got != eventlog.EventQueued {
+		t.Fatalf("first event = %s, want QUEUED", got)
+	}
+	s.publish(t, "100-2", eventlog.EventVerdict)
+	if got := read(); got != eventlog.EventVerdict {
+		t.Fatalf("event = %s, want VERDICT", got)
+	}
+}
