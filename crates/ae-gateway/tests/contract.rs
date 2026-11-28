@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 fn spec() -> Value {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../api/openapi.yaml");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/openapi.yaml");
     let text = std::fs::read_to_string(path).expect("read api/openapi.yaml");
     let y: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
     serde_json::to_value(y).unwrap()

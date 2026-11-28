@@ -45,6 +45,7 @@ jobs:
     # Only run when CI was green AND the source is a feature/topic branch.
     if: >-
       github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.head_repository.full_name == github.repository
       && !contains(fromJson('["development","production"]'),
                    github.event.workflow_run.head_branch)
     runs-on: ubuntu-latest
@@ -76,21 +77,31 @@ jobs:
             exit 0
           fi
 
-          # Close any stale open PR for this pair, then open a fresh one.
-          existing="$(gh pr list --repo "$REPO" --state open \
+          # An open PR for this pair is the one to merge. Never close it: creating
+          # a replacement fails when Actions may not open pull requests, which
+          # would leave the work with no PR at all.
+          # Only a branch of this repository: a fork may use the same name.
+          prnum="$(gh pr list --repo "$REPO" --state open \
             --base "$DST" --head "$SRC" \
-            --json number --jq '.[].number' | head -n1 || true)"
-          [ -n "${existing}" ] && {
-            echo "  closing stale PR #${existing}"
-            gh pr close "$existing" --repo "$REPO" || true
-          }
-
-          url="$(gh pr create --repo "$REPO" \
-            --base "$DST" --head "$SRC" \
-            --title "promote: ${SRC} -> ${DST}" \
-            --body "Automatic promotion of \`${SRC}\` into \`${DST}\` — CI passed.")"
-          prnum="${url##*/}"
-          echo "  opened PR #${prnum}"
+            --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not) | .number][0] // empty' || true)"
+          if [ -z "${prnum}" ]; then
+            if ! url="$(gh pr create --repo "$REPO" \
+              --base "$DST" --head "$SRC" \
+              --title "promote: ${SRC} -> ${DST}" \
+              --body "Automatic promotion of \`${SRC}\` into \`${DST}\` — CI passed." 2>&1)"; then
+              echo "${url}"
+              # Not being allowed to open PRs is a repository setting; anything else fails the run.
+              if printf '%s' "${url}" | grep -q 'not permitted to create'; then
+                echo "::warning::Could not open a PR for ${SRC} -> ${DST}; open one by hand"
+                exit 0
+              fi
+              exit 1
+            fi
+            url="$(printf '%s\n' "${url}" | tail -n1)"
+            prnum="${url##*/}"
+          fi
+          echo "  using PR #${prnum}"
 
           # Wait (up to ~20 min) for the PR's checks to go green.
           for i in $(seq 1 60); do
@@ -109,7 +120,7 @@ jobs:
           done
 
           echo "  merging PR #${prnum}"
-          gh pr merge "$prnum" --repo "$REPO" --merge
+          gh pr merge "$prnum" --repo "$REPO" --squash
           echo "  merged ${SRC} -> ${DST}"
 
   # ── development → production (human gate) ───────────────────────────────────
@@ -150,10 +161,17 @@ jobs:
               echo "  PR #${existing} already open for ${src} -> ${dst}"
               return 0
             fi
-            url="$(gh pr create --repo "$REPO" \
+            if ! url="$(gh pr create --repo "$REPO" \
               --base "$dst" --head "$src" \
               --title "promote: ${src} -> ${dst}" \
-              --body "Automatic promotion of \`${src}\` to \`${dst}\`. **Requires an approving review from an org member before merge.**")"
+              --body "Automatic promotion of \`${src}\` to \`${dst}\`. **Requires an approving review from an org member before merge.**" 2>&1)"; then
+              echo "${url}"
+              if printf '%s' "${url}" | grep -q 'not permitted to create'; then
+                echo "::warning::Could not open a PR for ${src} -> ${dst}; open one by hand"
+                return 0
+              fi
+              return 1
+            fi
             echo "  opened ${url}"
           }
 

@@ -70,7 +70,7 @@ func TestGzipResponseMiddleware_JSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer gr.Close()
+	defer gr.Close() //nolint:errcheck // best-effort: test teardown
 	out, _ := io.ReadAll(gr)
 	if string(out) != `{"a":1}` {
 		t.Fatalf("got %q", out)

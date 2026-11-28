@@ -4,8 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,19 +86,22 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		slog.Error("sse: get event log failed", "job_id", safeJobID, "err", err)
 	}
 
-	hasTerminal := false
-	replayedUpTo := ""
-	for _, evt := range events {
-		if lastEventID != "" && compareEventIDs(evt.ID, lastEventID) <= 0 {
+	seen, replay, hasTerminal := resume(events, lastEventID)
+	if hasTerminal {
+		replay = nil
+	}
+	for _, evt := range replay {
+		if !seen.admit(evt.ID) {
 			continue
 		}
 		if _, err := w.Write(evt.MarshalSSE()); err != nil { //nolint:gosec // G705: server-computed SSE payload (json.Marshal HTML-escapes it); the stream is machine-readable, not user-controlled HTML
 			return
 		}
 		flusher.Flush()
-		replayedUpTo = evt.ID
+		// The stream contract ends at the first VERDICT.
 		if evt.IsTerminal() {
 			hasTerminal = true
+			break
 		}
 	}
 
@@ -124,11 +125,7 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 			checkCancel()
 			for _, evt := range latestEvents {
 				if evt.IsTerminal() {
-					// Skip events already sent during replay or live streaming.
-					if replayedUpTo != "" && compareEventIDs(evt.ID, replayedUpTo) <= 0 {
-						continue
-					}
-					if lastEventID != "" && compareEventIDs(evt.ID, lastEventID) <= 0 {
+					if !seen.admit(evt.ID) {
 						// client already has this event
 						return
 					}
@@ -187,13 +184,9 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 				flusher.Flush()
 				return
 			}
-			if replayedUpTo != "" && compareEventIDs(evt.ID, replayedUpTo) <= 0 {
+			if !seen.admit(evt.ID) {
 				continue
 			}
-			if lastEventID != "" && compareEventIDs(evt.ID, lastEventID) <= 0 {
-				continue
-			}
-			replayedUpTo = evt.ID
 			if _, err := w.Write(evt.MarshalSSE()); err != nil { //nolint:gosec // G705: server-computed SSE payload (json.Marshal HTML-escapes it); the stream is machine-readable, not user-controlled HTML
 				return
 			}
@@ -210,13 +203,9 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 					if !ok {
 						break drainLoop
 					}
-					if replayedUpTo != "" && compareEventIDs(nextEvt.ID, replayedUpTo) <= 0 {
+					if !seen.admit(nextEvt.ID) {
 						continue
 					}
-					if lastEventID != "" && compareEventIDs(nextEvt.ID, lastEventID) <= 0 {
-						continue
-					}
-					replayedUpTo = nextEvt.ID
 					if _, err := w.Write(nextEvt.MarshalSSE()); err != nil { //nolint:gosec // G705: server-computed SSE payload
 						return
 					}
@@ -231,43 +220,4 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
-}
-
-// compareEventIDs compares two event IDs of the form "jobID:epoch-seq".
-// Returns -1, 0, or 1.
-func compareEventIDs(a, b string) int {
-	aEpoch, aSeq := parseEventSuffix(a)
-	bEpoch, bSeq := parseEventSuffix(b)
-
-	if aEpoch != bEpoch {
-		if aEpoch < bEpoch {
-			return -1
-		}
-		return 1
-	}
-	if aSeq != bSeq {
-		if aSeq < bSeq {
-			return -1
-		}
-		return 1
-	}
-	return 0
-}
-
-func parseEventSuffix(id string) (int64, int64) {
-	// Format: "jobID:epoch-seq" or legacy "jobID:seq"
-	idx := strings.LastIndex(id, ":")
-	if idx < 0 {
-		return 0, 0
-	}
-	suffix := id[idx+1:]
-
-	if dash := strings.Index(suffix, "-"); dash >= 0 {
-		epoch, _ := strconv.ParseInt(suffix[:dash], 10, 64)
-		seq, _ := strconv.ParseInt(suffix[dash+1:], 10, 64)
-		return epoch, seq
-	}
-
-	seq, _ := strconv.ParseInt(suffix, 10, 64)
-	return 0, seq
 }

@@ -8,7 +8,7 @@ use axum::routing::{delete, get, post};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use testcontainers::runners::AsyncRunner;
@@ -191,12 +191,18 @@ impl FakeJudge {
     }
 }
 
+/// A port no other caller in this process gets. Asking the system for port 0 can hand
+/// the same one out twice before the engine binds it, so ports come from a counter
+/// below the ephemeral range, skipping any that are taken.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let offset = std::process::id().wrapping_mul(97) + NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = 20_000 + u16::try_from(offset % 10_000).unwrap();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 pub struct Engine {
