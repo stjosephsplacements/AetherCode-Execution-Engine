@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"strconv"
@@ -38,11 +39,14 @@ func TestMain(m *testing.M) {
 		tcpostgres.BasicWaitStrategies(),
 	)
 	if err != nil {
-		// Docker unavailable or image pull failed — skip gracefully.
-		if strings.Contains(err.Error(), "Cannot connect") ||
-			strings.Contains(err.Error(), "docker") ||
-			strings.Contains(err.Error(), "no such host") {
-			os.Exit(0) // all tests skipped
+		// Docker unavailable or image pull failed: skip. The library words
+		// this differently across versions, so ignore case.
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "cannot connect") ||
+			strings.Contains(msg, "docker") ||
+			strings.Contains(msg, "no such host") {
+			fmt.Fprintln(os.Stderr, "skipping database tests:", err)
+			os.Exit(0)
 		}
 		// Unexpected error — fail loudly.
 		panic("testcontainers: " + err.Error())
