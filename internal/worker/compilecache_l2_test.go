@@ -37,7 +37,9 @@ func TestCompileCache_L2Hit(t *testing.T) {
 	t.Parallel()
 	mr, c := testCompileCacheRedis(t)
 	key := compileCacheKey("go", "package main\nfunc main(){}")
-	mr.Set(compileCacheRedisPrefix+key, "file-l2")
+	if err := mr.Set(compileCacheRedisPrefix+key, "file-l2"); err != nil {
+		t.Fatal(err)
+	}
 
 	var runs atomic.Int32
 	out, tier, err := c.compile(context.Background(), key, func() (compileOutcome, error) {

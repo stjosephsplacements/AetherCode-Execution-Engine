@@ -105,7 +105,10 @@ func TestHandleWS_ReplaysTerminalEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "")
+	if resp.Body != nil {
+		defer resp.Body.Close() //nolint:errcheck // best-effort: test response body
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "") //nolint:errcheck // best-effort: test teardown
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("upgrade status=%d", resp.StatusCode)
 	}
