@@ -64,6 +64,9 @@ func (s orderStack) sse(ctx context.Context, t *testing.T, lastEventID string) <
 		t.Fatalf("GET stream: %v", err)
 	}
 	t.Cleanup(func() { _ = resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET stream status = %d, want 200", resp.StatusCode)
+	}
 	events := make(chan eventlog.Event, 16)
 	go readSSE(ctx, resp.Body, events)
 	return events
@@ -124,6 +127,10 @@ func expectEnd(ctx context.Context, t *testing.T, events <-chan eventlog.Event) 
 	case evt, ok := <-events:
 		if ok {
 			t.Fatalf("unexpected %s after the verdict", evt.Type)
+		}
+		// The channel also closes when the test gives up on an open stream.
+		if ctx.Err() != nil {
+			t.Fatal("stream stayed open")
 		}
 	case <-ctx.Done():
 		t.Fatal("stream stayed open")
