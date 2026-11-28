@@ -81,10 +81,15 @@ jobs:
           # a replacement fails when Actions may not open pull requests, which
           # would leave the work with no PR at all.
           # Only a branch of this repository: a fork may use the same name.
-          prnum="$(gh pr list --repo "$REPO" --state open \
+          found="$(gh pr list --repo "$REPO" --state open \
             --base "$DST" --head "$SRC" \
-            --json number,isCrossRepository \
-            --jq '[.[] | select(.isCrossRepository | not) | .number][0] // empty' || true)"
+            --json number,isCrossRepository,isDraft \
+            --jq '[.[] | select(.isCrossRepository | not)][0] // empty | "\(.number) \(.isDraft)"' || true)"
+          read -r prnum draft <<<"${found}" || true
+          if [ "${draft:-}" = "true" ]; then
+            echo "  PR #${prnum} is a draft; leaving it"
+            exit 0
+          fi
           if [ -z "${prnum}" ]; then
             if ! url="$(gh pr create --repo "$REPO" \
               --base "$DST" --head "$SRC" \
@@ -104,6 +109,7 @@ jobs:
           echo "  using PR #${prnum}"
 
           # Wait (up to ~20 min) for the PR's checks to go green.
+          green=""
           for i in $(seq 1 60); do
             out="$(gh pr checks "$prnum" --repo "$REPO" 2>/dev/null || true)"
             pending="$(printf '%s\n' "$out" | grep -cE 'pending|in_progress|queued' || true)"
@@ -114,10 +120,16 @@ jobs:
                 echo "::error::CI red on PR #${prnum} — leaving for a human"
                 exit 1
               fi
+              green=1
               break
             fi
             sleep 20
           done
+
+          if [ -z "${green}" ]; then
+            echo "::error::Checks on PR #${prnum} did not finish in time; not merging"
+            exit 1
+          fi
 
           echo "  merging PR #${prnum}"
           gh pr merge "$prnum" --repo "$REPO" --squash
