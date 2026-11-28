@@ -300,7 +300,11 @@ pub async fn run(s: Settings) -> Result<(), String> {
     if !shadow && cfg.db_retention_days > 0 {
         sup.adopt(
             "retention pruner",
-            crate::retention::spawn_retention_pruner(db.clone(), cfg.db_retention_days, token.clone()),
+            crate::retention::spawn_retention_pruner(
+                db.clone(),
+                cfg.db_retention_days,
+                token.clone(),
+            ),
         );
     }
     // Shared by the debug listener's /readyz and, when there is one, the gateway's.

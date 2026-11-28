@@ -89,7 +89,11 @@ async fn hit_after_miss_and_ttl_expiry() {
         .get_or_compile(key("a"), async { Ok(FileId("f2".into())) })
         .await
         .unwrap();
-    assert_eq!(source, CompileCacheSource::Miss, "an expired entry is a miss");
+    assert_eq!(
+        source,
+        CompileCacheSource::Miss,
+        "an expired entry is a miss"
+    );
     assert_eq!(f3.id(), &FileId("f2".into()));
     settle().await;
     assert_eq!(*sb.deleted.lock().unwrap(), vec![FileId("f1".into())]);
@@ -129,7 +133,11 @@ async fn zero_ttl_compiles_every_time_and_releases_each_file() {
             })
             .await
             .unwrap();
-        assert_eq!(source, CompileCacheSource::Miss, "a disabled cache reported a hit");
+        assert_eq!(
+            source,
+            CompileCacheSource::Miss,
+            "a disabled cache reported a hit"
+        );
         drop(f);
     }
     assert_eq!(runs.load(Ordering::SeqCst), 3);
@@ -172,7 +180,11 @@ async fn identical_concurrent_jobs_compile_once() {
         .get_or_compile(key("same"), async { Ok(FileId("x".into())) })
         .await
         .unwrap();
-    assert_ne!(source, CompileCacheSource::Miss, "a later job hits the cache");
+    assert_ne!(
+        source,
+        CompileCacheSource::Miss,
+        "a later job hits the cache"
+    );
 }
 
 #[tokio::test]
@@ -207,7 +219,11 @@ async fn a_source_that_does_not_compile_is_shared_but_not_cached() {
         .get_or_compile(key("bad"), async { Ok(FileId("fixed".into())) })
         .await
         .unwrap();
-    assert_eq!(source, CompileCacheSource::Miss, "a failed compile must not be cached");
+    assert_eq!(
+        source,
+        CompileCacheSource::Miss,
+        "a failed compile must not be cached"
+    );
 }
 
 #[tokio::test]

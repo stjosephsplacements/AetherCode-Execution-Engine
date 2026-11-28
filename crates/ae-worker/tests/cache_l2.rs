@@ -32,7 +32,12 @@ fn key(s: &str) -> CacheKey {
 #[tokio::test]
 async fn l1_hit() {
     let sb = Arc::new(FakeSandbox::default());
-    let c = CompileCache::new(sb.clone() as Arc<dyn Sandbox>, Duration::from_secs(60), 1 << 30, None);
+    let c = CompileCache::new(
+        sb.clone() as Arc<dyn Sandbox>,
+        Duration::from_secs(60),
+        1 << 30,
+        None,
+    );
     let k = key("int main(){}");
     c.get_or_compile(k.clone(), async { Ok(FileId("l1".into())) })
         .await

@@ -78,8 +78,18 @@ async fn logs_never_contain_path_query_or_credentials() {
         out.contains("webhook attempt failed"),
         "expected failure log line"
     );
-    let leaked = ["SECRET", "token", "user:pass", "pass@", "/hook/private", "s3cret"]
-        .iter()
-        .any(|s| out.contains(s));
-    assert!(!leaked, "callback path, query or credentials appeared in logs");
+    let leaked = [
+        "SECRET",
+        "token",
+        "user:pass",
+        "pass@",
+        "/hook/private",
+        "s3cret",
+    ]
+    .iter()
+    .any(|s| out.contains(s));
+    assert!(
+        !leaked,
+        "callback path, query or credentials appeared in logs"
+    );
 }
