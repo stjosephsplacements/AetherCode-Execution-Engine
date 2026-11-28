@@ -39,12 +39,14 @@ func TestMain(m *testing.M) {
 		tcpostgres.BasicWaitStrategies(),
 	)
 	if err != nil {
-		// Docker unavailable or image pull failed: skip. The library words
-		// this differently across versions, so ignore case.
+		// Docker unavailable or image pull failed: skip, except in GitHub CI,
+		// which has Docker and must run these tests. The library words the
+		// error differently across versions, so ignore case.
 		msg := strings.ToLower(err.Error())
-		if strings.Contains(msg, "cannot connect") ||
-			strings.Contains(msg, "docker") ||
-			strings.Contains(msg, "no such host") {
+		if os.Getenv("GITHUB_ACTIONS") == "" &&
+			(strings.Contains(msg, "cannot connect") ||
+				strings.Contains(msg, "docker") ||
+				strings.Contains(msg, "no such host")) {
 			fmt.Fprintln(os.Stderr, "skipping database tests:", err)
 			os.Exit(0)
 		}
