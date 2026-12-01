@@ -23,7 +23,4 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Lint api/openapi.yaml
-        uses: redocly/redocly-cli-action@v1
-        with:
-          command: lint
-          arguments: api/openapi.yaml
+        run: npx --yes @redocly/cli@latest lint api/openapi.yaml
