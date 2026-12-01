@@ -1,0 +1,44 @@
+.github/workflows/ci.yml
+  h_05a82d06d5f9e3 35,40,70,90,95,101,115,119,124,131,145,149,155
+.github/workflows/dependabot-auto-merge.yml
+  h_05a82d06d5f9e3 7,12-14
+.github/workflows/fuzz.yml
+  h_05a82d06d5f9e3 26,31
+.github/workflows/infra-lint.yml
+  h_05a82d06d5f9e3 32,36,46,54,65,69,74,79,89
+.github/workflows/labeler.yml
+  h_05a82d06d5f9e3 14,19-21,23
+.github/workflows/links.yml
+  h_05a82d06d5f9e3 30,34,44,48
+.github/workflows/openapi.yml
+  h_05a82d06d5f9e3 23
+.github/workflows/pr-ci-quick-benchmark.yml
+  h_05a82d06d5f9e3 22,27
+.github/workflows/release.yml
+  h_05a82d06d5f9e3 10,19-23,28,34,40,43,46,53,62
+.github/workflows/rust.yml
+  h_05a82d06d5f9e3 42,50,82
+.github/workflows/sbom.yml
+  h_05a82d06d5f9e3 19,25-27,29,34,41,48,56
+.github/workflows/scorecard.yml
+  h_05a82d06d5f9e3 24,29,36,43
+.github/workflows/secrets-scan.yml
+  h_05a82d06d5f9e3 12,18-20,23,29
+.github/workflows/security.yml
+  h_05a82d06d5f9e3 24,29,48,53,64,78,95
+.github/workflows/stale.yml
+  h_05a82d06d5f9e3 11,16-18,20
+.github/workflows/welcome.yml
+  h_05a82d06d5f9e3 9,15-17,19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0eaf2efdff23b2dd7c758d27b141fd98e09e32a0",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
