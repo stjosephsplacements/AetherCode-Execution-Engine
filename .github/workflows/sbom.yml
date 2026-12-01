@@ -41,10 +41,10 @@ jobs:
           path: sbom.spdx.json
           retention-days: 14
 
-      - name: Scan SBOM with Grype
+      - name: Scan repository with Grype
         uses: anchore/scan-action@v6
         with:
-          sbom: sbom.spdx.json
+          path: .
           output-format: sarif
           output-file: grype.sarif
           fail-build: false
