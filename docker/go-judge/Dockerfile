@@ -41,6 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get purge -y --auto-remove curl unzip \
     && kotlinc -version \
     && PG_BIN="$(dirname "$(find /usr/lib/postgresql -name initdb | head -n 1)")" \
+    && mkdir -p /opt/pg-template && chown postgres:postgres /opt/pg-template \
     && su -s /bin/sh postgres -c "${PG_BIN}/initdb -D /opt/pg-template --auth=trust --no-sync" \
     && chmod -R a+rX /opt/pg-template \
     && mariadb-install-db --datadir=/opt/mysql-template --auth-root-authentication-method=normal --skip-test-db \
