@@ -33,3 +33,16 @@ jobs:
         with:
           args: --verbose --no-progress --exclude-path 'third_party' '**/*.md'
           fail: true
+
+  codespell:
+    name: Codespell (Docs & Comments)
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check spelling
+        uses: codespell-project/actions-codespell@v2
+        with:
+          skip: .git,target,third_party,go.sum,Cargo.lock,crates/ae-core/testdata,docs/assets
+          check_filenames: false
+          only_warn: true
