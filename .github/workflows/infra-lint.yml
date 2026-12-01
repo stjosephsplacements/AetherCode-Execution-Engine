@@ -1,0 +1,73 @@
+name: Infra & Config Lint
+
+on:
+  push:
+    branches: [development, production]
+    paths:
+      - ".github/workflows/**"
+      - "Dockerfile*"
+      - "docker/**"
+      - "deploy/**"
+  pull_request:
+    branches: [development, production]
+    paths:
+      - ".github/workflows/**"
+      - "Dockerfile*"
+      - "docker/**"
+      - "deploy/**"
+
+concurrency:
+  group: infra-lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    name: Actionlint (Workflows)
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run actionlint
+        uses: rhysd/actionlint@v1.7.7
+
+  hadolint:
+    name: Hadolint (Dockerfiles)
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Lint Dockerfiles
+        uses: hadolint/hadolint-action@v3.2.0
+        with:
+          dockerfile: Dockerfile
+      - name: Lint Dockerfile.rs
+        uses: hadolint/hadolint-action@v3.2.0
+        with:
+          dockerfile: Dockerfile.rs
+      - name: Lint docker/go-judge/Dockerfile
+        uses: hadolint/hadolint-action@v3.2.0
+        with:
+          dockerfile: docker/go-judge/Dockerfile
+
+  kubeconform:
+    name: Kubeconform (K8s & Kustomize)
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install kustomize & kubeconform
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh | bash
+          sudo mv kustomize /usr/local/bin/
+          curl -fsSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz
+          sudo mv kubeconform /usr/local/bin/
+      - name: Validate base and overlays
+        run: |
+          set -euo pipefail
+          for dir in deploy/k8s deploy/k8s-overlays/rust deploy/k8s-overlays/rust-shadow deploy/k8s-overlays/rust-gvisor deploy/k8s-overlays/campus-production; do
+            echo "Validating $dir..."
+            kustomize build "$dir" | kubeconform -strict -ignore-missing-schemas -summary
+          done
