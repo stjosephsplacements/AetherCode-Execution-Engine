@@ -1,0 +1,55 @@
+name: PR Policy
+
+# Enforces repository contribution and branching rules without checking out
+# untrusted PR code (safe for fork PRs):
+#   1. All contributor PRs must target `development`.
+#      `production` only accepts `development` (promotion) or same-repo `hotfix/*`.
+#   2. PR titles must follow Conventional Commits for clean changelog & release notes.
+#   3. Dependabot PRs are bypassed so dependabot-auto-merge works uninterrupted.
+
+on:
+  pull_request_target:
+    branches: [development, production]
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  branch-policy:
+    name: Target Branch Policy
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Enforce development-first PR flow
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [ "$BASE_REF" = "production" ]; then
+            if [ "$SAME_REPO" = "true" ] && { [ "$HEAD_REF" = "development" ] || [[ "$HEAD_REF" == hotfix/* ]]; }; then
+              echo "Allowed production target from same-repo '$HEAD_REF'."
+              exit 0
+            fi
+            echo "::error::PRs to 'production' are restricted to 'development' promotions or same-repo 'hotfix/*' branches. Please change your base branch to 'development'."
+            exit 1
+          fi
+          echo "Target branch '$BASE_REF' is valid."
+
+  pr-title:
+    name: Conventional PR Title
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate PR title format
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|promote|release)(\([a-zA-Z0-9._/-]+\))?!?: .+'
+          if [[ "$PR_TITLE" =~ $pattern ]]; then
+            echo "PR title is valid: $PR_TITLE"
+          else
+            echo "::error::PR title '$PR_TITLE' must follow Conventional Commits (e.g. 'feat(worker): add timeout guard' or 'fix: handle nil stream')."
+            exit 1
+          fi
