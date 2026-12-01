@@ -1,0 +1,57 @@
+name: SBOM & Grype Scan
+
+on:
+  push:
+    branches: [development, production]
+    paths:
+      - "go.mod"
+      - "go.sum"
+      - "Cargo.lock"
+      - ".github/workflows/sbom.yml"
+  schedule:
+    - cron: "30 4 * * 1" # Weekly Monday 04:30 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: sbom-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  sbom-grype:
+    name: Syft SBOM + Grype Scan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@v0.20.0
+        with:
+          path: .
+          format: spdx-json
+          output-file: sbom.spdx.json
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-spdx
+          path: sbom.spdx.json
+          retention-days: 14
+
+      - name: Scan SBOM with Grype
+        uses: anchore/scan-action@v6
+        with:
+          sbom: sbom.spdx.json
+          output-format: sarif
+          output-file: grype.sarif
+          fail-build: false
+
+      - name: Upload Grype SARIF
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('grype.sarif') != ''
+        with:
+          sarif_file: grype.sarif
+          category: grype
