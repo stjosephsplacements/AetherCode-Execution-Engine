@@ -1,0 +1,18 @@
+.editorconfig
+  h_05a82d06d5f9e3 1-22
+.github/workflows/links.yml
+  h_05a82d06d5f9e3 1-35
+.github/workflows/sbom.yml
+  h_05a82d06d5f9e3 1-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa4f41cc8865fa8439e96cce70c5a60d10d2f970",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}

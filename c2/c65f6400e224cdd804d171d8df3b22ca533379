@@ -1,0 +1,18 @@
+.github/workflows/infra-lint.yml
+  h_05a82d06d5f9e3 36-58
+.github/workflows/links.yml
+  h_05a82d06d5f9e3 36-48
+.github/workflows/welcome.yml
+  h_05a82d06d5f9e3 1-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c2c65f6400e224cdd804d171d8df3b22ca533379",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}

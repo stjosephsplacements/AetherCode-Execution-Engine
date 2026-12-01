@@ -1,0 +1,22 @@
+Cargo.toml
+  h_05a82d06d5f9e3 8
+LICENSE
+  h_05a82d06d5f9e3 1-201
+NOTICE
+  h_05a82d06d5f9e3 5-15
+README.md
+  h_05a82d06d5f9e3 16,25,739,741
+api/openapi.yaml
+  h_05a82d06d5f9e3 30-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "750d70a30e1f342a988f5a2bf264154774d9bfbc",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
