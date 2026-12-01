@@ -42,13 +42,10 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v7
-      - name: Run zizmor
-        uses: zizmorcore/zizmor-action@v1
-        with:
-          inputs: .github/workflows
-          format: sarif
-          fail-on-error: false
-          online-audits: false
+      - name: Install and run zizmor
+        run: |
+          python3 -m pip install --quiet zizmor
+          zizmor --format sarif --no-exit-codes .github/workflows > zizmor.sarif
       - name: Upload zizmor SARIF
         uses: github/codeql-action/upload-sarif@v4
         if: always() && hashFiles('zizmor.sarif') != ''
