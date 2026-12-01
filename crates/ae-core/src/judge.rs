@@ -48,6 +48,10 @@ fn next_effective_line(s: &[u8], offset: usize) -> Option<(usize, usize, usize)>
 }
 
 fn equal_normalized(expected: &[u8], actual: &[u8]) -> bool {
+    // Bytewise-identical outputs always match under Exact normalization; let libc/LLVM SIMD memcmp decide fast.
+    if expected == actual {
+        return true;
+    }
     let (mut eo, mut ao) = (0, 0);
     loop {
         match (
@@ -88,6 +92,10 @@ fn next_token(s: &[u8], offset: usize) -> Option<(usize, usize)> {
 }
 
 fn judge_token(expected: &[u8], actual: &[u8]) -> bool {
+    // Bytewise-identical outputs always have identical token streams; fast-path via SIMD memcmp.
+    if expected == actual {
+        return true;
+    }
     let (mut eo, mut ao) = (0, 0);
     loop {
         match (next_token(expected, eo), next_token(actual, ao)) {
