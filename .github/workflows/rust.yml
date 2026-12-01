@@ -40,6 +40,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Rust
         run: rustup show active-toolchain || rustup toolchain install
@@ -78,6 +80,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Build image
         run: docker build -f Dockerfile.rs --build-arg COMMIT_SHA="${GITHUB_SHA}" -t aethercode-exec-rs:ci .

@@ -28,11 +28,7 @@ on:
       - "refactor/**"
     types: [completed]
 
-permissions:
-  contents: write
-  pull-requests: write
-  checks: read
-  actions: read
+permissions: {}
 
 concurrency:
   group: promote
@@ -42,6 +38,11 @@ jobs:
   # ── feature / topic branches → development ─────────────────────────────────
   feature_to_dev:
     name: "feature/* → development"
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      actions: read
     # Only run when CI was green AND the source is a feature/topic branch.
     if: >-
       github.event.workflow_run.conclusion == 'success'
@@ -138,6 +139,11 @@ jobs:
   # ── development → production (human gate) ───────────────────────────────────
   main_chain:
     name: "development → (production PR)"
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      actions: read
     if: >-
       github.event.workflow_run.conclusion == 'success'
       && github.event.workflow_run.head_branch == 'development'

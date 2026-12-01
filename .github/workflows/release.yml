@@ -26,13 +26,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 0 # goreleaser needs full history for changelogs
 
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
       - name: Set up QEMU (multi-arch builds)
         uses: docker/setup-qemu-action@v4

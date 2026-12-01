@@ -43,5 +43,7 @@ WORKDIR /opt
 COPY --from=go-judge /opt/go-judge /opt/go-judge
 COPY mount.yaml /opt/mount.yaml
 EXPOSE 5050
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5050/version')" || exit 1
 # go-judge must run as root (it creates cgroups + namespaces for each sandbox).
 ENTRYPOINT ["/opt/go-judge"]

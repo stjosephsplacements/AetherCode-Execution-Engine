@@ -23,14 +23,18 @@ jobs:
     steps:
       - name: Dependabot gate
         id: gate
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          if [ "${{ github.event.pull_request.user.login }}" = "dependabot[bot]" ]; then
+          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.gate.outputs.skip != 'true'
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - if: steps.gate.outputs.skip != 'true'
         name: Set up Go
         uses: actions/setup-go@v7
@@ -74,14 +78,18 @@ jobs:
     steps:
       - name: Dependabot gate
         id: gate
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          if [ "${{ github.event.pull_request.user.login }}" = "dependabot[bot]" ]; then
+          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.gate.outputs.skip != 'true'
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - if: steps.gate.outputs.skip != 'true'
         name: Set up Go
         uses: actions/setup-go@v7
@@ -105,6 +113,8 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
@@ -133,6 +143,8 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
