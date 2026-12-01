@@ -1,0 +1,20 @@
+crates/ae-gateway/src/handlers.rs
+  h_05a82d06d5f9e3 610-624,721-726,729
+crates/ae-queue/src/enqueue.rs
+  h_05a82d06d5f9e3 224-229,311-320,325-350
+crates/ae-queue/src/events.rs
+  h_05a82d06d5f9e3 16,18-24,161
+docker-compose.yml
+  h_05a82d06d5f9e3 24,44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "485bb012397e874f80da28be1d87ea89ac6bbdb4",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
