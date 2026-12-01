@@ -1,0 +1,16 @@
+.github/SECURITY.md
+  h_05a82d06d5f9e3 20
+.github/workflows/openapi.yml
+  h_05a82d06d5f9e3 26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2bea2fc4bc7ffc8732f60e679b89df326d6be830",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
