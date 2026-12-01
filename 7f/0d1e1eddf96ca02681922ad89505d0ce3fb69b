@@ -1,0 +1,14 @@
+.github/workflows/security.yml
+  h_05a82d06d5f9e3 49,85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7f0d1e1eddf96ca02681922ad89505d0ce3fb69b",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
