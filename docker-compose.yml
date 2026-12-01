@@ -21,7 +21,7 @@ services:
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
-      - db-data:/var/lib/postgresql/data
+      - db-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-aethercode} -d $${POSTGRES_DB:-aethercode_exec}"]
       interval: 3s
@@ -41,6 +41,7 @@ services:
   go-judge:
     build:
       context: ./docker/go-judge
+    cgroup: host
     privileged: true # cgroups + namespaces for the sandbox (dev only)
     volumes:
       - gojudge-data:/opt/file-store

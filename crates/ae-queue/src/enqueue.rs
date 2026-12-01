@@ -221,7 +221,12 @@ impl Queue {
     ///
     /// # Errors
     /// Fails on encryption, serialisation or Redis errors.
-    pub async fn prepare_and_enqueue(&self, job: &Job, set: &TestSet, stream: &str) -> Result<()> {
+    fn build_prepare_pipe(
+        &self,
+        job: &Job,
+        set: &TestSet,
+        stream: &str,
+    ) -> Result<redis::Pipeline> {
         let id = &job.job_id;
         let mut pipe = redis::pipe();
         if !set.tests.is_empty() {
@@ -303,8 +308,44 @@ impl Queue {
             xadd.arg("expires_at").arg(exp);
         }
         xadd.ignore();
+        Ok(pipe)
+    }
+
+    /// Go's `PrepareAndEnqueue`: writes `ac:tests:<job>`, emits `QUEUED` and appends (with expiry
+    /// when `job.expires_at` is set) to `stream`.
+    ///
+    /// # Errors
+    /// Fails on encryption, serialisation or Redis errors.
+    pub async fn prepare_and_enqueue(&self, job: &Job, set: &TestSet, stream: &str) -> Result<()> {
+        let pipe = self.build_prepare_pipe(job, set, stream)?;
         pipe.query_async::<()>(&mut self.conn.clone()).await?;
         Ok(())
+    }
+
+    /// Pipelined `issue_stream_token` + `prepare_and_enqueue` in one Redis round trip.
+    ///
+    /// # Errors
+    /// Fails on encryption, serialisation or Redis errors.
+    pub async fn prepare_and_enqueue_with_token(
+        &self,
+        job: &Job,
+        set: &TestSet,
+        stream: &str,
+    ) -> Result<String> {
+        let mut pipe = self.build_prepare_pipe(job, set, stream)?;
+        let token = crate::events::new_stream_token();
+        pipe.cmd("SET")
+            .arg(format!(
+                "{}{}",
+                crate::events::STREAM_TOKEN_PREFIX,
+                job.job_id
+            ))
+            .arg(&token)
+            .arg("EX")
+            .arg(crate::events::STREAM_TOKEN_TTL.as_secs())
+            .ignore();
+        pipe.query_async::<()>(&mut self.conn.clone()).await?;
+        Ok(token)
     }
 
     /// Go's `GetTests`: reads `ac:tests:<job>` in one round trip. Fields absent on hashes
