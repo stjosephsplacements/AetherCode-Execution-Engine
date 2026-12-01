@@ -1,0 +1,18 @@
+.github/workflows/ci.yml
+  h_05a82d06d5f9e3 58
+.github/workflows/infra-lint.yml
+  h_05a82d06d5f9e3 46,51,56,73-74
+go.mod
+  h_05a82d06d5f9e3 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c4f64ec85874e39f442c353f549c792a72902077",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
