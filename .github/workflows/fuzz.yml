@@ -1,0 +1,38 @@
+name: Continuous Fuzzing
+
+on:
+  schedule:
+    - cron: "0 4 * * 0" # Weekly Sunday 04:00 UTC
+  push:
+    branches: [development]
+    paths:
+      - "internal/worker/**"
+      - ".github/workflows/fuzz.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go-fuzz:
+    name: Go Fuzz Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: FuzzNormalizeOutput
+        run: go test -fuzz=FuzzNormalizeOutput -fuzztime=30s ./internal/worker
+
+      - name: FuzzJudgeOutput
+        run: go test -fuzz=FuzzJudgeOutput -fuzztime=30s ./internal/worker
