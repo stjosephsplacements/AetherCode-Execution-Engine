@@ -13,7 +13,7 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the forward path. Go (`cmd
   <a href="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/rust.yml"><img src="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/rust.yml/badge.svg" alt="Rust"></a>
   <a href="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/security.yml"><img src="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/security.yml/badge.svg" alt="Security Scans"></a>
   <a href="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/scorecard.yml"><img src="https://api.scorecard.dev/projects/github.com/stjosephsplacements/AetherCode-Execution-Engine/badge" alt="OpenSSF Scorecard"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL-3.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/Rust-1.99.1-DEA584?logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white" alt="Docker">
@@ -22,7 +22,7 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the forward path. Go (`cmd
 
 **Operational Status:** Battle-tested and production-hardened. Zero lost jobs verified under 5,000 concurrent sustained connections and 15,000 burst submissions.
 
-> **License:** Licensed under the [GNU Affero General Public License v3.0 (AGPLv3)](LICENSE). If you operate or integrate this engine as a network-accessible service, Section 13 requires providing complete corresponding source code to network users. Please review [License](#license) for complete compliance details.
+> **License:** Licensed under the [Apache License 2.0](LICENSE). Permissive open-source license with an explicit patent grant — free for academic, personal, and commercial deployments. See [NOTICE](NOTICE) and [License](#license) for details.
 
 ---
 
@@ -736,6 +736,6 @@ Untrusted user code executes in an isolated environment governed by `docker/go-j
 
 ## License
 
-This project is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
+This project is licensed under the [Apache License, Version 2.0](LICENSE) — see the [LICENSE](LICENSE) and [NOTICE](NOTICE) files for details.
 
-AetherCode is engineered to power coding platforms, competitive programming portals, educational LMS systems, and enterprise assessments. If you modify or host this software to deliver network-accessible execution services, Section 13 mandates that you provide complete corresponding source code to all network users. Please review the [full AGPL-3.0 license text](LICENSE) for terms.
+AetherCode is engineered to power coding platforms, competitive programming portals, educational LMS systems, and enterprise assessments with permissive adoption and an explicit patent grant.
