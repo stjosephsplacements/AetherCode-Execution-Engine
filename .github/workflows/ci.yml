@@ -55,7 +55,7 @@ jobs:
           if [ -n "$unformatted" ]; then
             echo "::error::The following files are not gofmt-clean:"
             echo "$unformatted"
-            gofmt -s -d $unformatted
+            gofmt -s -d "$unformatted"
             exit 1
           fi
       - if: steps.gate.outputs.skip != 'true'

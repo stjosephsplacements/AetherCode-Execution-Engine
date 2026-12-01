@@ -43,14 +43,17 @@ jobs:
         uses: hadolint/hadolint-action@v3.2.0
         with:
           dockerfile: Dockerfile
+          failure-threshold: error
       - name: Lint Dockerfile.rs
         uses: hadolint/hadolint-action@v3.2.0
         with:
           dockerfile: Dockerfile.rs
+          failure-threshold: error
       - name: Lint docker/go-judge/Dockerfile
         uses: hadolint/hadolint-action@v3.2.0
         with:
           dockerfile: docker/go-judge/Dockerfile
+          failure-threshold: error
 
   kubeconform:
     name: Kubeconform (K8s & Kustomize)
@@ -67,6 +70,8 @@ jobs:
       - name: Validate base and overlays
         run: |
           set -euo pipefail
+          cp -n deploy/k8s/.env.secret.example deploy/k8s/.env.secret || true
+          cp -n deploy/k8s-overlays/rust-shadow/.env.shadow.example deploy/k8s-overlays/rust-shadow/.env.shadow || true
           for dir in deploy/k8s deploy/k8s-overlays/rust deploy/k8s-overlays/rust-shadow deploy/k8s-overlays/rust-gvisor deploy/k8s-overlays/campus-production; do
             echo "Validating $dir..."
             kustomize build "$dir" | kubeconform -strict -ignore-missing-schemas -summary

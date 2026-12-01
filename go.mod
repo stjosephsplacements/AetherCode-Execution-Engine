@@ -1,6 +1,6 @@
 module github.com/stjosephsplacements/AetherCode-Execution-Engine
 
-go 1.27.2
+go 1.27.4
 
 require (
 	github.com/MicahParks/keyfunc/v3 v3.9.2
