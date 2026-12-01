@@ -1,0 +1,40 @@
+.github/CODEOWNERS
+  h_05a82d06d5f9e3 4-19
+.github/ISSUE_TEMPLATE/config.yml
+  h_05a82d06d5f9e3 1-8
+.github/labeler.yml
+  h_05a82d06d5f9e3 6-8,12-14,18-20,24-26,30-32,38,43-45,49-69,79,88-89,106-109
+.github/pull_request_template.md
+  h_05a82d06d5f9e3 1-2,33,41-43
+.github/workflows/openapi.yml
+  h_05a82d06d5f9e3 1-29
+.github/workflows/pr-policy.yml
+  h_05a82d06d5f9e3 1-55
+.github/workflows/scorecard.yml
+  h_05a82d06d5f9e3 1-45
+.github/workflows/security.yml
+  h_05a82d06d5f9e3 1-94
+README.md
+  h_05a82d06d5f9e3 14-15,17,64-65,695-696,701-702,705-709,729
+docs/README.md
+  h_05a82d06d5f9e3 1-23
+docs/components/database/README.md
+  h_05a82d06d5f9e3 1-18
+docs/components/engine/README.md
+  h_05a82d06d5f9e3 1-28
+docs/components/sandbox/README.md
+  h_05a82d06d5f9e3 1-21
+docs/components/worker/README.md
+  h_05a82d06d5f9e3 1-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b19971e223eccde193175588c30f4a8289c57717",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
