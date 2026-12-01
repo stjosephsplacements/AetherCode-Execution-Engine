@@ -1,0 +1,14 @@
+.github/workflows/sbom.yml
+  h_05a82d06d5f9e3 44,47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "77f86a9db51e37bfbafaa923130fd874b077d87f",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
