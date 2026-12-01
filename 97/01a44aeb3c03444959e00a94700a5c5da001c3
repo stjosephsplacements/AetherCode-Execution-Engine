@@ -1,0 +1,38 @@
+.github/workflows/ci.yml
+  h_05a82d06d5f9e3 26-27,29,36-37,81-82,84,91-92,116-117,146-147
+.github/workflows/fuzz.yml
+  h_05a82d06d5f9e3 27-28
+.github/workflows/infra-lint.yml
+  h_05a82d06d5f9e3 33-34,47-48,66-67,90-91
+.github/workflows/links.yml
+  h_05a82d06d5f9e3 31-32,45-46
+.github/workflows/openapi.yml
+  h_05a82d06d5f9e3 24-25
+.github/workflows/pr-ci-quick-benchmark.yml
+  h_05a82d06d5f9e3 23-24
+.github/workflows/promote.yml
+  h_05a82d06d5f9e3 31,41-45,142-146
+.github/workflows/release.yml
+  h_05a82d06d5f9e3 29,36
+.github/workflows/rust.yml
+  h_05a82d06d5f9e3 43-44,83-84
+.github/workflows/sbom.yml
+  h_05a82d06d5f9e3 29-30
+.github/workflows/secrets-scan.yml
+  h_05a82d06d5f9e3 24
+.github/workflows/security.yml
+  h_05a82d06d5f9e3 25-26,49-50,79-80,82-92
+docker/go-judge/Dockerfile
+  h_05a82d06d5f9e3 46-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9701a44aeb3c03444959e00a94700a5c5da001c3",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
