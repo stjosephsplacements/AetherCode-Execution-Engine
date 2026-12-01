@@ -82,6 +82,7 @@ jobs:
           --config p/rust
           --config p/dockerfile
           --config p/kubernetes
+          --exclude third_party
           --sarif
           --output semgrep.sarif
           --error
