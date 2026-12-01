@@ -3,37 +3,70 @@
 
 "auth":
   - changed-files:
-    - any-glob-to-any-file: "internal/auth/**"
+    - any-glob-to-any-file:
+      - "internal/auth/**"
+      - "crates/ae-gateway/src/auth.rs"
 
 "sandbox":
   - changed-files:
-    - any-glob-to-any-file: "internal/sandbox/**"
+    - any-glob-to-any-file:
+      - "internal/sandbox/**"
+      - "crates/ae-sandbox/**"
 
 "worker":
   - changed-files:
-    - any-glob-to-any-file: "internal/worker/**"
+    - any-glob-to-any-file:
+      - "internal/worker/**"
+      - "crates/ae-worker/**"
 
 "queue":
   - changed-files:
-    - any-glob-to-any-file: "internal/queue/**"
+    - any-glob-to-any-file:
+      - "internal/queue/**"
+      - "crates/ae-queue/**"
 
 "gateway":
   - changed-files:
-    - any-glob-to-any-file: "internal/gateway/**"
+    - any-glob-to-any-file:
+      - "internal/gateway/**"
+      - "crates/ae-gateway/**"
 
 "database":
   - changed-files:
     - any-glob-to-any-file:
       - "internal/db/**"
+      - "crates/ae-db/**"
       - "migrations/**"
 
 "config":
   - changed-files:
-    - any-glob-to-any-file: "internal/config/**"
+    - any-glob-to-any-file:
+      - "internal/config/**"
+      - "crates/ae-core/src/config.rs"
 
 "metrics":
   - changed-files:
-    - any-glob-to-any-file: "internal/metrics/**"
+    - any-glob-to-any-file:
+      - "internal/metrics/**"
+      - "crates/ae-gateway/src/metrics.rs"
+
+"rust":
+  - changed-files:
+    - any-glob-to-any-file:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "deny.toml"
+      - "Dockerfile.rs"
+
+"fuzz":
+  - changed-files:
+    - any-glob-to-any-file: "fuzz/**"
+
+"api":
+  - changed-files:
+    - any-glob-to-any-file: "api/**"
 
 "ci":
   - changed-files:
@@ -43,6 +76,7 @@
   - changed-files:
     - any-glob-to-any-file:
       - "Dockerfile"
+      - "Dockerfile.rs"
       - "docker-compose.yml"
       - "docker/**"
 
@@ -51,6 +85,8 @@
     - any-glob-to-any-file:
       - "go.mod"
       - "go.sum"
+      - "Cargo.toml"
+      - "Cargo.lock"
 
 "documentation":
   - changed-files:
@@ -67,4 +103,7 @@
     - any-glob-to-any-file:
       - "internal/auth/**"
       - "internal/ratelimit/**"
-      - "SECURITY.md"
+      - "crates/ae-gateway/src/auth.rs"
+      - "crates/ae-gateway/src/ratelimit.rs"
+      - "deny.toml"
+      - ".github/SECURITY.md"

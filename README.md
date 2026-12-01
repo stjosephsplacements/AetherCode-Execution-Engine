@@ -11,8 +11,10 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the forward path. Go (`cmd
 <p align="center">
   <a href="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/ci.yml"><img src="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/rust.yml"><img src="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/rust.yml/badge.svg" alt="Rust"></a>
+  <a href="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/security.yml"><img src="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/security.yml/badge.svg" alt="Security Scans"></a>
+  <a href="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/scorecard.yml"><img src="https://api.scorecard.dev/projects/github.com/stjosephsplacements/AetherCode-Execution-Engine/badge" alt="OpenSSF Scorecard"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/Rust-1.99-DEA584?logo=rust&logoColor=white" alt="Rust">
+  <img src="https://img.shields.io/badge/Rust-1.99.1-DEA584?logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white" alt="Docker">
   <img src="https://img.shields.io/badge/Architecture-Distributed%20%26%20Zero--Allocation-success" alt="Architecture">
@@ -59,6 +61,8 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the forward path. Go (`cmd
   - [Automated Database Migrations](#automated-database-migrations)
 - [Performance Benchmarks](#performance-benchmarks)
 - [Release and Deployment Pipeline](#release-and-deployment-pipeline)
+- [Performance Tuning](#performance-tuning)
+- [Repository layout](#repository-layout)
 - [Contributing](#contributing)
 - [Security Model](#security-model)
 - [License](#license)
@@ -688,14 +692,20 @@ If queue wait dominates, add capacity; if `run` dominates, look at the language 
 | `docker/go-judge/` | Sandbox image (go-judge and language toolchains) |
 | `scripts/` | Smoke and end-to-end shell tests |
 | `fuzz/` | cargo-fuzz targets |
-| `docs/` | Architecture, `benchmarks/` and `assets/` (README images) |
+| `third_party/` | Vendored security-patched dependencies |
+| `docs/` | [Documentation Hub](docs/README.md): architecture, [`components/`](docs/components/engine/README.md) (`/engine`, `/worker`, `/sandbox`, `/database`), `benchmarks/`, `assets/` |
 
 ## Contributing
 
 Contributions are welcome. Please consult:
-- [CONTRIBUTING.md](CONTRIBUTING.md): Workflow guidelines, development standards, and testing rules.
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): Community engagement standards.
+- [CONTRIBUTING.md](.github/CONTRIBUTING.md): Workflow guidelines, development standards, and testing rules.
+- [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md): Community engagement standards.
 - [AGENTS.md](AGENTS.md): Architectural instructions for automated coding agents.
+
+### Branch & PR Policy
+- **Target `development`:** All feature, fix, docs, and chore PRs must target `development`. `production` only accepts promotion PRs from `development` (or maintainer `hotfix/*` branches).
+- **Conventional PR Titles:** Use Conventional Commits (e.g. `feat(worker): ...`, `fix(gateway): ...`) so release notes and changelogs stay accurate.
+- **Releases:** Semantic version tags (`v*.*.*`) on `production` trigger GoReleaser, multi-arch GHCR builds, SBOM generation, and SLSA build provenance attestations.
 
 Before submitting pull requests:
 
@@ -716,7 +726,7 @@ cargo deny check && cargo audit
 
 ## Security Model
 
-Security vulnerability reporting procedures are detailed in [SECURITY.md](SECURITY.md).
+Security vulnerability reporting procedures are detailed in [SECURITY.md](.github/SECURITY.md).
 
 ### Sandbox Mount Security
 

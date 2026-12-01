@@ -1,10 +1,19 @@
 # Global owners — required reviewers for every PR
 * @Shreesh-Sree
 
-# Security-sensitive paths need an extra review
-/internal/auth/         @Shreesh-Sree
-/internal/sandbox/      @Shreesh-Sree
-/internal/ratelimit/    @Shreesh-Sree
-/deploy/                @Shreesh-Sree
-/Dockerfile             @Shreesh-Sree
-/.github/workflows/     @Shreesh-Sree
+# Security-sensitive paths (Go + Rust) need explicit owner review
+/internal/auth/                 @Shreesh-Sree
+/internal/sandbox/              @Shreesh-Sree
+/internal/ratelimit/            @Shreesh-Sree
+/crates/ae-gateway/src/auth.rs  @Shreesh-Sree
+/crates/ae-gateway/src/ratelimit.rs @Shreesh-Sree
+/crates/ae-sandbox/             @Shreesh-Sree
+
+# Infrastructure, schema, API contract, and supply-chain paths
+/api/                           @Shreesh-Sree
+/migrations/                    @Shreesh-Sree
+/deploy/                        @Shreesh-Sree
+/Dockerfile                     @Shreesh-Sree
+/Dockerfile.rs                  @Shreesh-Sree
+/deny.toml                      @Shreesh-Sree
+/.github/workflows/             @Shreesh-Sree

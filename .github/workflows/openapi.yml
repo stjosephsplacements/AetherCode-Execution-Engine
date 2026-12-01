@@ -1,0 +1,29 @@
+name: OpenAPI Lint
+
+on:
+  push:
+    branches: [development, production]
+    paths:
+      - "api/openapi.yaml"
+      - ".github/workflows/openapi.yml"
+  pull_request:
+    branches: [development, production]
+    paths:
+      - "api/openapi.yaml"
+      - ".github/workflows/openapi.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Redocly OpenAPI Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Lint api/openapi.yaml
+        uses: redocly/redocly-cli-action@v1
+        with:
+          command: lint
+          arguments: api/openapi.yaml
