@@ -43,7 +43,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /tmp/kotlin.zip /var/lib/apt/lists/* \
     && apt-get purge -y --auto-remove curl unzip \
     && kotlinc -version \
-    && mariadb-install-db --datadir=/opt/mysql-template --auth-root-authentication-method=normal --skip-test-db -- --innodb-data-file-path=ibdata1:4M:autoextend --innodb-log-file-size=4M --innodb-undo-tablespaces=0 \
+    && printf '[mariadbd]\ninnodb_data_file_path=ibdata1:4M:autoextend\ninnodb_log_file_size=4M\ninnodb_undo_tablespaces=0\n' > /etc/mysql/mariadb.conf.d/99-small.cnf \
+    && mariadb-install-db --datadir=/opt/mysql-template --auth-root-authentication-method=normal --skip-test-db \
     && chmod -R a+rX /opt/mysql-template \
     && printf '%s\n' \
       '#!/usr/bin/env node' \
