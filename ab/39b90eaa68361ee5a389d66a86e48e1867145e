@@ -1,0 +1,16 @@
+README.md
+  h_05a82d06d5f9e3 23-30,83-84,254,553-554,630-659,668
+docs/benchmarks/benchmark-results.md
+  h_05a82d06d5f9e3 3,5-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ab39b90eaa68361ee5a389d66a86e48e1867145e",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
