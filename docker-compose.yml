@@ -90,6 +90,10 @@ services:
   # Probes: /livez and /readyz on 5101. Metrics stay on the container's loopback (AC_DEBUG_ADDR default).
   engine-rs:
     profiles: ["rust"]
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     build:
       context: .
       dockerfile: Dockerfile.rs
