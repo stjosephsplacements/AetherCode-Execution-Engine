@@ -1,0 +1,18 @@
+.github/workflows/scorecard.yml
+  h_6dd8eddfaec7f1 8
+api/openapi.yaml
+  h_6dd8eddfaec7f1 65-66
+crates/ae-sandbox/tests/registry.rs
+  h_6dd8eddfaec7f1 133
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ab27f6d863cd22f202bd67ab1d168fd457276640",
+  "prompts": {},
+  "humans": {
+    "h_6dd8eddfaec7f1": {
+      "author": "Shreesh-Sree <shreesh.exe22@gmail.com>"
+    }
+  }
+}
