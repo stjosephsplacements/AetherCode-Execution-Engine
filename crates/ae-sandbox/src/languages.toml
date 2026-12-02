@@ -221,7 +221,7 @@ env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }
 
 [languages.postgres]
-compiler = ["/usr/bin/psql", "--version"]
+compiler = ["/usr/bin/node", "--version"]
 parallelism = 4
 placement = { stdin_is_source = true }
 hello = '''

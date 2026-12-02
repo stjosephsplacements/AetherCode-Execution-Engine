@@ -35,10 +35,10 @@ mount:
     target: /etc/java-21-openjdk
     readonly: true
 
-  # Ephemeral PostgreSQL and MySQL/MariaDB template data dirs
+  # Ephemeral PostgreSQL (PGlite) and MySQL/MariaDB template data dirs
   - type: bind
-    source: /opt/pg-template
-    target: /opt/pg-template
+    source: /opt/pglite
+    target: /opt/pglite
     readonly: true
   - type: bind
     source: /opt/mysql-template
