@@ -72,7 +72,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       'cleanup() { [ -f "$PID" ] && kill "$(cat "$PID")" 2>/dev/null || true; rm -rf "$DIR" "$SOCK" "$PID"; }' \
       'trap cleanup EXIT' \
       'i=0; while [ $i -lt 50 ]; do mariadb-admin --socket="$SOCK" ping >/dev/null 2>&1 && break; i=$((i+1)); sleep 0.05; done' \
-      'mariadb --socket="$SOCK" -N -s' \
+      'mariadb --socket="$SOCK" -e "CREATE DATABASE IF NOT EXISTS sandbox;"' \
+      'mariadb --socket="$SOCK" -D sandbox -N -s' \
       > /usr/local/bin/ae-mysql-run \
     && chmod +x /usr/local/bin/ae-pg-run /usr/local/bin/ae-mysql-run
 
