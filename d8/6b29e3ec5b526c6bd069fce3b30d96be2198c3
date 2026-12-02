@@ -1,0 +1,18 @@
+crates/ae-sandbox/src/languages.toml
+  h_05a82d06d5f9e3 224
+docker/go-judge/Dockerfile
+  h_05a82d06d5f9e3 39-42,46,49-60,70
+docker/go-judge/mount.yaml
+  h_05a82d06d5f9e3 38,40-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d86b29e3ec5b526c6bd069fce3b30d96be2198c3",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
