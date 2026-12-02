@@ -62,6 +62,8 @@ components:
         - java
         - javascript
         - kotlin
+        - mysql
+        - postgres
         - python
         - rust
         - sqlite

@@ -130,7 +130,7 @@ async fn all_languages_available_when_self_test_passes() {
     let fake = Fake::default();
     let reg = Registry::load(&cfg(), &fake).await.unwrap();
     let cat = reg.catalogue();
-    assert_eq!(cat.len(), 14);
+    assert_eq!(cat.len(), 16);
     assert!(cat.iter().all(|s| s.available), "{cat:?}");
     assert!(reg.get("rust").is_some());
     assert_eq!(
