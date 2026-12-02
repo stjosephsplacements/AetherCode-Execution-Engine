@@ -13,9 +13,15 @@ use tokio::task::JoinHandle;
 const EVENT_PREFIX: &str = "ac:events:";
 pub(crate) const EVENT_LOG_TTL: Duration = Duration::from_secs(10 * 60);
 pub(crate) const EVENT_LOG_MAX: isize = 500;
-const STREAM_TOKEN_PREFIX: &str = "ac:stoken:";
+pub(crate) const STREAM_TOKEN_PREFIX: &str = "ac:stoken:";
 /// Matches the SSE max lifetime with margin (Go: 30m).
-const STREAM_TOKEN_TTL: Duration = Duration::from_secs(30 * 60);
+pub(crate) const STREAM_TOKEN_TTL: Duration = Duration::from_secs(30 * 60);
+
+pub(crate) fn new_stream_token() -> String {
+    let mut b = [0u8; 20];
+    rand::rng().fill_bytes(&mut b);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+}
 /// How many events one SSE client may be behind before it is cut loose to reconnect and
 /// replay from the event log.
 pub const SUBSCRIBER_BUFFER: usize = 16;
@@ -152,9 +158,7 @@ impl Queue {
     /// # Errors
     /// Fails on a Redis error.
     pub async fn issue_stream_token(&self, job_id: &str) -> Result<String> {
-        let mut b = [0u8; 20];
-        rand::rng().fill_bytes(&mut b);
-        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+        let token = new_stream_token();
         redis::cmd("SET")
             .arg(format!("{STREAM_TOKEN_PREFIX}{job_id}"))
             .arg(&token)

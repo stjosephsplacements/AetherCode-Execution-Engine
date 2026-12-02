@@ -1,8 +1,58 @@
 # AetherCode Execution Engine — Benchmark Results
 
-Date: 2026-10-03
+## Rust Engine (`engine-rs`) — 20,000 Concurrent Students (2026-12-02)
 
-## System Configuration
+### System Configuration
+
+| Component | Setting |
+|---|---|
+| Hardware | 256-core x86_64 Linux host, 499 GiB RAM |
+| Engine | `engine-rs` (`mimalloc` global allocator, `[profile.release]` LTO, `TCP_NODELAY`, zero-clone `HSET`, `tokio::join!` rate/admission) |
+| Engine Tuning | `AC_WORKERS=128`, `AC_DB_MAX_CONNS=200`, `AC_BLOCK_READ_TIMEOUT=50ms`, `nofile=1048576` |
+| go-judge | `-parallelism=128 -output-limit=128m` |
+| Redis | Redis 7 (isolated Compose stack) |
+| PG18 | PostgreSQL 18 (`max_connections=350`) |
+
+### End-to-End 20,000-Student Stress Test (`ae-loadgen`)
+
+Command:
+`cargo run --release --locked -p ae-loadgen -- --url http://127.0.0.1:15101 --students 20000 --ramp 15s --duration 30s --think-min 1s --think-max 3s --timeout 120s --languages c,cpp,python,java --json`
+
+| Metric | Value |
+|---|---|
+| Simulated Concurrent Students | **20,000** |
+| Total / Completed Submissions | **26,751 / 26,751** |
+| Lost / Mismatched / Error Rate | **0 / 0 / 0.0%** (`post_retries=0`, `errors={}`) |
+| Wall Time | `111,813 ms` (`111.81 s`) |
+| Sustained Throughput / Verdict Rate | **239.25 submissions/s** |
+| Ingest Latency (p50 / p95 / p99) | **0.820 ms / 2.463 ms / 7.267 ms** |
+| Cold Verdict Latency (`11` samples) | p50 `219.01 ms` / p95 `2,616.27 ms` / p99 `2,803.86 ms` |
+| Queue-Saturated Verdict Latency (`26,740` warm samples) | p50 `45,615.71 ms` / p95 `77,693.41 ms` / p99 `77,844.39 ms` |
+| Overall Verdict Latency | p50 `45,611.13 ms` / p95 `77,693.41 ms` / p99 `77,844.38 ms` |
+| Verdict Breakdown | `accepted=24,513`, `compilation_error=1,251`, `runtime_error=178`, `time_limit=494`, `wrong_answer=315` |
+| Language Breakdown | `c=6,801`, `cpp=6,608`, `java=6,759`, `python=6,583` |
+
+### HTTP Ingest Micro-Benchmark (`ingest_bench.go`, `c=64`)
+
+| Endpoint | Requests | Errors | Throughput | p50 | p95 | p99 | Max |
+|---|---|---|---|---|---|---|---|
+| `GET /api/v1/languages` | 5,000 | 0 | **44,833 req/s** | **261 µs** | 5.881 ms | 34.804 ms | 38.346 ms |
+| `POST /api/v1/execute` | 2,000 | 0 | **12,784 req/s** | **2.064 ms** | 12.256 ms | 88.953 ms | 125.827 ms |
+
+### Judge Output Micro-Benchmarks (SIMD / Zero-Allocation)
+
+- `judge_exact`: **33.19 ns**
+- `judge_token`: **116.96 ns**
+
+### Production `.env` Template for 20,000+ Students
+
+See [`deploy/systemd/env-20k.example`](../../deploy/systemd/env-20k.example) for the recommended `AC_*` and OS (`LimitNOFILE` / `sysctl`) configuration.
+
+---
+
+## Go Engine Baseline (Round 3 — 2026-10-03)
+
+### System Configuration
 
 | Component | Setting |
 |---|---|

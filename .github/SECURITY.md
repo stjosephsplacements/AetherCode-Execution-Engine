@@ -17,7 +17,7 @@ is the core of its security model, so we take reports about it very seriously.
 **Please do not open a public issue for a security concern.**
 
 1. **Preferred:** use GitHub's
-   [private vulnerability reporting](https://docs.github.com/en/code-security/repository-security-advisories/publishing-a-security-advisory)
+   [private vulnerability reporting](https://github.com/stjosephsplacements/AetherCode-Execution-Engine/security/advisories/new)
    for this repository (repo → *Security* → *Reporting a vulnerability*).
    This creates a private advisory and notifies the maintainers.
 2. Alternatively, contact a project maintainer directly through the repository

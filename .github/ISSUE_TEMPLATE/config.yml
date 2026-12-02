@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability
+    url: https://github.com/stjosephsplacements/AetherCode-Execution-Engine/security/advisories/new
+    about: Please report security vulnerabilities privately — never open a public issue.
+  - name: Questions & Discussions
+    url: https://github.com/stjosephsplacements/AetherCode-Execution-Engine/discussions
+    about: Ask questions, share ideas, or discuss architecture with the community.

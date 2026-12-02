@@ -1,0 +1,106 @@
+name: Infra & Config Lint
+
+on:
+  push:
+    branches: [development, production]
+    paths:
+      - ".github/workflows/**"
+      - "Dockerfile*"
+      - "docker/**"
+      - "deploy/**"
+  pull_request:
+    branches: [development, production]
+    paths:
+      - ".github/workflows/**"
+      - "Dockerfile*"
+      - "docker/**"
+      - "deploy/**"
+
+concurrency:
+  group: infra-lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    name: Actionlint (Workflows)
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run actionlint
+        uses: rhysd/actionlint@03d0035246f3e81f36aed592ffb4bebf33a03106 # v1.7.7
+
+  zizmor:
+    name: Zizmor (Actions Security)
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install and run zizmor
+        run: |
+          python3 -m pip install --quiet zizmor
+          zizmor --format sarif --no-exit-codes .github/workflows > zizmor.sarif
+      - name: Upload zizmor SARIF
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        if: always() && hashFiles('zizmor.sarif') != ''
+        with:
+          sarif_file: zizmor.sarif
+          category: zizmor
+
+  hadolint:
+    name: Hadolint (Dockerfiles)
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Lint Dockerfiles
+        uses: hadolint/hadolint-action@3fc49fb50d59c6ab7917a2e4195dba633e515b29 # v3.2.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: error
+      - name: Lint Dockerfile.rs
+        uses: hadolint/hadolint-action@3fc49fb50d59c6ab7917a2e4195dba633e515b29 # v3.2.0
+        with:
+          dockerfile: Dockerfile.rs
+          failure-threshold: error
+      - name: Lint docker/go-judge/Dockerfile
+        uses: hadolint/hadolint-action@3fc49fb50d59c6ab7917a2e4195dba633e515b29 # v3.2.0
+        with:
+          dockerfile: docker/go-judge/Dockerfile
+          failure-threshold: error
+
+  kubeconform:
+    name: Kubeconform (K8s & Kustomize)
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install kustomize & kubeconform
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh | bash
+          sudo mv kustomize /usr/local/bin/
+          curl -fsSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz
+          sudo mv kubeconform /usr/local/bin/
+      - name: Validate base and overlays
+        run: |
+          set -euo pipefail
+          cp -n deploy/k8s/.env.secret.example deploy/k8s/.env.secret || true
+          cp -n deploy/k8s-overlays/rust-shadow/.env.shadow.example deploy/k8s-overlays/rust-shadow/.env.shadow || true
+          for dir in deploy/k8s deploy/k8s-overlays/rust deploy/k8s-overlays/rust-shadow deploy/k8s-overlays/rust-gvisor deploy/k8s-overlays/campus-production; do
+            echo "Validating $dir..."
+            kustomize build "$dir" | kubeconform -strict -ignore-missing-schemas -summary
+          done

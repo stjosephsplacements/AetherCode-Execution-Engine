@@ -598,20 +598,6 @@ async fn execute_traced(
         return bad(&format!("args are not supported for {}", req.language));
     }
 
-    // Per-user / per-IP limits run after validation, as in Go, so rejected requests
-    // never spend the caller's budget.
-    if let Err(r) = st
-        .rate_limit
-        .check(
-            identity.as_ref(),
-            peer.map(|Extension(c)| c.0.ip()),
-            &headers,
-        )
-        .await
-    {
-        return *r;
-    }
-
     let stream = match req.priority.as_str() {
         "submit" if !st.queue.submit_stream().is_empty() => st.queue.submit_stream(),
         "bulk" if !st.queue.bulk_stream().is_empty() => st.queue.bulk_stream(),
@@ -621,7 +607,21 @@ async fn execute_traced(
     // Cost in typical-job units: one per sandbox batch of tests.
     #[allow(clippy::cast_precision_loss)]
     let est_cost = req.tests.len().div_ceil(TESTS_PER_BATCH).max(1) as f64;
-    if let Err(shed) = st.admission.check(&stream, est_cost).await {
+
+    // Per-user / per-IP rate limit and queue-depth admission control are independent Redis
+    // checks; run them concurrently to halve gateway Redis round-trip latency.
+    let (rl_res, adm_res) = tokio::join!(
+        st.rate_limit.check(
+            identity.as_ref(),
+            peer.map(|Extension(c)| c.0.ip()),
+            &headers,
+        ),
+        st.admission.check(&stream, est_cost),
+    );
+    if let Err(r) = rl_res {
+        return *r;
+    }
+    if let Err(shed) = adm_res {
         return shed.into_response();
     }
 
@@ -718,20 +718,18 @@ async fn execute_traced(
         tests_key: format!("ac:tests:{job_id}"),
         expires_at: Some(unix_ms().saturating_add(timeout_ms)),
     };
-    // Every new job gets a stream token: unauthenticated callers need it to stream, read or
-    // cancel the job. It is issued first so a failure queues nothing instead of returning a
-    // job nobody can reach.
-    let stream_token = match st.queue.issue_stream_token(&job_id).await {
+    // Issue the stream token and enqueue in a single Redis pipeline (one round trip).
+    let stream_token = match st
+        .queue
+        .prepare_and_enqueue_with_token(&job, &set, &stream)
+        .await
+    {
         Ok(t) => t,
         Err(e) => {
-            tracing::error!(submission_id = %job_id, error = %e, "issue stream token failed");
+            tracing::error!(submission_id = %job_id, error = %e, "enqueue failed");
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
-    if let Err(e) = st.queue.prepare_and_enqueue(&job, &set, &stream).await {
-        tracing::error!(submission_id = %job_id, error = %e, "enqueue failed");
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-    }
     json_response(
         StatusCode::CREATED,
         &ExecuteResponse {

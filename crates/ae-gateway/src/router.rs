@@ -34,8 +34,8 @@ pub fn router(state: AppState) -> Router {
         .layer(layers)
 }
 
-/// Serves `app` on `listener` until `shutdown` resolves, recording each connection's
-/// peer address (`ConnectInfo<SocketAddr>`), which the per-IP rate limiter requires.
+/// Serves `app` on `listener` until `shutdown` resolves, enabling `TCP_NODELAY` on every
+/// accepted socket and recording each connection's peer address (`ConnectInfo<SocketAddr>`).
 ///
 /// # Errors
 /// Fails when accepting connections fails.
@@ -44,6 +44,10 @@ pub async fn serve(
     app: Router,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    use axum::serve::ListenerExt;
+    let listener = listener.tap_io(|tcp_stream| {
+        let _ = tcp_stream.set_nodelay(true);
+    });
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

@@ -182,6 +182,24 @@ var Languages = map[string]LangConfig{
 		RunMem:        536_870_912,
 		RunProc:       10,
 	},
+	"postgres": {
+		Compiled:      false,
+		StdinIsSource: true,
+		RunArgs:       []string{"/usr/local/bin/ae-pg-run"},
+		RunEnv:        []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"},
+		RunCPU:        5_000_000_000,
+		RunMem:        1_073_741_824,
+		RunProc:       64,
+	},
+	"mysql": {
+		Compiled:      false,
+		StdinIsSource: true,
+		RunArgs:       []string{"/usr/local/bin/ae-mysql-run"},
+		RunEnv:        []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"},
+		RunCPU:        5_000_000_000,
+		RunMem:        1_073_741_824,
+		RunProc:       64,
+	},
 	// --- Additional languages ---
 	"bash": {
 		Compiled:   false,

@@ -1,0 +1,30 @@
+name: Welcome First-Time Contributors
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  welcome:
+    name: Greet first-time contributor
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/first-interaction@2d4393e6bc0e2efb2e48fba7e06819c3bf61ffc9 # v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          issue-message: |
+            Thanks for opening your first issue in **AetherCode Execution Engine**!
+            A maintainer will triage it shortly. For security vulnerabilities, please use [GitHub Security Advisories](https://github.com/stjosephsplacements/AetherCode-Execution-Engine/security/advisories/new) instead of public issues.
+          pr-message: |
+            Thanks for your first pull request to **AetherCode Execution Engine**!
+            Please make sure:
+            - Your PR targets `development` (not `production`) and uses a Conventional Commit title.
+            - All 5 reviewer questions in the PR template are answered.
+            - See [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) for local test & lint commands.
