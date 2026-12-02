@@ -1,0 +1,16 @@
+crates/ae-gateway/src/router.rs
+  h_05a82d06d5f9e3 37-38,47-50
+crates/ae-queue/src/enqueue.rs
+  h_05a82d06d5f9e3 233-237,239-267,269,272,275,278-279,282-285,287-288,291
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cf8828b87f1fe079e9a9ed4e683ac4ac6046779c",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
