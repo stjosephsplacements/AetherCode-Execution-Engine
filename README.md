@@ -20,7 +20,14 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the forward path. Go (`cmd
   <img src="https://img.shields.io/badge/Architecture-Distributed%20%26%20Zero--Allocation-success" alt="Architecture">
 </p>
 
-**Operational Status:** Battle-tested and production-hardened. Zero lost jobs verified under 5,000 concurrent sustained connections and 15,000 burst submissions.
+**Operational Status:** Battle-tested and production-hardened. Verified at **20,000 concurrent students** (`26,751` submissions, **0 lost jobs**, **0.0% error rate**, **0.820 ms p50 ingest**, **239.25 submissions/sec**) on the Rust engine (`engine-rs`).
+
+| Metric | Result | Workload |
+|---|---|---|
+| **20,000-Student Stress Test** | **0.820 ms p50 ingest**, **239.25 jobs/s**, **0 lost** | `26,751` submissions (`c,cpp,python,java`) via `ae-loadgen` |
+| **HTTP Ingest (`POST /api/v1/execute`)** | **12,784 req/s**, **2.064 ms p50**, **0 errors** | `c=64`, `n=2,000` (`ingest_bench.go`) |
+| **HTTP Read (`GET /api/v1/languages`)** | **44,833 req/s**, **261 µs p50**, **0 errors** | `c=64`, `n=5,000` (`ingest_bench.go`) |
+| **Zero-Alloc / SIMD Judge** | **33.19 ns** (`exact`), **116.96 ns** (`token`) | `0 B/op`, in-place scanner |
 
 > **License:** Licensed under the [Apache License 2.0](LICENSE). Permissive open-source license with an explicit patent grant — free for academic, personal, and commercial deployments. See [NOTICE](NOTICE) and [License](#license) for details.
 
@@ -73,7 +80,8 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the forward path. Go (`cmd
 
 - **Multi-Tenant Isolation and Sandbox Boundary:** Submissions execute within secure, unprivileged containers backed by `go-judge`. Every execution is bounded by Linux cgroups v2 (CPU time, memory quotas, swap isolation), PID limits, wall-clock watchdog timers, read-only root filesystems, and syscall filters.
 - **Real-Time Streaming Lifecycle via SSE:** Clients receive immediate feedback across state changes (`QUEUED`, `COMPILING`, `RUNNING`, `TEST_RESULT`, `VERDICT`) over an efficient HTTP Server-Sent Events channel with automatic reconnect resilience and replay buffers.
-- **Zero-Allocation Stream Output Evaluation:** Output evaluation (`exact`, `token`, `float`) runs through an in-place whitespace scanner that executes with zero heap allocations and 0 B/op memory footprint.
+- **Zero-Allocation & SIMD Output Evaluation:** Output evaluation (`exact`, `token`, `float`) runs through an in-place whitespace scanner with zero heap allocations (`0 B/op`) and SIMD-accelerated fast paths (`33.19 ns` `judge_exact`, `116.96 ns` `judge_token`).
+- **Rust Hot-Path Architecture (`engine-rs`):** Global `mimalloc` allocator, full `[profile.release]` LTO, `TCP_NODELAY` (`ListenerExt::tap_io`), zero-clone Redis `HSET` enqueueing, and parallel `tokio::join!` rate/admission checks for sub-millisecond ingest at 20,000+ concurrency.
 - **Interactive Problems Support:** Full bidirectional inter-process communication (`pipeMapping`) connects student solutions with reactive interactor binaries live in the sandbox.
 - **Multi-File Projects & Whitelisted Compiler Flags:** Supports multi-file project archives with strict path traversal validation and fine-grained compiler optimization flags (`-O3`, `-std=c++20`).
 - **Custom Interactive Checkers:** Supports special judges and `testlib.h`-style checkers in C++, Python, or Go with SHA-256 binary caching.
@@ -243,7 +251,7 @@ Microbenchmarks demonstrate sustained 0 B/op and 0 allocs/op across `exact`, `to
 
 ### Environment Variables
 
-Configuration parameters are loaded from environment variables on startup. Reference template: `deploy/systemd/env.example`.
+Configuration parameters are loaded from environment variables on startup. Reference templates: [`deploy/systemd/env.example`](deploy/systemd/env.example) (standard) and [`deploy/systemd/env-20k.example`](deploy/systemd/env-20k.example) (tuned for **20,000+ concurrent students**, including `LimitNOFILE` and `sysctl` guidance).
 
 | Variable | Default Value | Description |
 |---|---|---|
@@ -542,6 +550,8 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 | `python` | CPython 3.12 | No | 2.0 s | 512 MB |
 | `javascript` | Node.js 24 LTS | No | 2.0 s | 512 MB |
 | `sqlite` | SQLite 3.45 (`sqlite3 -batch`) | No | 2.0 s | 512 MB |
+| `postgres` | PostgreSQL (`@electric-sql/pglite` via `ae-pg-run`) | No | 5.0 s | 1 GB |
+| `mysql` | MariaDB / MySQL (`mariadbd` sandbox via `ae-mysql-run`) | No | 5.0 s | 1 GB |
 | `bash` | Bash | No | 2.0 s | 256 MB |
 | `rust` | rustc 1.85 (`-O --edition=2021`) | Yes | 2.0 s | 512 MB |
 | `csharp` | Mono (`mcs`, `mono`) | Yes | 2.0 s | 512 MB (Min 128 MB) |
@@ -617,7 +627,36 @@ Embedded database migrations (`migrations/`) run automatically at service initia
 
 ## Performance Benchmarks
 
-Conducted on a dual-socket, 256-thread Linux host with 512 GB RAM and NVMe storage (go-judge parallelism 64, 64 engine workers):
+### Rust Engine (`engine-rs`) — 20,000 Concurrent Students
+
+Conducted on a 256-core x86_64 Linux host (499 GiB RAM) with `engine-rs` (`mimalloc`, LTO, `TCP_NODELAY`, `AC_WORKERS=128`, `AC_DB_MAX_CONNS=200`, `AC_BLOCK_READ_TIMEOUT=50ms`, `nofile=1048576`), `go-judge` (`-parallelism=128 -output-limit=128m`), Redis 7, and PostgreSQL 18 (`max_connections=350`):
+
+**End-to-End 20,000-Student Stress Test (`ae-loadgen`, `--languages c,cpp,python,java --ramp 15s --duration 30s`):**
+
+| Metric | Measured Result |
+|---|---|
+| **Concurrent Simulated Students** | **20,000** |
+| **Total / Completed Submissions** | **26,751 / 26,751** |
+| **Jobs Lost / Mismatched / Error Rate** | **0 / 0 / 0.00%** (`post_retries=0`) |
+| **Sustained Throughput** | **239.25 submissions/sec** (wall time `111.81 s`) |
+| **Ingest Latency (p50 / p95 / p99)** | **0.820 ms / 2.463 ms / 7.267 ms** |
+| **Cold Verdict Latency (p50 / p95 / p99)** | **219.01 ms / 2,616.27 ms / 2,803.86 ms** (`11` cold samples) |
+| **Verdict Mix** | `24,513` AC, `1,251` CE, `178` RE, `494` TLE, `315` WA |
+
+**HTTP Ingest Micro-Benchmark (`ingest_bench.go`, concurrency `c=64`):**
+
+| Endpoint | Requests | Throughput | p50 | p95 | p99 | Errors |
+|---|---|---|---|---|---|---|
+| `GET /api/v1/languages` | 5,000 | **44,833 req/s** | **261 µs** | 5.881 ms | 34.804 ms | 0 |
+| `POST /api/v1/execute` | 2,000 | **12,784 req/s** | **2.064 ms** | 12.256 ms | 88.953 ms | 0 |
+
+**SIMD / Zero-Allocation Judge Micro-Benchmarks:**
+- `judge_exact`: **33.19 ns**
+- `judge_token`: **116.96 ns**
+
+### Go Engine Historical Baseline (Round 3)
+
+Conducted on a dual-socket, 256-thread Linux host with 512 GB RAM and NVMe storage (`go-judge` parallelism 64, 64 engine workers):
 
 | Concurrency Profile | Total Submissions | Total Duration | Mean Throughput | Jobs Lost |
 |---|---|---|---|---|
@@ -626,7 +665,7 @@ Conducted on a dual-socket, 256-thread Linux host with 512 GB RAM and NVMe stora
 | 800 concurrent clients | 2,400 jobs | 21.6 s | 111.1 jobs/sec | 0 (0.00%) |
 | **5,000 concurrent clients** | **15,000 jobs** | **124.0 s** | **121.0 jobs/sec** | **0 (0.00%)** |
 
-Review `docs/benchmarks/benchmark-results.md` for in-depth percentiles (p50, p95, p99) and latency profiles.
+Review [`docs/benchmarks/benchmark-results.md`](docs/benchmarks/benchmark-results.md) for in-depth percentiles (p50, p95, p99), cold vs. queue-saturated latencies, and configuration notes.
 
 ---
 
