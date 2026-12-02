@@ -1,0 +1,18 @@
+deploy/k8s/go-judge.yaml
+  h_05a82d06d5f9e3 30
+docker-compose.yml
+  h_05a82d06d5f9e3 54
+docker/go-judge/Dockerfile
+  h_05a82d06d5f9e3 71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e9a700388e1c749ec0ae7f21a7222e62b825daf4",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
