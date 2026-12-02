@@ -68,7 +68,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       'PID="/tmp/mysql_$$.pid"' \
       'cp -r /opt/mysql-template "$DIR"' \
       'chmod -R u+rwX "$DIR"' \
-      'mariadbd --no-defaults --user=root --datadir="$DIR" --socket="$SOCK" --pid-file="$PID" --skip-networking --skip-grant-tables --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 --innodb-use-native-aio=0 --innodb-buffer-pool-size=16M --performance-schema=OFF >/tmp/mysql.log 2>&1 &' \
+      '/usr/sbin/mariadbd --no-defaults --user=root --datadir="$DIR" --socket="$SOCK" --pid-file="$PID" --skip-networking --skip-grant-tables --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 --innodb-use-native-aio=0 --innodb-buffer-pool-size=16M --performance-schema=OFF >/tmp/mysql.log 2>&1 &' \
       'cleanup() { [ -f "$PID" ] && kill "$(cat "$PID")" 2>/dev/null || true; rm -rf "$DIR" "$SOCK" "$PID"; }' \
       'trap cleanup EXIT' \
       'i=0; while [ $i -lt 50 ]; do mariadb-admin --socket="$SOCK" ping >/dev/null 2>&1 && break; i=$((i+1)); sleep 0.05; done' \
