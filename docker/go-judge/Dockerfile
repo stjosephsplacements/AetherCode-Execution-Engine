@@ -44,15 +44,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && mkdir -p /opt/pg-template && chown postgres:postgres /opt/pg-template \
     && su -s /bin/sh postgres -c "${PG_BIN}/initdb -D /opt/pg-template --auth=trust --no-sync" \
     && chmod -R a+rX /opt/pg-template \
-    && mariadb-install-db --datadir=/opt/mysql-template --auth-root-authentication-method=normal --skip-test-db \
+    && mariadb-install-db --datadir=/opt/mysql-template --auth-root-authentication-method=normal --skip-test-db --innodb-log-file-size=4M --innodb-data-file-path=ibdata1:4M:autoextend \
     && chmod -R a+rX /opt/mysql-template \
     && printf '%s\n' \
       '#!/bin/sh' \
       'set -eu' \
       'PG_BIN="$(dirname "$(find /usr/lib/postgresql -type f -name pg_ctl | head -n 1)")"' \
       'DIR="/tmp/pgdata_$$"' \
-      'cp -a /opt/pg-template "$DIR"' \
-      'chmod 700 "$DIR"' \
+      'cp -r /opt/pg-template "$DIR"' \
+      'chmod -R u+rwX "$DIR" && chmod 700 "$DIR"' \
       'cleanup() { "$PG_BIN/pg_ctl" -D "$DIR" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$DIR"; }' \
       'trap cleanup EXIT' \
       '"$PG_BIN/pg_ctl" -D "$DIR" -l /tmp/pg.log -o "-k /tmp -h \"\" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=10" start >/dev/null' \
@@ -64,8 +64,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       'DIR="/tmp/mydata_$$"' \
       'SOCK="/tmp/mysql_$$.sock"' \
       'PID="/tmp/mysql_$$.pid"' \
-      'cp -a /opt/mysql-template "$DIR"' \
-      'mariadbd --datadir="$DIR" --socket="$SOCK" --pid-file="$PID" --skip-networking --skip-grant-tables --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 --innodb-use-native-aio=0 --innodb-buffer-pool-size=16M --performance-schema=OFF >/tmp/mysql.log 2>&1 &' \
+      'cp -r /opt/mysql-template "$DIR"' \
+      'chmod -R u+rwX "$DIR"' \
+      'mariadbd --datadir="$DIR" --socket="$SOCK" --pid-file="$PID" --skip-networking --skip-grant-tables --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 --innodb-use-native-aio=0 --innodb-buffer-pool-size=16M --innodb-log-file-size=4M --innodb-data-file-path=ibdata1:4M:autoextend --innodb-temp-data-file-path=ibtmp1:1M:autoextend --performance-schema=OFF >/tmp/mysql.log 2>&1 &' \
       'cleanup() { [ -f "$PID" ] && kill "$(cat "$PID")" 2>/dev/null || true; rm -rf "$DIR" "$SOCK" "$PID"; }' \
       'trap cleanup EXIT' \
       'i=0; while [ $i -lt 50 ]; do mariadb-admin --socket="$SOCK" ping >/dev/null 2>&1 && break; i=$((i+1)); sleep 0.05; done' \
