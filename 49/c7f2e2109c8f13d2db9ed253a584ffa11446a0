@@ -1,0 +1,14 @@
+docker/go-judge/Dockerfile
+  h_05a82d06d5f9e3 71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "49c7f2e2109c8f13d2db9ed253a584ffa11446a0",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
