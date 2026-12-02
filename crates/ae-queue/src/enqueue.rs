@@ -230,65 +230,65 @@ impl Queue {
         let id = &job.job_id;
         let mut pipe = redis::pipe();
         if !set.tests.is_empty() {
-            let secret: Vec<u8> = match (&self.master_key, set.callback_secret.is_empty()) {
-                (Some(k), false) => encrypt(k, &set.callback_secret)?,
-                _ => set.callback_secret.clone().into_bytes(),
-            };
+            let secret: std::borrow::Cow<'_, [u8]> =
+                match (&self.master_key, set.callback_secret.is_empty()) {
+                    (Some(k), false) => std::borrow::Cow::Owned(encrypt(k, &set.callback_secret)?),
+                    _ => std::borrow::Cow::Borrowed(set.callback_secret.as_bytes()),
+                };
             let l = &job.limits;
-            let mut f: Vec<(String, Vec<u8>)> = vec![
-                ("count".into(), set.tests.len().to_string().into_bytes()),
-                ("cpu_ns".into(), l.cpu_ns.to_string().into_bytes()),
-                ("mem_bytes".into(), l.mem_bytes.to_string().into_bytes()),
-                ("stack_bytes".into(), l.stack_bytes.to_string().into_bytes()),
-                ("procs".into(), l.procs.to_string().into_bytes()),
-                (
-                    "checker".into(),
-                    checker_name(job.checker, &set.checker_code).into(),
-                ),
-                ("checker_code".into(), set.checker_code.clone().into_bytes()),
-                (
-                    "checker_language".into(),
-                    set.checker_language.clone().into_bytes(),
-                ),
-                (
-                    "interactor_code".into(),
-                    set.interactor_code.clone().into_bytes(),
-                ),
-                (
-                    "interactor_language".into(),
-                    set.interactor_language.clone().into_bytes(),
-                ),
-                ("callback_url".into(), set.callback_url.clone().into_bytes()),
-                ("callback_secret".into(), secret),
-                ("output_mode".into(), set.output_mode.clone().into_bytes()),
-            ];
+            let key = format!("ac:tests:{id}");
+            let hset = pipe.cmd("HSET");
+            hset.arg(&key)
+                .arg("count")
+                .arg(set.tests.len().to_string())
+                .arg("cpu_ns")
+                .arg(l.cpu_ns.to_string())
+                .arg("mem_bytes")
+                .arg(l.mem_bytes.to_string())
+                .arg("stack_bytes")
+                .arg(l.stack_bytes.to_string())
+                .arg("procs")
+                .arg(l.procs.to_string())
+                .arg("checker")
+                .arg(checker_name(job.checker, &set.checker_code))
+                .arg("checker_code")
+                .arg(set.checker_code.as_bytes())
+                .arg("checker_language")
+                .arg(set.checker_language.as_bytes())
+                .arg("interactor_code")
+                .arg(set.interactor_code.as_bytes())
+                .arg("interactor_language")
+                .arg(set.interactor_language.as_bytes())
+                .arg("callback_url")
+                .arg(set.callback_url.as_bytes())
+                .arg("callback_secret")
+                .arg(&*secret)
+                .arg("output_mode")
+                .arg(set.output_mode.as_bytes());
             if !set.traceparent.is_empty() {
-                f.push(("traceparent".into(), set.traceparent.clone().into_bytes()));
+                hset.arg("traceparent").arg(set.traceparent.as_bytes());
             }
             if !set.files.is_empty() {
-                f.push(("files_json".into(), json(&set.files)?.into_bytes()));
+                hset.arg("files_json").arg(json(&set.files)?.as_bytes());
             }
             if !l.args.is_empty() {
-                f.push(("args_json".into(), json(&l.args)?.into_bytes()));
+                hset.arg("args_json").arg(json(&l.args)?.as_bytes());
             }
             if !set.compiler_flags.is_empty() {
-                f.push((
-                    "compiler_flags_json".into(),
-                    json(&set.compiler_flags)?.into_bytes(),
-                ));
+                hset.arg("compiler_flags_json")
+                    .arg(json(&set.compiler_flags)?.as_bytes());
             }
             for (i, t) in set.tests.iter().enumerate() {
-                f.push((format!("{i}:input"), t.input.clone().into_bytes()));
-                f.push((
-                    format!("{i}:expected"),
-                    t.expected_output.clone().into_bytes(),
-                ));
+                hset.arg(format!("{i}:input"))
+                    .arg(t.input.as_bytes())
+                    .arg(format!("{i}:expected"))
+                    .arg(t.expected_output.as_bytes());
                 if !t.env.is_empty() {
-                    f.push((format!("{i}:env_json"), json(&t.env)?.into_bytes()));
+                    hset.arg(format!("{i}:env_json"))
+                        .arg(json(&t.env)?.as_bytes());
                 }
             }
-            let key = format!("ac:tests:{id}");
-            pipe.cmd("HSET").arg(&key).arg(&f).ignore();
+            hset.ignore();
             pipe.cmd("EXPIRE")
                 .arg(&key)
                 .arg(TEST_DATA_TTL.as_secs())
