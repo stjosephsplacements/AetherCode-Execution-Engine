@@ -1,0 +1,14 @@
+docker-compose.yml
+  h_05a82d06d5f9e3 93-96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f26e7ac86f8164e4f9b45a3205a146e77e8112cb",
+  "prompts": {},
+  "humans": {
+    "h_05a82d06d5f9e3": {
+      "author": "Shreesh <shreesh@ALLENs-Mac-mini.local>"
+    }
+  }
+}
