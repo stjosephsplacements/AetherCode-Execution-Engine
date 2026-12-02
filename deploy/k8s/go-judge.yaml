@@ -27,7 +27,7 @@ spec:
             - "-enable-cpu-rate"
             - "-auth-token=$(AC_JUDGE_TOKEN)"
             - "-parallelism=8"
-            - "-output-limit=16m"
+            - "-output-limit=128m"
             - "-copy-out-limit=16m"
             - "-dir=/opt/file-store"
           env:
