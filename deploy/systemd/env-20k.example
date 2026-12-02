@@ -1,0 +1,76 @@
+# AetherCode Execution Engine (Rust `engine`) — 20,000+ Concurrent Students Profile
+#
+# Copy to /etc/aethercode/engine.env (chmod 600) and replace all CHANGE_ME values.
+# Host OS prerequisites for 20k+ concurrent SSE/WebSocket connections:
+#   - ulimit -n 1048576 (LimitNOFILE=1048576 in systemd, nofile=65536+ in Docker)
+#   - sysctl: net.core.somaxconn=65535, net.ipv4.tcp_max_syn_backlog=65535,
+#             net.ipv4.ip_local_port_range="1024 65535", net.ipv4.tcp_tw_reuse=1
+#   - PostgreSQL: max_connections >= 300 (or PgBouncer transaction/session pool)
+#   - go-judge: -parallelism=64+ per replica (scale horizontally for <1s p95 verdicts)
+
+# --- Network & Role ---
+AC_ROLE=all
+AC_GATEWAY_ADDR=0.0.0.0:5100
+AC_DEBUG_ADDR=127.0.0.1
+AC_DEBUG_PORT=6060
+AC_TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+AC_CORS_ALLOWED_ORIGINS=https://aethercode.example.com
+
+# --- Database (PostgreSQL 18) ---
+AC_DATABASE_URL=postgres://aethercode:CHANGE_ME@127.0.0.1:5432/aethercode_exec?sslmode=require
+# Optional RLS-enforced app role pool:
+# AC_DATABASE_APP_URL=postgres://aethercode_app:CHANGE_ME@127.0.0.1:5432/aethercode_exec?sslmode=require
+AC_DB_MAX_CONNS=200
+AC_DB_RETENTION_DAYS=30
+
+# --- Redis 7 Streams ---
+AC_REDIS_ADDR=127.0.0.1:6379
+AC_REDIS_PASSWORD=CHANGE_ME
+AC_REDIS_DB=0
+AC_REDIS_POOL_SIZE=512
+AC_REDIS_MIN_IDLE_CONNS=64
+AC_SUBMIT_STREAM=ac:submissions:submit
+AC_RUN_STREAM=ac:submissions:run
+AC_BULK_STREAM=ac:submissions:bulk
+AC_CONSUMER_GROUP=workers
+AC_SUBMIT_WEIGHT=3
+AC_BULK_WEIGHT=1
+AC_BLOCK_READ_TIMEOUT=50ms
+
+# --- Sandbox (go-judge) ---
+AC_JUDGE_URL=http://127.0.0.1:5050
+AC_JUDGE_TOKEN=CHANGE_ME
+AC_PREWARM=64
+AC_SANDBOX_STDOUT_MAX_BYTES=8388608
+AC_SANDBOX_STDERR_MAX_BYTES=1048576
+
+# --- Workers, Compile Cache & Admission Control (20k+ Scale) ---
+# 0 = auto (1/4 of CPU cores); set explicitly to match go-judge total parallelism:
+AC_WORKERS=64
+AC_WORKER_COUNT=64
+AC_TEST_PARALLELISM=8
+AC_JOB_TIMEOUT=120s
+AC_ADMISSION_MAX_QUEUE_DEPTH=50000
+AC_COMPILE_CACHE_TTL=30m
+AC_COMPILE_CACHE_MAX_MB=4096
+
+# --- Authentication (OIDC / Zitadel) ---
+AC_AUTH_ENABLED=true
+AC_ALLOW_UNAUTH=false
+AC_OIDC_ISSUER=https://sso.example.com
+AC_OIDC_JWKS_URL=https://sso.example.com/oauth/v2/keys
+AC_OIDC_AUDIENCE=CHANGE_ME
+
+# --- Rate Limiting ---
+AC_RATE_LIMIT_PER_MINUTE=120
+AC_RATE_LIMIT_BURST=30
+AC_RATE_LIMIT_UNAUTH_PER_MINUTE=0
+AC_RATE_LIMIT_UNAUTH_BURST=5
+
+# --- Webhooks (32-byte = 64 hex chars; generate with: openssl rand -hex 32) ---
+AC_WEBHOOK_MASTER_KEY=CHANGE_ME_64_HEX_CHARS
+
+# --- Observability (Prometheus on AC_DEBUG_ADDR:AC_DEBUG_PORT/metrics) ---
+AC_LOG_LEVEL=info
+AC_LOG_FORMAT=json
+# AC_OTLP_ENDPOINT=http://127.0.0.1:4318
