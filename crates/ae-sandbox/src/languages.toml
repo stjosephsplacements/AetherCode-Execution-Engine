@@ -230,7 +230,7 @@ SELECT 'hello';
 [languages.postgres.execute_cmd]
 args = ["/usr/local/bin/ae-pg-run"]
 env = ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"]
-limits = { cpu = 5_000_000_000, memory = 536_870_912, procs = 30 }
+limits = { cpu = 5_000_000_000, memory = 1_073_741_824, procs = 64 }
 
 [languages.mysql]
 compiler = ["/usr/bin/mariadb", "--version"]
@@ -242,4 +242,4 @@ SELECT 'hello';
 [languages.mysql.execute_cmd]
 args = ["/usr/local/bin/ae-mysql-run"]
 env = ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"]
-limits = { cpu = 5_000_000_000, memory = 536_870_912, procs = 30 }
+limits = { cpu = 5_000_000_000, memory = 1_073_741_824, procs = 64 }

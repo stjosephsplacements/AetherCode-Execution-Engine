@@ -49,7 +49,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && printf '%s\n' \
       '#!/bin/sh' \
       'set -eu' \
-      'PG_BIN="$(dirname "$(find /usr/lib/postgresql -name postgres | head -n 1)")"' \
+      'PG_BIN="$(dirname "$(find /usr/lib/postgresql -type f -name pg_ctl | head -n 1)")"' \
       'DIR="/tmp/pgdata_$$"' \
       'cp -a /opt/pg-template "$DIR"' \
       'chmod 700 "$DIR"' \
@@ -65,7 +65,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       'SOCK="/tmp/mysql_$$.sock"' \
       'PID="/tmp/mysql_$$.pid"' \
       'cp -a /opt/mysql-template "$DIR"' \
-      'mariadbd --datadir="$DIR" --socket="$SOCK" --pid-file="$PID" --skip-networking --skip-grant-tables --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 >/tmp/mysql.log 2>&1 &' \
+      'mariadbd --datadir="$DIR" --socket="$SOCK" --pid-file="$PID" --skip-networking --skip-grant-tables --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 --innodb-use-native-aio=0 --innodb-buffer-pool-size=16M --performance-schema=OFF >/tmp/mysql.log 2>&1 &' \
       'cleanup() { [ -f "$PID" ] && kill "$(cat "$PID")" 2>/dev/null || true; rm -rf "$DIR" "$SOCK" "$PID"; }' \
       'trap cleanup EXIT' \
       'i=0; while [ $i -lt 50 ]; do mariadb-admin --socket="$SOCK" ping >/dev/null 2>&1 && break; i=$((i+1)); sleep 0.05; done' \
