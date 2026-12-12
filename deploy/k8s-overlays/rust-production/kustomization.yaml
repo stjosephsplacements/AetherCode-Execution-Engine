@@ -6,7 +6,7 @@ resources:
   - servicemonitor.yaml
 
 replicas:
-  - name: aethercode-exec-gateway
+  - name: aethercode-exec-rs-gateway
     count: 2
-  - name: aethercode-exec-worker
+  - name: aethercode-exec-rs-worker
     count: 3

@@ -7,7 +7,7 @@ metadata:
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: aethercode-exec
+      app.kubernetes.io/name: aethercode-exec-rs
   endpoints:
     - port: metrics
       path: /metrics
