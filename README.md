@@ -654,6 +654,32 @@ Conducted on a 256-core x86_64 Linux host (499 GiB RAM) with `engine-rs` (`mimal
 - `judge_exact`: **33.19 ns**
 - `judge_token`: **116.96 ns**
 
+### Live Production Cluster Benchmark (k3s — December 2026)
+
+Measured directly against the live k3s production service (`aethercode-exec-rs-svc`, 2 `engine-rs` gateways, 3 `engine-rs` workers, `go-judge` v1.13.0, and Redis 7):
+
+**HTTP Endpoint Throughput (`hey`, `n=5,000`, `c=64`):**
+
+| Endpoint | Throughput | p50 | p95 | p99 |
+|---|---|---|---|---|
+| `GET /api/v1/languages` | **41,477 req/s** | **0.6 ms** | 3.3 ms | 31.4 ms |
+| `GET /api/v1/health` (DB + Redis + Sandbox) | **1,533 req/s** | **2.0 ms** | 3.1 ms | 139.7 ms |
+
+**Per-Language Warm End-to-End Verdict Latency (Submit + Poll to `accepted`):**
+
+| Language | Cold E2E | Warm p50 E2E | Warm Min |
+|---|---|---|---|
+| `go` | 28.6 ms | **29.1 ms** | 28.4 ms |
+| `python` | 30.6 ms | **31.1 ms** | 30.4 ms |
+| `cpp` | 33.4 ms | **32.3 ms** | 32.1 ms |
+| `java` | 61.5 ms | **57.3 ms** | 28.9 ms |
+| `javascript` | 109.1 ms | **111.8 ms** | 85.7 ms |
+
+**Concurrent Mixed-Language Load Test (`c=32`, `n=200` across `cpp`, `python`, `go`, `javascript`):**
+- **Throughput:** **317.15 jobs/sec** (`200/200` `accepted`, `0` errors, `0.63 s` wall time)
+- **Ingest Latency:** **2.19 ms** p50 / **14.82 ms** p95 / **19.49 ms** p99
+- **End-to-End Verdict Latency:** **82.6 ms** p50 / **163.4 ms** p95 / **173.4 ms** p99
+
 ### Go Engine Historical Baseline (Round 3)
 
 Conducted on a dual-socket, 256-thread Linux host with 512 GB RAM and NVMe storage (`go-judge` parallelism 64, 64 engine workers):
