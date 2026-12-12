@@ -890,7 +890,7 @@ pub async fn get_submission(
                     && cached.user_id.as_deref() == Some(i.user_id.to_string().as_str())
             } else {
                 let token = query.get("stream_token").map_or("", String::as_str);
-                !token.is_empty() && st.queue.validate_stream_token(&sid, token).await
+                verify_token(&st.queue, &sid, token).await
             };
             if allowed {
                 return json_response(StatusCode::OK, &cached.response);
@@ -917,10 +917,7 @@ pub async fn get_submission(
             stderr_preview: r.stderr_preview,
         })
         .collect();
-    let is_terminal = matches!(
-        sub.status,
-        Status::Completed | Status::Failed | Status::Cancelled
-    );
+    let is_terminal = matches!(sub.status, Status::Completed | Status::Failed);
     let resp = SubmissionResponse {
         job_id: sub.id.clone(),
         status: sub.status,
