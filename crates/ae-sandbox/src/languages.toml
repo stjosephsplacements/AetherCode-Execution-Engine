@@ -59,7 +59,7 @@ import "fmt"
 func main() { fmt.Println("hello") }
 '''
 [languages.go.compile_cmd]
-args = ["/usr/bin/go", "build", "-o", "/w/main", "/w/main.go"]
+args = ["/usr/bin/go", "build", "-ldflags=-s -w", "-o", "/w/main", "/w/main.go"]
 env = ["PATH=/usr/bin:/bin", "HOME=/tmp", "GOCACHE=/tmp/go-cache"]
 limits = { cpu = 30_000_000_000, memory = 1_073_741_824, procs = 512 }
 [languages.go.execute_cmd]
@@ -140,11 +140,11 @@ public class Program { public static void Main() { System.Console.WriteLine("hel
 '''
 [languages.csharp.compile_cmd]
 args = ["/usr/bin/mcs", "-out:/w/main.exe", "/w/Main.cs"]
-env = ["PATH=/usr/bin:/bin"]
+env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
 limits = { cpu = 15_000_000_000, memory = 536_870_912, procs = 50 }
 [languages.csharp.execute_cmd]
 args = ["/usr/bin/mono", "/w/main.exe"]
-env = ["PATH=/usr/bin:/bin"]
+env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 20, min_memory = 134_217_728 }
 
 [languages.kotlin]

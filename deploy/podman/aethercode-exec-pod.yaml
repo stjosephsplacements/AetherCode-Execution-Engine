@@ -1,19 +1,32 @@
 # Native Podman Pod manifest for `podman play kube`.
-# Build images first:
-#   podman build -t localhost/aethercode-exec-rs:latest -f Dockerfile.rs .
-#   podman build -t localhost/aethercode-go-judge:latest ./docker/go-judge
+# Build/tag images first:
+#   podman build -t ghcr.io/stjosephsplacements/aethercode-exec-rs:latest -f Dockerfile.rs .
+#   podman build -t ghcr.io/stjosephsplacements/aethercode-go-judge:latest ./docker/go-judge
 # Run:
 #   podman kube play deploy/podman/aethercode-exec-pod.yaml
 apiVersion: v1
 kind: Pod
 metadata:
   name: aethercode-exec
+  namespace: aethercode
   labels:
     app: aethercode-exec
 spec:
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
   containers:
     - name: postgres
       image: docker.io/library/postgres:18-alpine
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
       env:
         - name: POSTGRES_USER
           value: aethercode
@@ -24,13 +37,31 @@ spec:
       volumeMounts:
         - name: pg-data
           mountPath: /var/lib/postgresql/data
+        - name: pg-run
+          mountPath: /var/run/postgresql
+        - name: tmp
+          mountPath: /tmp
     - name: redis
       image: docker.io/library/redis:7-alpine
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
       args: ["redis-server", "--save", "", "--appendonly", "no"]
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
     - name: go-judge
-      image: localhost/aethercode-go-judge:latest
+      image: ghcr.io/stjosephsplacements/aethercode-go-judge:latest
       securityContext:
         privileged: true
+        seccompProfile:
+          type: RuntimeDefault
       args:
         - "-http-addr=127.0.0.1:5050"
         - "-mount-conf=/opt/mount.yaml"
@@ -43,7 +74,16 @@ spec:
         - name: gojudge-data
           mountPath: /opt/file-store
     - name: gateway
-      image: localhost/aethercode-exec-rs:latest
+      image: ghcr.io/stjosephsplacements/aethercode-exec-rs:latest
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
       ports:
         - containerPort: 5100
           hostPort: 5100
@@ -66,8 +106,20 @@ spec:
           value: "true"
         - name: AC_LOG_FORMAT
           value: json
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
     - name: worker
-      image: localhost/aethercode-exec-rs:latest
+      image: ghcr.io/stjosephsplacements/aethercode-exec-rs:latest
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
       env:
         - name: AC_ROLE
           value: worker
@@ -83,8 +135,15 @@ spec:
           value: http://127.0.0.1:5050
         - name: AC_LOG_FORMAT
           value: json
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
   volumes:
     - name: pg-data
       emptyDir: {}
+    - name: pg-run
+      emptyDir: {}
     - name: gojudge-data
+      emptyDir: {}
+    - name: tmp
       emptyDir: {}
