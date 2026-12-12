@@ -64,7 +64,7 @@ jobs:
           DST="development"
 
           # Validate branch name to prevent path injection in gh api calls
-          if ! echo "${SRC}" | grep -qE '^[a-zA-Z0-9._/-]+$'; then
+          if ! grep -qE '^[a-zA-Z0-9._/-]+$' <<<"${SRC}"; then
             echo "::error::Invalid branch name: ${SRC}"
             exit 1
           fi
@@ -98,7 +98,7 @@ jobs:
               --body "Automatic promotion of \`${SRC}\` into \`${DST}\` — CI passed." 2>&1)"; then
               echo "${url}"
               # Not being allowed to open PRs is a repository setting; anything else fails the run.
-              if printf '%s' "${url}" | grep -q 'not permitted to create'; then
+              if grep -q 'not permitted to create' <<<"${url}"; then
                 echo "::warning::Could not open a PR for ${SRC} -> ${DST}; open one by hand"
                 exit 0
               fi
@@ -184,7 +184,7 @@ jobs:
               --title "promote: ${src} -> ${dst}" \
               --body "Automatic promotion of \`${src}\` to \`${dst}\`. **Requires an approving review from an org member before merge.**" 2>&1)"; then
               echo "${url}"
-              if printf '%s' "${url}" | grep -q 'not permitted to create'; then
+              if grep -q 'not permitted to create' <<<"${url}"; then
                 echo "::warning::Could not open a PR for ${src} -> ${dst}; open one by hand"
                 return 0
               fi
