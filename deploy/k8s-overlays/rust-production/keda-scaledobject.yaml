@@ -1,4 +1,15 @@
-# CNCF KEDA ScaledObject for Redis Streams autoscaling of engine-rs workers
+# CNCF KEDA TriggerAuthentication + ScaledObject for Redis Streams autoscaling of engine-rs workers
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: aethercode-exec-redis-auth
+  namespace: aethercode
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: aethercode-exec-secrets
+      key: AC_REDIS_PASSWORD
+---
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
@@ -16,11 +27,7 @@ spec:
       metadata:
         address: aethercode-exec-redis.aethercode.svc.cluster.local:6379
         stream: ac:submissions:run
-        consumerGroup: ac:workers
+        consumerGroup: workers
         pendingEntriesCount: "10"
-    - type: redis-streams
-      metadata:
-        address: aethercode-exec-redis.aethercode.svc.cluster.local:6379
-        stream: ac:submissions:submit
-        consumerGroup: ac:workers
-        pendingEntriesCount: "20"
+      authenticationRef:
+        name: aethercode-exec-redis-auth
