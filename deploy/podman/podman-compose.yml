@@ -1,0 +1,85 @@
+# Podman Compose stack for AetherCode Rust Execution Engine.
+# Usage:
+#   cp ../../.env.example ../../.env
+#   podman-compose -f deploy/podman/podman-compose.yml up -d --build
+
+name: aethercode-podman
+
+services:
+  db:
+    image: docker.io/library/postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aethercode}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-aethercode_exec}
+    volumes:
+      - db-podman-data:/var/lib/postgresql/data:Z
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+  go-judge:
+    build:
+      context: ../../docker/go-judge
+    restart: unless-stopped
+    privileged: true
+    security_opt:
+      - label=disable
+    volumes:
+      - gojudge-podman-data:/opt/file-store:Z
+    command:
+      - "-http-addr=0.0.0.0:5050"
+      - "-mount-conf=/opt/mount.yaml"
+      - "-enable-cpu-rate"
+      - "-auth-token=${AC_JUDGE_TOKEN:?Set AC_JUDGE_TOKEN in .env}"
+      - "-parallelism=64"
+      - "-output-limit=128m"
+      - "-copy-out-limit=16m"
+      - "-dir=/opt/file-store"
+
+  engine-rs-gateway:
+    build:
+      context: ../..
+      dockerfile: Dockerfile.rs
+    image: localhost/aethercode-exec-rs:latest
+    restart: unless-stopped
+    environment:
+      AC_ROLE: "gateway"
+      AC_GATEWAY_ADDR: "0.0.0.0:5100"
+      AC_DEBUG_ADDR: "0.0.0.0:6060"
+      AC_DATABASE_URL: "postgres://${POSTGRES_USER:-aethercode}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aethercode_exec}"
+      AC_REDIS_ADDR: "redis:6379"
+      AC_JUDGE_URL: "http://go-judge:5050"
+      AC_JUDGE_TOKEN: "${AC_JUDGE_TOKEN}"
+      AC_AUTH_ENABLED: "${AC_AUTH_ENABLED:-false}"
+      AC_ALLOW_UNAUTH: "${AC_ALLOW_UNAUTH:-true}"
+      AC_LOG_FORMAT: "json"
+    ports:
+      - "5100:5100"
+      - "127.0.0.1:6060:6060"
+    depends_on:
+      - db
+      - redis
+      - go-judge
+
+  engine-rs-worker:
+    image: localhost/aethercode-exec-rs:latest
+    restart: unless-stopped
+    environment:
+      AC_ROLE: "worker"
+      AC_WORKERS: "${AC_WORKERS:-12}"
+      AC_COMPILE_CACHE_MAX_MB: "${AC_COMPILE_CACHE_MAX_MB:-2048}"
+      AC_DATABASE_URL: "postgres://${POSTGRES_USER:-aethercode}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aethercode_exec}"
+      AC_REDIS_ADDR: "redis:6379"
+      AC_JUDGE_URL: "http://go-judge:5050"
+      AC_JUDGE_TOKEN: "${AC_JUDGE_TOKEN}"
+      AC_LOG_FORMAT: "json"
+    depends_on:
+      - engine-rs-gateway
+
+volumes:
+  db-podman-data:
+  gojudge-podman-data:

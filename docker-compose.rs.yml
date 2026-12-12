@@ -1,0 +1,116 @@
+# Production-tuned Docker Compose stack for the Rust Execution Engine (engine-rs).
+# Usage:
+#   cp .env.example .env   # set POSTGRES_PASSWORD and AC_JUDGE_TOKEN
+#   docker compose -f docker-compose.rs.yml up -d --build --scale engine-rs-worker=3
+
+name: aethercode-rs
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aethercode}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-aethercode_exec}
+    command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=512MB"]
+    volumes:
+      - db-rs-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-aethercode} -d $${POSTGRES_DB:-aethercode_exec}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "1gb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  go-judge:
+    build:
+      context: ./docker/go-judge
+    restart: unless-stopped
+    cgroup: host
+    privileged: true
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - gojudge-rs-data:/opt/file-store
+    command:
+      - "-http-addr=0.0.0.0:5050"
+      - "-mount-conf=/opt/mount.yaml"
+      - "-enable-cpu-rate"
+      - "-auth-token=${AC_JUDGE_TOKEN:?Set AC_JUDGE_TOKEN in .env}"
+      - "-parallelism=64"
+      - "-output-limit=128m"
+      - "-copy-out-limit=16m"
+      - "-dir=/opt/file-store"
+
+  engine-rs-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.rs
+      args:
+        COMMIT_SHA: "${COMMIT_SHA:-prod}"
+    image: aethercode-exec-rs:latest
+    restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    environment:
+      AC_ROLE: "gateway"
+      AC_GATEWAY_ADDR: "0.0.0.0:5100"
+      AC_DEBUG_ADDR: "0.0.0.0:6060"
+      AC_DATABASE_URL: "postgres://${POSTGRES_USER:-aethercode}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aethercode_exec}"
+      AC_DB_MAX_CONNS: "${AC_DB_MAX_CONNS:-100}"
+      AC_REDIS_ADDR: "redis:6379"
+      AC_JUDGE_URL: "http://go-judge:5050"
+      AC_JUDGE_TOKEN: "${AC_JUDGE_TOKEN}"
+      AC_AUTH_ENABLED: "${AC_AUTH_ENABLED:-false}"
+      AC_ALLOW_UNAUTH: "${AC_ALLOW_UNAUTH:-true}"
+      AC_JWT_SECRET: "${AC_JWT_SECRET:-}"
+      AC_LOG_FORMAT: "json"
+    ports:
+      - "5100:5100"
+      - "127.0.0.1:6060:6060"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      go-judge:
+        condition: service_started
+
+  engine-rs-worker:
+    image: aethercode-exec-rs:latest
+    restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    environment:
+      AC_ROLE: "worker"
+      AC_WORKERS: "${AC_WORKERS:-12}"
+      AC_COMPILE_CACHE_MAX_MB: "${AC_COMPILE_CACHE_MAX_MB:-2048}"
+      AC_DATABASE_URL: "postgres://${POSTGRES_USER:-aethercode}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aethercode_exec}"
+      AC_DB_MAX_CONNS: "${AC_DB_MAX_CONNS:-50}"
+      AC_REDIS_ADDR: "redis:6379"
+      AC_JUDGE_URL: "http://go-judge:5050"
+      AC_JUDGE_TOKEN: "${AC_JUDGE_TOKEN}"
+      AC_LOG_FORMAT: "json"
+    depends_on:
+      engine-rs-gateway:
+        condition: service_started
+
+volumes:
+  db-rs-data:
+  gojudge-rs-data:

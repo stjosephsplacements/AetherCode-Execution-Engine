@@ -1,0 +1,90 @@
+# Native Podman Pod manifest for `podman play kube`.
+# Build images first:
+#   podman build -t localhost/aethercode-exec-rs:latest -f Dockerfile.rs .
+#   podman build -t localhost/aethercode-go-judge:latest ./docker/go-judge
+# Run:
+#   podman kube play deploy/podman/aethercode-exec-pod.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: aethercode-exec
+  labels:
+    app: aethercode-exec
+spec:
+  containers:
+    - name: postgres
+      image: docker.io/library/postgres:18-alpine
+      env:
+        - name: POSTGRES_USER
+          value: aethercode
+        - name: POSTGRES_PASSWORD
+          value: aethercode-dev-pass
+        - name: POSTGRES_DB
+          value: aethercode_exec
+      volumeMounts:
+        - name: pg-data
+          mountPath: /var/lib/postgresql/data
+    - name: redis
+      image: docker.io/library/redis:7-alpine
+      args: ["redis-server", "--save", "", "--appendonly", "no"]
+    - name: go-judge
+      image: localhost/aethercode-go-judge:latest
+      securityContext:
+        privileged: true
+      args:
+        - "-http-addr=127.0.0.1:5050"
+        - "-mount-conf=/opt/mount.yaml"
+        - "-enable-cpu-rate"
+        - "-parallelism=64"
+        - "-output-limit=128m"
+        - "-copy-out-limit=16m"
+        - "-dir=/opt/file-store"
+      volumeMounts:
+        - name: gojudge-data
+          mountPath: /opt/file-store
+    - name: gateway
+      image: localhost/aethercode-exec-rs:latest
+      ports:
+        - containerPort: 5100
+          hostPort: 5100
+        - containerPort: 6060
+          hostPort: 6060
+      env:
+        - name: AC_ROLE
+          value: gateway
+        - name: AC_GATEWAY_ADDR
+          value: 0.0.0.0:5100
+        - name: AC_DEBUG_ADDR
+          value: 0.0.0.0:6060
+        - name: AC_DATABASE_URL
+          value: postgres://aethercode:aethercode-dev-pass@127.0.0.1:5432/aethercode_exec
+        - name: AC_REDIS_ADDR
+          value: 127.0.0.1:6379
+        - name: AC_JUDGE_URL
+          value: http://127.0.0.1:5050
+        - name: AC_ALLOW_UNAUTH
+          value: "true"
+        - name: AC_LOG_FORMAT
+          value: json
+    - name: worker
+      image: localhost/aethercode-exec-rs:latest
+      env:
+        - name: AC_ROLE
+          value: worker
+        - name: AC_WORKERS
+          value: "12"
+        - name: AC_COMPILE_CACHE_MAX_MB
+          value: "2048"
+        - name: AC_DATABASE_URL
+          value: postgres://aethercode:aethercode-dev-pass@127.0.0.1:5432/aethercode_exec
+        - name: AC_REDIS_ADDR
+          value: 127.0.0.1:6379
+        - name: AC_JUDGE_URL
+          value: http://127.0.0.1:5050
+        - name: AC_LOG_FORMAT
+          value: json
+  volumes:
+    - name: pg-data
+      emptyDir: {}
+    - name: gojudge-data
+      emptyDir: {}
