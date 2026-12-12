@@ -591,7 +591,11 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 | `kotlin` | `kotlinc` and OpenJDK 21 | Yes | 2.0 s | 512 MB (Min 256 MB) |
 | `typescript` | Bun | No | 2.0 s | 512 MB |
 
-The bundled sandbox image (`docker/go-judge`) installs every language above except `typescript` (Bun has no Debian package). Kotlin ships as a pinned JetBrains `kotlinc` (`KOTLIN_VERSION` in the Dockerfile). At startup, and every five minutes, the engine checks that each language's compiler and runtime exist in the sandbox: `GET /api/v1/languages` reports `available`, and `POST /api/v1/execute` answers `400` for a language that is not installed. Install `bun` in your own sandbox image to enable TypeScript.
+The bundled sandbox image (`docker/go-judge`) installs every language above except `typescript` (Bun has no Debian package). Kotlin ships as a pinned JetBrains `kotlinc` (`KOTLIN_VERSION` in the Dockerfile). At startup, and every five minutes, the engine checks that each language's compiler and runtime exist in the sandbox: `GET /api/v1/languages` reports `available`, and `POST /api/v1/execute` answers `400` for a language that is not installed.
+
+- **Live k3s Verification (12/16 `accepted` out-of-the-box):** `c`, `cpp`, `java`, `go`, `python`, `javascript`, `sqlite`, `bash`, `rust`, `php`, `ruby`, and `kotlin` all pass end-to-end execution (`accepted`).
+- **`csharp` (`mcs`/`mono`):** `crates/ae-sandbox/src/languages.toml` sets `HOME=/tmp` so Mono's startup probe succeeds inside read-only/sandboxed environments (rebuild `engine-rs` to pick up if running an older image).
+- **`postgres`, `mysql`, `typescript`:** Require `ae-pg-run`, `ae-mysql-run` (`mariadbd`), and `bun` to be bundled in the `go-judge` sandbox image; otherwise `GET /api/v1/languages` safely reports `available: false`.
 
 Compilation phase limits: C and C++ allow 10 s CPU and 256 MB RAM; Java allows 15 s CPU and 512 MB RAM; Go allows 30 s CPU and 1 GB RAM.
 
