@@ -6,10 +6,10 @@
 #
 # Base image pinned to v1.13.0 (the version the engine is validated against).
 # To update: docker pull criyle/go-judge:<new-tag> && docker inspect --format='{{.RepoDigests}}' criyle/go-judge:<new-tag>
-FROM criyle/go-judge:v1.13.0 AS go-judge
+FROM criyle/go-judge:v1.13.0@sha256:045fc695345e87aefd1aefe18f68a1b7c9307709519a92c8faa627a5599f145b AS go-judge
 
 # Debian 13 (trixie): openjdk-21 is not packaged for bookworm.
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
 
 # Pin JetBrains Kotlin compiler (no Debian package). Bump with the release tag.
 ARG KOTLIN_VERSION=2.1.21
