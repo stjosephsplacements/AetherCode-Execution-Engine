@@ -270,6 +270,21 @@ impl CompileCache {
         }
     }
 
+    /// Evicts a compile-cache entry from both L1 (memory) and L2 (Redis),
+    /// e.g. when `go-judge` restarts and loses an in-memory `file_id`.
+    pub async fn invalidate(&self, key: &CacheKey) {
+        {
+            let mut st = self.shared.lock();
+            st.entries.remove(key);
+        }
+        if let Some(mut conn) = self.shared.redis.clone() {
+            let redis_key = format!("{COMPILE_CACHE_REDIS_PREFIX}{}", key.as_str());
+            let mut cmd = redis::cmd("DEL");
+            cmd.arg(&redis_key);
+            let _ = tokio::time::timeout(L2_REDIS_TIMEOUT, cmd.query_async::<i64>(&mut conn)).await;
+        }
+    }
+
     async fn l2_get(&self, key: &CacheKey) -> Option<String> {
         let mut conn = self.shared.redis.clone()?;
         let redis_key = format!("{COMPILE_CACHE_REDIS_PREFIX}{}", key.as_str());

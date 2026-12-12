@@ -828,7 +828,7 @@ pub async fn cancel(
     json_response(StatusCode::OK, &serde_json::json!({ "cancelled": true }))
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct SubmissionResponse {
     job_id: String,
     status: Status,
@@ -846,7 +846,7 @@ struct SubmissionResponse {
     results: Vec<TestResultOut>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct TestResultOut {
     test_index: i32,
     verdict: String,
@@ -865,6 +865,13 @@ fn rfc3339_ms(ms: i64) -> String {
     format!("{}Z", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
+#[derive(Serialize, Deserialize)]
+struct CachedSubmission {
+    tenant_id: String,
+    user_id: Option<String>,
+    response: SubmissionResponse,
+}
+
 /// `GET /api/v1/submissions/{id}`.
 pub async fn get_submission(
     State(st): State<AppState>,
@@ -873,6 +880,24 @@ pub async fn get_submission(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let identity = identity.map(|Extension(i)| i);
+    if let Ok(parsed) = uuid::Uuid::parse_str(&raw_id) {
+        let sid = parsed.to_string();
+        if let Some(raw) = st.queue.get_cached_submission(&sid).await
+            && let Ok(cached) = serde_json::from_str::<CachedSubmission>(&raw)
+        {
+            let allowed = if let Some(ref i) = identity {
+                cached.tenant_id == i.tenant_id.to_string()
+                    && cached.user_id.as_deref() == Some(i.user_id.to_string().as_str())
+            } else {
+                let token = query.get("stream_token").map_or("", String::as_str);
+                !token.is_empty() && st.queue.validate_stream_token(&sid, token).await
+            };
+            if allowed {
+                return json_response(StatusCode::OK, &cached.response);
+            }
+        }
+    }
+
     let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query).await {
         Ok(s) => s,
         Err(r) => return *r,
@@ -892,22 +917,33 @@ pub async fn get_submission(
             stderr_preview: r.stderr_preview,
         })
         .collect();
-    json_response(
-        StatusCode::OK,
-        &SubmissionResponse {
-            job_id: sub.id,
-            status: sub.status,
-            verdict: sub.verdict.map(metrics::verdict_label).unwrap_or_default(),
-            compile_stderr: sub.compile_stderr,
-            language: sub.language,
-            cpu_time_ns: sub.cpu_time_ns,
-            memory_bytes: sub.memory_bytes,
-            test_count: sub.test_count,
-            tests_passed: sub.tests_passed,
-            created_at: rfc3339_ms(sub.created_at),
-            results,
-        },
-    )
+    let is_terminal = matches!(
+        sub.status,
+        Status::Completed | Status::Failed | Status::Cancelled
+    );
+    let resp = SubmissionResponse {
+        job_id: sub.id.clone(),
+        status: sub.status,
+        verdict: sub.verdict.map(metrics::verdict_label).unwrap_or_default(),
+        compile_stderr: sub.compile_stderr,
+        language: sub.language,
+        cpu_time_ns: sub.cpu_time_ns,
+        memory_bytes: sub.memory_bytes,
+        test_count: sub.test_count,
+        tests_passed: sub.tests_passed,
+        created_at: rfc3339_ms(sub.created_at),
+        results,
+    };
+    if is_terminal
+        && let Ok(serialized) = serde_json::to_string(&CachedSubmission {
+            tenant_id: sub.tenant_id,
+            user_id: sub.user_id,
+            response: resp.clone(),
+        })
+    {
+        st.queue.set_cached_submission(&resp.job_id, &serialized).await;
+    }
+    json_response(StatusCode::OK, &resp)
 }
 
 #[derive(Serialize)]

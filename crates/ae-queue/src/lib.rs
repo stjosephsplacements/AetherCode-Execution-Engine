@@ -98,6 +98,31 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// Reads a cached terminal submission JSON payload from Redis (`< 1ms` fast path).
+    pub async fn get_cached_submission(&self, id: &str) -> Option<String> {
+        let mut conn = self.conn.clone();
+        let key = format!("ac:sub:v1:{id}");
+        let op = redis::cmd("GET").arg(&key).query_async::<Option<String>>(&mut conn);
+        tokio::time::timeout(Duration::from_millis(150), op)
+            .await
+            .ok()
+            .and_then(std::result::Result::ok)
+            .flatten()
+    }
+
+    /// Caches a terminal submission JSON payload in Redis for 300 seconds.
+    pub async fn set_cached_submission(&self, id: &str, json: &str) {
+        let mut conn = self.conn.clone();
+        let key = format!("ac:sub:v1:{id}");
+        let op = redis::cmd("SET")
+            .arg(&key)
+            .arg(json)
+            .arg("EX")
+            .arg(300)
+            .query_async::<()>(&mut conn);
+        let _ = tokio::time::timeout(Duration::from_millis(150), op).await;
+    }
+
     /// Connects to `AC_REDIS_ADDR` (with `AC_REDIS_PASSWORD` when set) and idempotently
     /// creates the consumer group on the submit, run and bulk streams.
     ///
