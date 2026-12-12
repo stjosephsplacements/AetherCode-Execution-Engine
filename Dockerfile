@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- Build stage ----
-FROM golang:1.27.4-alpine AS build
+FROM golang:1.27.5-alpine@sha256:8880bf9b77fb0f31eaf36b526f5a11eeaa808318e3d54468af6ec8771f2229fb AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download -x
@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 GOFLAGS="-trimpath" go build \
     -o /out/aethercode-exec ./cmd/stj-exec
 
 # ---- Runtime stage ----
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \

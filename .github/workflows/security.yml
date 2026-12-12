@@ -32,7 +32,7 @@ jobs:
           cache: true
 
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
 
       - name: Run govulncheck
         run: govulncheck ./...
@@ -81,7 +81,7 @@ jobs:
 
       - name: Install and run Semgrep
         run: |
-          python3 -m pip install --quiet semgrep
+          python3 -m pip install --quiet semgrep==1.151.0
           semgrep scan \
             --config p/golang \
             --config p/rust \

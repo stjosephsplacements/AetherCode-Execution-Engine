@@ -48,7 +48,7 @@ jobs:
           persist-credentials: false
       - name: Install and run zizmor
         run: |
-          python3 -m pip install --quiet zizmor
+          python3 -m pip install --quiet zizmor==1.22.0
           zizmor --format sarif --no-exit-codes .github/workflows > zizmor.sarif
       - name: Upload zizmor SARIF
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
@@ -91,9 +91,9 @@ jobs:
           persist-credentials: false
       - name: Install kustomize & kubeconform
         run: |
-          curl -fsSL https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh | bash
+          curl -fsSL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.6.0/kustomize_v5.6.0_linux_amd64.tar.gz | tar xz
           sudo mv kustomize /usr/local/bin/
-          curl -fsSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
           sudo mv kubeconform /usr/local/bin/
       - name: Validate base and overlays
         run: |
