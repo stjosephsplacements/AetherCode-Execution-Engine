@@ -1,0 +1,26 @@
+# CNCF KEDA ScaledObject for Redis Streams autoscaling of engine-rs workers
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: aethercode-exec-rs-worker-scaler
+  namespace: aethercode
+spec:
+  scaleTargetRef:
+    name: aethercode-exec-rs-worker
+  minReplicaCount: 3
+  maxReplicaCount: 16
+  pollingInterval: 5
+  cooldownPeriod: 60
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: aethercode-exec-redis.aethercode.svc.cluster.local:6379
+        stream: ac:submissions:run
+        consumerGroup: ac:workers
+        pendingEntriesCount: "10"
+    - type: redis-streams
+      metadata:
+        address: aethercode-exec-redis.aethercode.svc.cluster.local:6379
+        stream: ac:submissions:submit
+        consumerGroup: ac:workers
+        pendingEntriesCount: "20"

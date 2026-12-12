@@ -1,0 +1,28 @@
+# CNCF Kyverno ClusterPolicies for AetherCode Execution Engine
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: aethercode-exec-require-non-root
+spec:
+  validationFailureAction: Audit
+  background: true
+  rules:
+    - name: check-run-as-non-root
+      match:
+        any:
+          - resources:
+              kinds: ["Pod"]
+              namespaces: ["aethercode"]
+              selector:
+                matchLabels:
+                  app.kubernetes.io/name: aethercode-exec-rs
+      validate:
+        message: "engine-rs pods must set runAsNonRoot: true and drop ALL capabilities."
+        pattern:
+          spec:
+            containers:
+              - securityContext:
+                  runAsNonRoot: true
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: ["ALL"]
