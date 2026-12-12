@@ -78,6 +78,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chmod +x /usr/local/bin/ae-pg-run /usr/local/bin/ae-mysql-run
 
 WORKDIR /opt
+# Pre-warm Go stdlib build cache so cold Go compiles skip rebuilding stdlib
+RUN GOCACHE=/tmp/go-cache HOME=/tmp /usr/bin/go build std || true
 COPY --from=go-judge /opt/go-judge /opt/go-judge
 COPY mount.yaml /opt/mount.yaml
 EXPOSE 5050

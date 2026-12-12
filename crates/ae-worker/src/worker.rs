@@ -292,6 +292,7 @@ impl Worker {
         let deadline = Instant::now() + budget;
 
         let mut binary: Option<CachedFile> = None;
+        let mut compile_key: Option<CacheKey> = None;
         if lang.is_compiled() {
             if !inner.store.set_status(id, Status::Compiling).await? {
                 tracing::info!(job_id = id, "submission became terminal before compile");
@@ -309,6 +310,7 @@ impl Worker {
                 &set.compiler_flags,
                 &version,
             );
+            compile_key = Some(key.clone());
             let build = compile(
                 inner.sandbox.clone(),
                 &lang,
@@ -382,6 +384,65 @@ impl Worker {
             .await
         {
             Ok(o) => o,
+            Err(e)
+                if compile_key.is_some()
+                    && (e.to_string().contains("404") || e.to_string().contains("file not found")) =>
+            {
+                let key = compile_key.as_ref().unwrap().clone();
+                tracing::warn!(job_id = id, error = %e, "stale sandbox file_id; invalidating compile cache and recompiling");
+                inner.cache.invalidate(&key).await;
+                let build = compile(
+                    inner.sandbox.clone(),
+                    &lang,
+                    &sub.source_code,
+                    &set.files,
+                    &set.compiler_flags,
+                );
+                let recompiled =
+                    tokio::time::timeout_at(deadline, inner.cache.get_or_compile(key, build))
+                        .await
+                        .unwrap_or_else(|_| Err(Error::Other("compile: job deadline exceeded".into())));
+                match recompiled {
+                    Ok((f, _)) => {
+                        binary = Some(f);
+                        match self
+                            .prepare_and_run(
+                                id,
+                                &lang,
+                                &sub.source_code,
+                                binary.as_ref(),
+                                &limits,
+                                &spec,
+                                deadline,
+                            )
+                            .await
+                        {
+                            Ok(o) => o,
+                            Err(e2) => {
+                                return self
+                                    .fail(
+                                        id,
+                                        lang_id,
+                                        started,
+                                        Verdict::InternalError,
+                                        &format!("batch run: {e2}"),
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                    Err(Error::Compile(stderr)) => {
+                        return self
+                            .fail(id, lang_id, started, Verdict::CompilationError, &stderr)
+                            .await;
+                    }
+                    Err(e2) => {
+                        return self
+                            .fail(id, lang_id, started, Verdict::InternalError, &e2.to_string())
+                            .await;
+                    }
+                }
+            }
             Err(e) => {
                 return self
                     .fail(
