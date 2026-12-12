@@ -102,7 +102,9 @@ impl Queue {
     pub async fn get_cached_submission(&self, id: &str) -> Option<String> {
         let mut conn = self.conn.clone();
         let key = format!("ac:sub:v1:{id}");
-        let op = redis::cmd("GET").arg(&key).query_async::<Option<String>>(&mut conn);
+        let mut cmd = redis::cmd("GET");
+        cmd.arg(&key);
+        let op = cmd.query_async::<Option<String>>(&mut conn);
         tokio::time::timeout(Duration::from_millis(150), op)
             .await
             .ok()
@@ -114,12 +116,9 @@ impl Queue {
     pub async fn set_cached_submission(&self, id: &str, json: &str) {
         let mut conn = self.conn.clone();
         let key = format!("ac:sub:v1:{id}");
-        let op = redis::cmd("SET")
-            .arg(&key)
-            .arg(json)
-            .arg("EX")
-            .arg(300)
-            .query_async::<()>(&mut conn);
+        let mut cmd = redis::cmd("SET");
+        cmd.arg(&key).arg(json).arg("EX").arg(300);
+        let op = cmd.query_async::<()>(&mut conn);
         let _ = tokio::time::timeout(Duration::from_millis(150), op).await;
     }
 
