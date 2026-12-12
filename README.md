@@ -131,6 +131,33 @@ until curl -fsS http://127.0.0.1:5101/readyz; do sleep 1; done
 
 > **Security Note:** In the local development compose file, the sandbox container runs with `privileged: true` solely to mount cgroups and configure nested namespaces on dev kernels. For bare-metal or cloud production deployments, run go-judge directly as a dedicated unprivileged system daemon or Kubernetes pod with configured cgroups v2 controllers.
 
+### Production Docker, Podman & Kubernetes Deployment
+
+- **Docker Compose (Rust `engine-rs` split gateway + scalable workers):**
+
+```bash
+cp .env.example .env   # set POSTGRES_PASSWORD and AC_JUDGE_TOKEN
+docker compose -f docker-compose.rs.yml up -d --build --scale engine-rs-worker=3
+```
+
+- **Podman (`podman-compose` or single-Pod `podman kube play`):**
+
+```bash
+# Option 1: podman-compose (with :Z SELinux volume labels)
+podman-compose -f deploy/podman/podman-compose.yml up -d --build
+
+# Option 2: native Podman Pod
+podman build -t localhost/aethercode-exec-rs:latest -f Dockerfile.rs .
+podman build -t localhost/aethercode-go-judge:latest ./docker/go-judge
+podman kube play deploy/podman/aethercode-exec-pod.yaml
+```
+
+- **Kubernetes (`rust-production` Kustomize overlay + Prometheus `ServiceMonitor`):**
+
+```bash
+kubectl apply -k deploy/k8s-overlays/rust-production/
+```
+
 ### Local Source Compilation
 
 **Go engine** (current production path):
@@ -679,6 +706,12 @@ Measured directly against the live k3s production service (`aethercode-exec-rs-s
 - **Throughput:** **317.15 jobs/sec** (`200/200` `accepted`, `0` errors, `0.63 s` wall time)
 - **Ingest Latency:** **2.19 ms** p50 / **14.82 ms** p95 / **19.49 ms** p99
 - **End-to-End Verdict Latency:** **82.6 ms** p50 / **163.4 ms** p95 / **173.4 ms** p99
+
+**Core Stress Test (`c=256` Read & `c=128`, `n=1,000` Multi-Testcase Jobs / `3,000` Testcases):**
+- **`GET /api/v1/languages` (`n=25,000`, `c=256`):** **44,447 req/s** (`0.56 s` total), **2.1 ms** p50 / **18.3 ms** p95 / **39.9 ms** p99
+- **1,000-Job Multi-Testcase Stress (`c=128`, polling `GET /api/v1/submissions/{id}` every 25 ms):**
+  - **Ingest Latency (`POST /api/v1/execute`):** **1.99 ms** p50 / **8.38 ms** p95 / **16.99 ms** p99
+  - **Completed:** `938/1,000` jobs (`26.12 jobs/s`, `78.36 testcases/s`, `35.91 s` wall time; `62` client timeouts at `30s` due to PostgreSQL pool contention on aggressive `25ms` polling — use SSE `GET /api/v1/stream` under heavy concurrency to bypass DB polling)
 
 ### Go Engine Historical Baseline (Round 3)
 
