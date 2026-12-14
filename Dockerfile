@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 GOFLAGS="-trimpath" go build \
     -o /out/aethercode-exec ./cmd/stj-exec
 
 # ---- Runtime stage ----
-FROM debian:bookworm-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
