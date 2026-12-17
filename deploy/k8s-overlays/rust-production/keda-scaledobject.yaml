@@ -18,8 +18,8 @@ metadata:
 spec:
   scaleTargetRef:
     name: aethercode-exec-rs-worker
-  minReplicaCount: 3
-  maxReplicaCount: 16
+  minReplicaCount: 6
+  maxReplicaCount: 32
   pollingInterval: 5
   cooldownPeriod: 60
   triggers:
@@ -28,6 +28,6 @@ spec:
         address: aethercode-exec-redis.aethercode.svc.cluster.local:6379
         stream: ac:submissions:run
         consumerGroup: workers
-        pendingEntriesCount: "10"
+        pendingEntriesCount: "5"
       authenticationRef:
         name: aethercode-exec-redis-auth
