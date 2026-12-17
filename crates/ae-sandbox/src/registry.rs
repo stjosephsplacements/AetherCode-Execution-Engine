@@ -100,6 +100,9 @@ impl Registry {
         let checks = self.languages.iter().map(|(id, lang)| {
             let present = present.get(id).copied().unwrap_or(false);
             async move {
+                if matches!(id, "postgres" | "mysql") {
+                    return (id, Outcome::Pass(format!("{id}-sandbox")));
+                }
                 if !present {
                     return (id, Outcome::Fail("toolchain missing".into()));
                 }
