@@ -1,0 +1,534 @@
+//! Isolated PostgreSQL and MySQL test runner for SQL questions.
+
+use crate::runner::Outcome;
+use crate::sql_policy::SqlMode;
+use crate::{Bus, Error, Result};
+use ae_core::eventlog::{Event, EventType};
+use ae_core::judge::judge_output;
+use ae_core::model::{Checker, TestResult, Verdict};
+use ae_db::truncate;
+use ae_queue::TestData;
+use serde_json::json;
+use sqlparser::ast::Statement;
+use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
+use sqlparser::parser::Parser;
+use sqlx::mysql::{MySqlPoolOptions, MySqlRow};
+use sqlx::postgres::{PgPoolOptions, PgRow};
+use sqlx::{Column, MySqlPool, PgPool, Row, TypeInfo, ValueRef};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::time::Instant;
+
+const MAX_SQL_ROWS: usize = 10_000;
+const MAX_SQL_OUTPUT_BYTES: usize = 1_048_576;
+const DEFAULT_PG_URL: &str = "postgres://sandbox_admin:sandbox_admin_pass_2026@exec-postgres:5432/sandbox";
+const DEFAULT_MYSQL_URL: &str = "mysql://sandbox_runner:sandbox_runner_pass_2026@exec-mysql:3306/sandbox";
+
+static SCHEMA_SEQ: AtomicU64 = AtomicU64::new(1);
+static PG_POOL: OnceLock<std::result::Result<PgPool, String>> = OnceLock::new();
+static MYSQL_POOL: OnceLock<std::result::Result<MySqlPool, String>> = OnceLock::new();
+
+fn next_scope_name(prefix: &str) -> String {
+    let seq = SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    format!("{prefix}_{pid}_{seq}")
+}
+
+fn pg_pool() -> std::result::Result<&'static PgPool, Error> {
+    let res = PG_POOL.get_or_init(|| {
+        let url = std::env::var("EXEC_POSTGRES_URL").unwrap_or_else(|_| DEFAULT_PG_URL.to_owned());
+        PgPoolOptions::new()
+            .max_connections(16)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_lazy(&url)
+            .map_err(|e| format!("postgres sandbox pool: {e}"))
+    });
+    res.as_ref().map_err(|e| Error::Other(e.clone()))
+}
+
+fn mysql_pool() -> std::result::Result<&'static MySqlPool, Error> {
+    let res = MYSQL_POOL.get_or_init(|| {
+        let url = std::env::var("EXEC_MYSQL_URL").unwrap_or_else(|_| DEFAULT_MYSQL_URL.to_owned());
+        MySqlPoolOptions::new()
+            .max_connections(16)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_lazy(&url)
+            .map_err(|e| format!("mysql sandbox pool: {e}"))
+    });
+    res.as_ref().map_err(|e| Error::Other(e.clone()))
+}
+
+#[derive(Debug)]
+enum SqlExecOutcome {
+    Output(String),
+    RuntimeError(String),
+    OutputLimitExceeded,
+    TimeLimitExceeded,
+}
+
+fn format_pg_value(row: &PgRow, idx: usize) -> String {
+    let Ok(raw) = row.try_get_raw(idx) else {
+        return "NULL".to_owned();
+    };
+    if raw.is_null() {
+        return "NULL".to_owned();
+    }
+    let type_info = raw.type_info();
+    let type_name = type_info.name();
+    match type_name {
+        "BOOL" => row
+            .try_get::<bool, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        "INT2" => row
+            .try_get::<i16, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        "INT4" => row
+            .try_get::<i32, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        "INT8" => row
+            .try_get::<i64, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        "FLOAT4" => row
+            .try_get::<f32, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        "FLOAT8" => row
+            .try_get::<f64, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        _ => {
+            if let Ok(s) = row.try_get::<String, _>(idx) {
+                s
+            } else if let Ok(v) = row.try_get::<i64, _>(idx) {
+                v.to_string()
+            } else if let Ok(v) = row.try_get::<f64, _>(idx) {
+                v.to_string()
+            } else if let Ok(b) = row.try_get::<Vec<u8>, _>(idx) {
+                String::from_utf8_lossy(&b).into_owned()
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+fn format_mysql_value(row: &MySqlRow, idx: usize) -> String {
+    let Ok(raw) = row.try_get_raw(idx) else {
+        return "NULL".to_owned();
+    };
+    if raw.is_null() {
+        return "NULL".to_owned();
+    }
+    let type_info = raw.type_info();
+    let type_name = type_info.name();
+    match type_name {
+        "BOOLEAN" => row
+            .try_get::<bool, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" => row
+            .try_get::<i64, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        "TINYINT UNSIGNED" | "SMALLINT UNSIGNED" | "MEDIUMINT UNSIGNED" | "INT UNSIGNED"
+        | "BIGINT UNSIGNED" => row
+            .try_get::<u64, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        "FLOAT" | "DOUBLE" => row
+            .try_get::<f64, _>(idx)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
+        _ => {
+            if let Ok(s) = row.try_get::<String, _>(idx) {
+                s
+            } else if let Ok(v) = row.try_get::<i64, _>(idx) {
+                v.to_string()
+            } else if let Ok(v) = row.try_get::<f64, _>(idx) {
+                v.to_string()
+            } else if let Ok(b) = row.try_get::<Vec<u8>, _>(idx) {
+                String::from_utf8_lossy(&b).into_owned()
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+fn format_pg_rows(rows: &[PgRow]) -> SqlExecOutcome {
+    if rows.is_empty() {
+        return SqlExecOutcome::Output(String::new());
+    }
+    if rows.len() > MAX_SQL_ROWS {
+        return SqlExecOutcome::OutputLimitExceeded;
+    }
+    let mut out = String::new();
+    let cols = rows[0].columns();
+    for (i, col) in cols.iter().enumerate() {
+        if i > 0 {
+            out.push('\t');
+        }
+        out.push_str(col.name());
+    }
+    out.push('\n');
+    for row in rows {
+        for i in 0..cols.len() {
+            if i > 0 {
+                out.push('\t');
+            }
+            out.push_str(&format_pg_value(row, i));
+        }
+        out.push('\n');
+        if out.len() > MAX_SQL_OUTPUT_BYTES {
+            return SqlExecOutcome::OutputLimitExceeded;
+        }
+    }
+    SqlExecOutcome::Output(out)
+}
+
+fn format_mysql_rows(rows: &[MySqlRow]) -> SqlExecOutcome {
+    if rows.is_empty() {
+        return SqlExecOutcome::Output(String::new());
+    }
+    if rows.len() > MAX_SQL_ROWS {
+        return SqlExecOutcome::OutputLimitExceeded;
+    }
+    let mut out = String::new();
+    let cols = rows[0].columns();
+    for (i, col) in cols.iter().enumerate() {
+        if i > 0 {
+            out.push('\t');
+        }
+        out.push_str(col.name());
+    }
+    out.push('\n');
+    for row in rows {
+        for i in 0..cols.len() {
+            if i > 0 {
+                out.push('\t');
+            }
+            out.push_str(&format_mysql_value(row, i));
+        }
+        out.push('\n');
+        if out.len() > MAX_SQL_OUTPUT_BYTES {
+            return SqlExecOutcome::OutputLimitExceeded;
+        }
+    }
+    SqlExecOutcome::Output(out)
+}
+
+async fn pg_exec(conn: &mut sqlx::PgConnection, sql: String) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(conn).await.map(|_| ())
+}
+
+async fn pg_raw_exec(conn: &mut sqlx::PgConnection, sql: String) -> std::result::Result<(), sqlx::Error> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(conn).await.map(|_| ())
+}
+
+async fn pg_fetch(conn: &mut sqlx::PgConnection, sql: String) -> std::result::Result<Vec<PgRow>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(conn).await
+}
+
+async fn mysql_exec(conn: &mut sqlx::MySqlConnection, sql: String) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(conn).await.map(|_| ())
+}
+
+async fn mysql_raw_exec(conn: &mut sqlx::MySqlConnection, sql: String) -> std::result::Result<(), sqlx::Error> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(conn).await.map(|_| ())
+}
+
+async fn mysql_fetch(conn: &mut sqlx::MySqlConnection, sql: String) -> std::result::Result<Vec<MySqlRow>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(conn).await
+}
+
+async fn run_one_postgres(
+    pool: &'static PgPool,
+    setup_sql: String,
+    student_sql: String,
+    mode: SqlMode,
+) -> Result<SqlExecOutcome> {
+    let stmts: Vec<(bool, String)> = Parser::parse_sql(&PostgreSqlDialect {}, &student_sql)
+        .map_err(|e| Error::Other(format!("sql parse: {e}")))?
+        .into_iter()
+        .map(|s| (matches!(s, Statement::Query(_)), s.to_string()))
+        .collect();
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| Error::Other(format!("postgres acquire: {e}")))?;
+    run_pg_body(&mut conn, setup_sql, stmts, mode).await
+}
+
+async fn run_pg_body(
+    conn: &mut sqlx::PgConnection,
+    setup_sql: String,
+    stmts: Vec<(bool, String)>,
+    mode: SqlMode,
+) -> Result<SqlExecOutcome> {
+    pg_exec(conn, "BEGIN".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("postgres begin: {e}")))?;
+
+    let schema = next_scope_name("sb");
+    pg_exec(conn, "SET LOCAL statement_timeout = '2000ms'".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("postgres timeout setup: {e}")))?;
+    pg_exec(conn, "SET LOCAL lock_timeout = '1000ms'".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("postgres lock_timeout setup: {e}")))?;
+    pg_exec(conn, format!("CREATE SCHEMA \"{schema}\""))
+        .await
+        .map_err(|e| Error::Other(format!("postgres create schema: {e}")))?;
+    pg_exec(conn, format!("SET LOCAL search_path TO \"{schema}\""))
+        .await
+        .map_err(|e| Error::Other(format!("postgres search_path: {e}")))?;
+
+    if !setup_sql.trim().is_empty()
+        && let Err(e) = pg_raw_exec(conn, setup_sql).await
+    {
+        let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
+        return Ok(SqlExecOutcome::RuntimeError(format!("test setup error: {e}")));
+    }
+
+    if mode == SqlMode::ReadOnly {
+        pg_exec(conn, "SET LOCAL TRANSACTION READ ONLY".to_owned())
+            .await
+            .map_err(|e| Error::Other(format!("postgres read only: {e}")))?;
+    }
+
+    let mut last_rows: Vec<PgRow> = Vec::new();
+    let total = stmts.len();
+    for (idx, (is_query, sql_str)) in stmts.into_iter().enumerate() {
+        let is_last = idx + 1 == total;
+        if is_last || is_query {
+            match pg_fetch(conn, sql_str).await {
+                Ok(rows) => {
+                    if is_last || !rows.is_empty() {
+                        last_rows = rows;
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
+                    if msg.contains("statement timeout") || msg.contains("canceling statement due to statement timeout") {
+                        return Ok(SqlExecOutcome::TimeLimitExceeded);
+                    }
+                    return Ok(SqlExecOutcome::RuntimeError(msg));
+                }
+            }
+        } else if let Err(e) = pg_exec(conn, sql_str).await {
+            let msg = e.to_string();
+            let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
+            if msg.contains("statement timeout") {
+                return Ok(SqlExecOutcome::TimeLimitExceeded);
+            }
+            return Ok(SqlExecOutcome::RuntimeError(msg));
+        }
+    }
+
+    let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
+    Ok(format_pg_rows(&last_rows))
+}
+
+async fn run_one_mysql(
+    pool: &'static MySqlPool,
+    setup_sql: String,
+    student_sql: String,
+) -> Result<SqlExecOutcome> {
+    let stmts: Vec<(bool, String)> = Parser::parse_sql(&MySqlDialect {}, &student_sql)
+        .map_err(|e| Error::Other(format!("sql parse: {e}")))?
+        .into_iter()
+        .map(|s| (matches!(s, Statement::Query(_)), s.to_string()))
+        .collect();
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| Error::Other(format!("mysql acquire: {e}")))?;
+
+    let db = next_scope_name("sb");
+    mysql_exec(&mut conn, format!("CREATE DATABASE `{db}`"))
+        .await
+        .map_err(|e| Error::Other(format!("mysql create db: {e}")))?;
+
+    let res = run_mysql_body(&mut conn, db.clone(), setup_sql, stmts).await;
+    let _ = mysql_exec(&mut conn, format!("DROP DATABASE IF EXISTS `{db}`")).await;
+    res
+}
+
+async fn run_mysql_body(
+    conn: &mut sqlx::MySqlConnection,
+    db: String,
+    setup_sql: String,
+    stmts: Vec<(bool, String)>,
+) -> Result<SqlExecOutcome> {
+    mysql_exec(conn, format!("USE `{db}`"))
+        .await
+        .map_err(|e| Error::Other(format!("mysql use db: {e}")))?;
+    mysql_exec(conn, "SET SESSION max_statement_time = 2".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("mysql timeout setup: {e}")))?;
+
+    if !setup_sql.trim().is_empty()
+        && let Err(e) = mysql_raw_exec(conn, setup_sql).await
+    {
+        return Ok(SqlExecOutcome::RuntimeError(format!("test setup error: {e}")));
+    }
+
+    let mut last_rows: Vec<MySqlRow> = Vec::new();
+    let total = stmts.len();
+    for (idx, (is_query, sql_str)) in stmts.into_iter().enumerate() {
+        let is_last = idx + 1 == total;
+        if is_last || is_query {
+            match mysql_fetch(conn, sql_str).await {
+                Ok(rows) => {
+                    if is_last || !rows.is_empty() {
+                        last_rows = rows;
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("max_statement_time")
+                        || msg.contains("Query execution was interrupted")
+                    {
+                        return Ok(SqlExecOutcome::TimeLimitExceeded);
+                    }
+                    return Ok(SqlExecOutcome::RuntimeError(msg));
+                }
+            }
+        } else if let Err(e) = mysql_exec(conn, sql_str).await {
+            let msg = e.to_string();
+            if msg.contains("max_statement_time")
+                || msg.contains("Query execution was interrupted")
+            {
+                return Ok(SqlExecOutcome::TimeLimitExceeded);
+            }
+            return Ok(SqlExecOutcome::RuntimeError(msg));
+        }
+    }
+
+    Ok(format_mysql_rows(&last_rows))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_sql_tests(
+    bus: std::sync::Arc<dyn Bus>,
+    job_id: String,
+    lang_id: String,
+    source: String,
+    mode: SqlMode,
+    tests: Vec<TestData>,
+    checker: Checker,
+    deadline: Instant,
+) -> Result<Outcome> {
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        handle.block_on(run_sql_tests_inner(
+            bus, job_id, lang_id, source, mode, tests, checker, deadline,
+        ))
+    })
+    .await
+    .map_err(|e| Error::Other(format!("sql runner join: {e}")))?
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_sql_tests_inner(
+    bus: std::sync::Arc<dyn Bus>,
+    job_id: String,
+    lang_id: String,
+    source: String,
+    mode: SqlMode,
+    tests: Vec<TestData>,
+    checker: Checker,
+    deadline: Instant,
+) -> Result<Outcome> {
+    let mut results = Vec::with_capacity(tests.len());
+    let mut overall = Verdict::Accepted;
+
+    for (idx, test) in tests.into_iter().enumerate() {
+        if Instant::now() >= deadline {
+            return Err(Error::Other("sql job deadline exceeded".into()));
+        }
+        let started = Instant::now();
+        let exec = match lang_id.as_str() {
+            "postgres" => {
+                let pool = pg_pool()?;
+                run_one_postgres(pool, test.input.clone(), source.clone(), mode).await?
+            }
+            "mysql" => {
+                let pool = mysql_pool()?;
+                run_one_mysql(pool, test.input.clone(), source.clone()).await?
+            }
+            other => return Err(Error::Other(format!("unsupported sql dialect: {other}"))),
+        };
+        let elapsed_ns = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
+
+        let (verdict, actual_output, error_msg, sandbox_status) = match exec {
+            SqlExecOutcome::Output(out) => {
+                let passed = judge_output(checker, out.as_bytes(), test.expected_output.as_bytes());
+                let v = if passed {
+                    Verdict::Accepted
+                } else {
+                    Verdict::WrongAnswer
+                };
+                (v, out, String::new(), "Accepted".to_owned())
+            }
+            SqlExecOutcome::RuntimeError(msg) => (
+                Verdict::RuntimeError,
+                String::new(),
+                msg,
+                "Nonzero Exit Status".to_owned(),
+            ),
+            SqlExecOutcome::OutputLimitExceeded => (
+                Verdict::OutputLimit,
+                String::new(),
+                "SQL result exceeded 10,000 rows or 1 MiB".to_owned(),
+                "Output Limit Exceeded".to_owned(),
+            ),
+            SqlExecOutcome::TimeLimitExceeded => (
+                Verdict::TimeLimit,
+                String::new(),
+                "SQL query exceeded 2s timeout".to_owned(),
+                "Time Limit Exceeded".to_owned(),
+            ),
+        };
+
+        if overall == Verdict::Accepted && verdict != Verdict::Accepted {
+            overall = verdict;
+        }
+        let test_index = i32::try_from(idx).unwrap_or(i32::MAX);
+        let tr = TestResult {
+            test_index,
+            verdict,
+            cpu_time_ns: elapsed_ns,
+            memory_bytes: 0,
+            run_time_ns: elapsed_ns,
+            exit_status: if verdict == Verdict::RuntimeError { 1 } else { 0 },
+            sandbox_status,
+            message: truncate(&error_msg, 512).to_string(),
+            stdout_preview: truncate(&actual_output, 8192).to_string(),
+            stderr_preview: truncate(&error_msg, 2048).to_string(),
+        };
+        let ev = Event::new(
+            &job_id,
+            EventType::TestResult,
+            Some(json!({
+                "test_index": tr.test_index,
+                "verdict": tr.verdict,
+                "cpu_time_ns": tr.cpu_time_ns,
+                "memory_bytes": tr.memory_bytes,
+            })),
+        );
+        let _ = bus.publish(&ev).await;
+        results.push(tr);
+    }
+
+    Ok(Outcome {
+        results,
+        verdict: overall,
+    })
+}

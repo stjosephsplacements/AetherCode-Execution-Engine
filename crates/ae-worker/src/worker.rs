@@ -352,6 +352,16 @@ impl Worker {
         }
         self.publish(id, EventType::Running, None).await;
 
+        let is_sql_dialect = matches!(lang.id.as_str(), "postgres" | "mysql" | "sqlite");
+        if is_sql_dialect {
+            let mode = crate::sql_policy::SqlMode::from_compiler_flags(&set.compiler_flags);
+            if let Err(reason) = crate::sql_policy::validate_sql(&lang.id, &sub.source_code, mode) {
+                return self
+                    .fail(id, lang_id, started, Verdict::CompilationError, &reason)
+                    .await;
+            }
+        }
+
         // Interpreted source shared by many tests is uploaded once.
         if binary.is_none()
             && set.tests.len() > 1
@@ -371,18 +381,46 @@ impl Worker {
         }
 
         let run_start = Instant::now();
-        let outcome = match self
-            .prepare_and_run(
-                id,
-                &lang,
-                &sub.source_code,
-                binary.as_ref(),
-                &limits,
-                &spec,
+        let outcome = if matches!(lang.id.as_str(), "postgres" | "mysql") {
+            let mode = crate::sql_policy::SqlMode::from_compiler_flags(&set.compiler_flags);
+            match crate::sql_runner::run_sql_tests(
+                inner.bus.clone(),
+                id.to_owned(),
+                lang.id.clone(),
+                sub.source_code.clone(),
+                mode,
+                set.tests.clone(),
+                spec.checker,
                 deadline,
             )
             .await
-        {
+            {
+                Ok(o) => o,
+                Err(e) => {
+                    return self
+                        .fail(
+                            id,
+                            lang_id,
+                            started,
+                            Verdict::InternalError,
+                            &format!("sql run: {e}"),
+                        )
+                        .await;
+                }
+            }
+        } else {
+            match self
+                .prepare_and_run(
+                    id,
+                    &lang,
+                    &sub.source_code,
+                    binary.as_ref(),
+                    &limits,
+                    &spec,
+                    deadline,
+                )
+                .await
+            {
             Ok(o) => o,
             Err(e)
                 if compile_key.is_some()
@@ -454,6 +492,7 @@ impl Worker {
                     )
                     .await;
             }
+        }
         };
         obs.stage("run", run_start.elapsed());
         drop(binary);

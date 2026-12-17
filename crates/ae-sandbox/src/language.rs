@@ -390,6 +390,7 @@ pub fn run_cmd(lang: &Language, input: &RunInput<'_>, caps: OutputCaps) -> Cmd {
     let mut env = lang.run.env.clone();
     env.extend(input.env.iter().cloned());
 
+    let stdin_owned: String;
     let mut stdin = input.stdin;
     let mut copy_in = BTreeMap::new();
     if let Some(id) = input.file_id {
@@ -402,7 +403,12 @@ pub fn run_cmd(lang: &Language, input: &RunInput<'_>, caps: OutputCaps) -> Cmd {
             copy_in.insert(t.clone(), CopyIn::file_id(&id.0));
         }
     } else if lang.placement.stdin_is_source {
-        stdin = input.source;
+        if input.stdin.is_empty() {
+            stdin = input.source;
+        } else {
+            stdin_owned = format!("{}\n{}", input.stdin, input.source);
+            stdin = &stdin_owned;
+        }
     } else if !lang.is_compiled()
         && let Some(src) = &lang.placement.source
     {

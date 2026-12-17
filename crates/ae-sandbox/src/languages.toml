@@ -111,13 +111,40 @@ limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }
 compiler = ["/usr/bin/sqlite3", "--version"]
 parallelism = 8
 placement = { stdin_is_source = true }
+allowed_flags = ["--sql-mode=read_only", "--sql-mode=dml"]
 hello = '''
 SELECT 'hello';
 '''
 [languages.sqlite.execute_cmd]
-args = ["/usr/bin/sqlite3", ":memory:"]
+args = ["/usr/bin/sqlite3", "-safe", ":memory:"]
 env = ["PATH=/usr/bin:/bin"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 10 }
+
+[languages.postgres]
+compiler = ["/bin/true"]
+parallelism = 8
+placement = { stdin_is_source = true }
+allowed_flags = ["--sql-mode=read_only", "--sql-mode=dml"]
+hello = '''
+SELECT 'hello';
+'''
+[languages.postgres.execute_cmd]
+args = ["/bin/true"]
+env = ["PATH=/usr/bin:/bin"]
+limits = { cpu = 2_000_000_000, memory = 268_435_456, procs = 10 }
+
+[languages.mysql]
+compiler = ["/bin/true"]
+parallelism = 8
+placement = { stdin_is_source = true }
+allowed_flags = ["--sql-mode=read_only", "--sql-mode=dml"]
+hello = '''
+SELECT 'hello';
+'''
+[languages.mysql.execute_cmd]
+args = ["/bin/true"]
+env = ["PATH=/usr/bin:/bin"]
+limits = { cpu = 2_000_000_000, memory = 268_435_456, procs = 10 }
 
 [languages.bash]
 compiler = ["/bin/bash", "--version"]
