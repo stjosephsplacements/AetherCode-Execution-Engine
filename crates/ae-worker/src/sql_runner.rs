@@ -235,15 +235,11 @@ async fn pg_fetch(conn: &mut sqlx::PgConnection, sql: String) -> std::result::Re
 }
 
 async fn mysql_exec(conn: &mut sqlx::MySqlConnection, sql: String) -> std::result::Result<(), sqlx::Error> {
-    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(conn).await.map(|_| ())
-}
-
-async fn mysql_raw_exec(conn: &mut sqlx::MySqlConnection, sql: String) -> std::result::Result<(), sqlx::Error> {
-    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(conn).await.map(|_| ())
+    sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false).execute(conn).await.map(|_| ())
 }
 
 async fn mysql_fetch(conn: &mut sqlx::MySqlConnection, sql: String) -> std::result::Result<Vec<MySqlRow>, sqlx::Error> {
-    sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(conn).await
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).fetch_all(conn).await
 }
 
 async fn run_one_postgres(
@@ -373,10 +369,14 @@ async fn run_mysql_body(
         .await
         .map_err(|e| Error::Other(format!("mysql timeout setup: {e}")))?;
 
-    if !setup_sql.trim().is_empty()
-        && let Err(e) = mysql_raw_exec(conn, setup_sql).await
-    {
-        return Ok(SqlExecOutcome::RuntimeError(format!("test setup error: {e}")));
+    if !setup_sql.trim().is_empty() {
+        let setup_stmts = Parser::parse_sql(&MySqlDialect {}, &setup_sql)
+            .map_err(|e| Error::Other(format!("mysql setup parse: {e}")))?;
+        for stmt in setup_stmts {
+            if let Err(e) = mysql_exec(conn, stmt.to_string()).await {
+                return Ok(SqlExecOutcome::RuntimeError(format!("test setup error: {e}")));
+            }
+        }
     }
 
     let mut last_rows: Vec<MySqlRow> = Vec::new();
