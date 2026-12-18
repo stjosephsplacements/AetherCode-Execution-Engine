@@ -140,7 +140,14 @@ mod tests {
 
     #[test]
     fn allows_select_and_cte() {
-        assert!(validate_sql("postgres", "SELECT id, name FROM users ORDER BY id;", SqlMode::ReadOnly).is_ok());
+        assert!(
+            validate_sql(
+                "postgres",
+                "SELECT id, name FROM users ORDER BY id;",
+                SqlMode::ReadOnly
+            )
+            .is_ok()
+        );
         assert!(
             validate_sql(
                 "mysql",
@@ -160,14 +167,35 @@ mod tests {
 
     #[test]
     fn allows_dml_in_dml_mode_but_blocks_ddl() {
-        assert!(validate_sql("postgres", "INSERT INTO users (id) VALUES (1);", SqlMode::Dml).is_ok());
+        assert!(
+            validate_sql(
+                "postgres",
+                "INSERT INTO users (id) VALUES (1);",
+                SqlMode::Dml
+            )
+            .is_ok()
+        );
         assert!(validate_sql("postgres", "DROP TABLE users;", SqlMode::Dml).is_err());
     }
 
     #[test]
     fn blocks_dangerous_functions() {
-        assert!(validate_sql("postgres", "SELECT pg_read_file('/etc/passwd');", SqlMode::ReadOnly).is_err());
-        assert!(validate_sql("mysql", "SELECT LOAD_FILE('/etc/passwd');", SqlMode::ReadOnly).is_err());
+        assert!(
+            validate_sql(
+                "postgres",
+                "SELECT pg_read_file('/etc/passwd');",
+                SqlMode::ReadOnly
+            )
+            .is_err()
+        );
+        assert!(
+            validate_sql(
+                "mysql",
+                "SELECT LOAD_FILE('/etc/passwd');",
+                SqlMode::ReadOnly
+            )
+            .is_err()
+        );
         assert!(validate_sql("mysql", "SELECT SLEEP(10);", SqlMode::ReadOnly).is_err());
     }
 }

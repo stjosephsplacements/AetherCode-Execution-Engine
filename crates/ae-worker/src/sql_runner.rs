@@ -22,8 +22,10 @@ use tokio::time::Instant;
 
 const MAX_SQL_ROWS: usize = 10_000;
 const MAX_SQL_OUTPUT_BYTES: usize = 1_048_576;
-const DEFAULT_PG_URL: &str = "postgres://sandbox_admin:sandbox_admin_pass_2026@exec-postgres:5432/sandbox";
-const DEFAULT_MYSQL_URL: &str = "mysql://sandbox_runner:sandbox_runner_pass_2026@exec-mysql:3306/sandbox";
+const DEFAULT_PG_URL: &str =
+    "postgres://sandbox_admin:sandbox_admin_pass_2026@exec-postgres:5432/sandbox";
+const DEFAULT_MYSQL_URL: &str =
+    "mysql://sandbox_runner:sandbox_runner_pass_2026@exec-mysql:3306/sandbox";
 
 static SCHEMA_SEQ: AtomicU64 = AtomicU64::new(1);
 static PG_POOL: OnceLock<std::result::Result<PgPool, String>> = OnceLock::new();
@@ -222,24 +224,51 @@ fn format_mysql_rows(rows: &[MySqlRow]) -> SqlExecOutcome {
     SqlExecOutcome::Output(out)
 }
 
-async fn pg_exec(conn: &mut sqlx::PgConnection, sql: String) -> std::result::Result<(), sqlx::Error> {
-    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(conn).await.map(|_| ())
+async fn pg_exec(
+    conn: &mut sqlx::PgConnection,
+    sql: String,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(conn)
+        .await
+        .map(|_| ())
 }
 
-async fn pg_raw_exec(conn: &mut sqlx::PgConnection, sql: String) -> std::result::Result<(), sqlx::Error> {
-    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(conn).await.map(|_| ())
+async fn pg_raw_exec(
+    conn: &mut sqlx::PgConnection,
+    sql: String,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(conn)
+        .await
+        .map(|_| ())
 }
 
-async fn pg_fetch(conn: &mut sqlx::PgConnection, sql: String) -> std::result::Result<Vec<PgRow>, sqlx::Error> {
+async fn pg_fetch(
+    conn: &mut sqlx::PgConnection,
+    sql: String,
+) -> std::result::Result<Vec<PgRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(conn).await
 }
 
-async fn mysql_exec(conn: &mut sqlx::MySqlConnection, sql: String) -> std::result::Result<(), sqlx::Error> {
-    sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false).execute(conn).await.map(|_| ())
+async fn mysql_exec(
+    conn: &mut sqlx::MySqlConnection,
+    sql: String,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .persistent(false)
+        .execute(conn)
+        .await
+        .map(|_| ())
 }
 
-async fn mysql_fetch(conn: &mut sqlx::MySqlConnection, sql: String) -> std::result::Result<Vec<MySqlRow>, sqlx::Error> {
-    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).fetch_all(conn).await
+async fn mysql_fetch(
+    conn: &mut sqlx::MySqlConnection,
+    sql: String,
+) -> std::result::Result<Vec<MySqlRow>, sqlx::Error> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .fetch_all(conn)
+        .await
 }
 
 async fn run_one_postgres(
@@ -288,7 +317,9 @@ async fn run_pg_body(
         && let Err(e) = pg_raw_exec(conn, setup_sql).await
     {
         let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
-        return Ok(SqlExecOutcome::RuntimeError(format!("test setup error: {e}")));
+        return Ok(SqlExecOutcome::RuntimeError(format!(
+            "test setup error: {e}"
+        )));
     }
 
     if mode == SqlMode::ReadOnly {
@@ -311,7 +342,9 @@ async fn run_pg_body(
                 Err(e) => {
                     let msg = e.to_string();
                     let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
-                    if msg.contains("statement timeout") || msg.contains("canceling statement due to statement timeout") {
+                    if msg.contains("statement timeout")
+                        || msg.contains("canceling statement due to statement timeout")
+                    {
                         return Ok(SqlExecOutcome::TimeLimitExceeded);
                     }
                     return Ok(SqlExecOutcome::RuntimeError(msg));
@@ -374,7 +407,9 @@ async fn run_mysql_body(
             .map_err(|e| Error::Other(format!("mysql setup parse: {e}")))?;
         for stmt in setup_stmts {
             if let Err(e) = mysql_exec(conn, stmt.to_string()).await {
-                return Ok(SqlExecOutcome::RuntimeError(format!("test setup error: {e}")));
+                return Ok(SqlExecOutcome::RuntimeError(format!(
+                    "test setup error: {e}"
+                )));
             }
         }
     }
@@ -402,8 +437,7 @@ async fn run_mysql_body(
             }
         } else if let Err(e) = mysql_exec(conn, sql_str).await {
             let msg = e.to_string();
-            if msg.contains("max_statement_time")
-                || msg.contains("Query execution was interrupted")
+            if msg.contains("max_statement_time") || msg.contains("Query execution was interrupted")
             {
                 return Ok(SqlExecOutcome::TimeLimitExceeded);
             }
@@ -507,7 +541,11 @@ async fn run_sql_tests_inner(
             cpu_time_ns: elapsed_ns,
             memory_bytes: 0,
             run_time_ns: elapsed_ns,
-            exit_status: if verdict == Verdict::RuntimeError { 1 } else { 0 },
+            exit_status: if verdict == Verdict::RuntimeError {
+                1
+            } else {
+                0
+            },
             sandbox_status,
             message: truncate(&error_msg, 512).to_string(),
             stdout_preview: truncate(&actual_output, 8192).to_string(),

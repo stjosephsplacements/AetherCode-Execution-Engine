@@ -938,7 +938,9 @@ pub async fn get_submission(
             response: resp.clone(),
         })
     {
-        st.queue.set_cached_submission(&resp.job_id, &serialized).await;
+        st.queue
+            .set_cached_submission(&resp.job_id, &serialized)
+            .await;
     }
     json_response(StatusCode::OK, &resp)
 }
