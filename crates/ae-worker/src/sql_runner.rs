@@ -142,6 +142,10 @@ fn format_mysql_value(row: &MySqlRow, idx: usize) -> String {
             .try_get::<u64, _>(idx)
             .map(|v| v.to_string())
             .unwrap_or_else(|_| "NULL".to_owned()),
+        "DECIMAL" | "NEWDECIMAL" => row
+            .try_get::<rust_decimal::Decimal, _>(idx)
+            .map(|d| d.normalize().to_string())
+            .unwrap_or_else(|_| "NULL".to_owned()),
         "FLOAT" | "DOUBLE" => row
             .try_get::<f64, _>(idx)
             .map(|v| v.to_string())
