@@ -4,7 +4,7 @@ DROP INDEX CONCURRENTLY IF EXISTS public.idx_test_results_submission;
 
 ALTER TABLE public.submissions
     ADD CONSTRAINT submissions_status_check
-    CHECK (status IN ('queued', 'running', 'completed', 'failed')) NOT VALID;
+    CHECK (status IN ('queued', 'compiling', 'running', 'completed', 'failed')) NOT VALID;
 
 ALTER TABLE public.submissions
     VALIDATE CONSTRAINT submissions_status_check;
