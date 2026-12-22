@@ -17,7 +17,7 @@ FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe
 ARG SQLITE_ZIP=sqlite-autoconf-3550000
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make \
  && curl -fsSL "https://sqlite.org/2026/${SQLITE_ZIP}.tar.gz" | tar xz -C /tmp \
- && cd /tmp/${SQLITE_ZIP} && ./configure --prefix=/usr/local -q && make -s -j"$(nproc)" install
+ && cd /tmp/${SQLITE_ZIP} && ./configure --prefix=/usr/local && make -s -j"$(nproc)" install
 
 FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
 COPY --from=gcc /usr/local/ /usr/local/
