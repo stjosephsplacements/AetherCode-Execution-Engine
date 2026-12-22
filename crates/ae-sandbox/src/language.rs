@@ -317,6 +317,80 @@ fn flag_name(flag: &str) -> &str {
     flag.split_once('=').map_or(flag, |(n, _)| n)
 }
 
+/// Identifier tokens outside comments, strings and char literals, as byte ranges.
+fn java_idents(src: &str) -> Vec<(usize, usize)> {
+    let b = src.as_bytes();
+    let (mut i, mut out) = (0, Vec::new());
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i += 2;
+            }
+            b'"' if src[i..].starts_with("\"\"\"") => {
+                i += 3;
+                while i < b.len() && !src[i..].starts_with("\"\"\"") {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 3;
+            }
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' || c == b'$' => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$') {
+                    i += 1;
+                }
+                out.push((start, i));
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The judge compiles `Main.java` and runs `Main`, so a program whose `main` sits in another class
+/// (`class Solution`, the usual habit) would fail with a compile error. Renames that class to `Main`;
+/// source that already has `Main`, or no recognisable `main`, is returned unchanged.
+pub fn java_main_as_main(source: &str) -> String {
+    let ids = java_idents(source);
+    let word = |k: usize| &source[ids[k].0..ids[k].1];
+    if ids.iter().any(|&(a, e)| &source[a..e] == "Main") {
+        return source.to_string();
+    }
+    let Some(main_at) = (2..ids.len()).find(|&k| {
+        word(k) == "main" && word(k - 1) == "void" && source[ids[k].1..].trim_start().starts_with('(')
+    }) else {
+        return source.to_string();
+    };
+    let Some(class_at) = (1..main_at).rev().find(|&k| matches!(word(k - 1), "class" | "interface" | "enum" | "record")) else {
+        return source.to_string();
+    };
+    let name = word(class_at);
+    let mut out = String::with_capacity(source.len());
+    let mut last = 0;
+    for &(a, e) in ids.iter().filter(|&&(a, e)| &source[a..e] == name) {
+        out.push_str(&source[last..a]);
+        out.push_str("Main");
+        last = e;
+    }
+    out.push_str(&source[last..]);
+    out
+}
+
 /// Compile command; `None` for interpreted languages.
 pub fn compile_cmd(
     lang: &Language,
@@ -333,6 +407,13 @@ pub fn compile_cmd(
     }
     args.extend(flags.iter().cloned());
 
+    let renamed;
+    let source = if lang.id == "java" {
+        renamed = java_main_as_main(source);
+        renamed.as_str()
+    } else {
+        source
+    };
     let mut copy_in = BTreeMap::new();
     if let Some(src) = &lang.placement.source {
         copy_in.insert(src.clone(), CopyIn::content(source));
@@ -590,4 +671,33 @@ pub fn validate_files(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod java_rename_tests {
+    use super::java_main_as_main as f;
+
+    #[test]
+    fn renames_the_class_holding_main() {
+        let src = "import java.util.*;\nclass Solution{ public static void main(String[] a){ new Solution().go(); System.out.print(\"Solution\"); } void go(){} }";
+        let out = f(src);
+        assert!(out.contains("class Main{") && out.contains("new Main().go()"));
+        assert!(out.contains("\"Solution\""), "string literals stay");
+    }
+
+    #[test]
+    fn public_class_and_other_classes() {
+        let out = f("class Helper{}\npublic class Sum { public static void main(String[] args){ Helper h=null; } }");
+        assert!(out.contains("public class Main {") && out.contains("class Helper{}"));
+    }
+
+    #[test]
+    fn leaves_main_alone_or_unrunnable_source() {
+        let a = "public class Main { public static void main(String[] a){} }";
+        assert_eq!(f(a), a);
+        let b = "class Solution { int f(){return 1;} }";
+        assert_eq!(f(b), b);
+        let c = "class Main {} class Solution { public static void main(String[] a){} }";
+        assert_eq!(f(c), c);
+    }
 }
