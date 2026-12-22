@@ -1,0 +1,54 @@
+# PostgreSQL 18 for the engine's postgres SQL runner. Runs as the postgres user and creates the cluster itself: the image entrypoint hangs on shutdown of its temporary server on kernel 7.x.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: exec-postgres, namespace: aethercode, labels: {app.kubernetes.io/name: exec-postgres, app.kubernetes.io/part-of: aethercode}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: exec-postgres}}
+  template:
+    metadata: {labels: {app.kubernetes.io/name: exec-postgres, app.kubernetes.io/part-of: aethercode}}
+    spec:
+      securityContext: {runAsUser: 999, runAsGroup: 999, fsGroup: 999}
+      containers:
+      - name: postgres
+        image: postgres:18
+        imagePullPolicy: IfNotPresent
+        command: ["bash","-c"]
+        args:
+        - |
+          set -e
+          D=/var/lib/postgresql/18/docker
+          if [ ! -s "$D/PG_VERSION" ]; then
+            echo "$POSTGRES_PASSWORD" > /tmp/pw
+            initdb -D "$D" -U "$POSTGRES_USER" -A scram-sha-256 --pwfile=/tmp/pw >/dev/null
+            echo "host all all 0.0.0.0/0 scram-sha-256" >> "$D/pg_hba.conf"
+            rm -f /tmp/pw
+            echo "CREATE DATABASE $POSTGRES_DB;" | postgres --single -D "$D" postgres >/dev/null
+          fi
+          exec postgres -D "$D" -c io_method=sync -c listen_addresses='*' -c max_connections=200 -c shared_buffers=64MB -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+        env:
+        - {name: POSTGRES_USER, value: sandbox_admin}
+        - {name: POSTGRES_PASSWORD, value: sandbox_admin_pass_2026}
+        - {name: POSTGRES_DB, value: sandbox}
+        ports: [{containerPort: 5432}]
+        resources: {limits: {cpu: "2", memory: 2Gi}, requests: {cpu: 250m, memory: 512Mi}}
+        volumeMounts: [{name: pgdata, mountPath: /var/lib/postgresql}]
+      volumes: [{name: pgdata, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: exec-postgres, namespace: aethercode}
+spec:
+  selector: {app.kubernetes.io/name: exec-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: exec-postgres-from-worker, namespace: aethercode}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: exec-postgres}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app.kubernetes.io/name: aethercode-exec-rs}}
+    ports: [{port: 5432}]
