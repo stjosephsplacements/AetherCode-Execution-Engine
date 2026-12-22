@@ -304,6 +304,9 @@ impl Queue {
                         let _ = self.create_group(s).await;
                     }
                     tokio::time::sleep(Duration::from_secs(1)).await;
+                    // The blocking connection is long-lived; after a Redis restart or a broken pipe it never
+                    // recovers on its own, so replace it (workers looped on "broken pipe" for hours otherwise).
+                    bconn = self.blocking_conn().await;
                 }
             }
         }
