@@ -76,11 +76,11 @@ public class Main { public static void main(String[] a) { System.out.println("he
 '''
 [languages.java.compile_cmd]
 args = ["/usr/bin/javac", "-J-XX:TieredStopAtLevel=1", "-J-XX:+UseSerialGC", "-J-Xshare:auto", "-d", "/w", "/w/Main.java"]
-env = ["PATH=/usr/bin:/bin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64"]
+env = ["PATH=/usr/bin:/bin", "JAVA_HOME=/usr/local/jdk"]
 limits = { cpu = 15_000_000_000, memory = 536_870_912, procs = 50 }
 [languages.java.execute_cmd]
 args = ["/usr/bin/java", "-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xshare:auto", "-cp", "/w", "Main"]
-env = ["PATH=/usr/bin:/bin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64"]
+env = ["PATH=/usr/bin:/bin", "JAVA_HOME=/usr/local/jdk"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50, min_memory = 268_435_456 }
 
 [languages.python]
@@ -133,85 +133,8 @@ args = ["/bin/true"]
 env = ["PATH=/usr/bin:/bin"]
 limits = { cpu = 2_000_000_000, memory = 268_435_456, procs = 10 }
 
-[languages.mysql]
-compiler = ["/bin/true"]
-parallelism = 8
-placement = { stdin_is_source = true }
-allowed_flags = ["--sql-mode=read_only", "--sql-mode=dml"]
-hello = '''
-SELECT 'hello';
-'''
-[languages.mysql.execute_cmd]
-args = ["/bin/true"]
-env = ["PATH=/usr/bin:/bin"]
-limits = { cpu = 2_000_000_000, memory = 268_435_456, procs = 10 }
-
-[languages.bash]
-compiler = ["/bin/bash", "--version"]
-parallelism = 8
-placement = { source = "/w/main.sh" }
-hello = '''
-echo hello
-'''
-[languages.bash.execute_cmd]
-args = ["/bin/bash", "/w/main.sh"]
-env = ["PATH=/usr/bin:/bin"]
-limits = { cpu = 2_000_000_000, memory = 268_435_456, procs = 20 }
-
-[languages.csharp]
-compiler = ["/usr/bin/mcs", "--version"]
-parallelism = 4
-placement = { source = "/w/Main.cs", binary = "/w/main.exe" }
-hello = '''
-public class Program { public static void Main() { System.Console.WriteLine("hello"); } }
-'''
-[languages.csharp.compile_cmd]
-args = ["/usr/bin/mcs", "-out:/w/main.exe", "/w/Main.cs"]
-env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
-limits = { cpu = 15_000_000_000, memory = 536_870_912, procs = 50 }
-[languages.csharp.execute_cmd]
-args = ["/usr/bin/mono", "/w/main.exe"]
-env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
-limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 20, min_memory = 134_217_728 }
-
-[languages.kotlin]
-compiler = ["/usr/bin/kotlinc", "-version"]
-parallelism = 4
-placement = { source = "/w/Main.kt", binary = "/w/Main.jar" }
-hello = '''
-fun main() { println("hello") }
-'''
-[languages.kotlin.compile_cmd]
-args = ["/usr/bin/kotlinc", "-J-XX:TieredStopAtLevel=1", "-J-XX:+UseSerialGC", "-J-Xshare:auto", "-J-Xmx512m", "/w/Main.kt", "-include-runtime", "-d", "/w/Main.jar"]
-env = ["PATH=/usr/bin:/bin", "KOTLIN_HOME=/usr/share/kotlin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64", "HOME=/tmp"]
-limits = { cpu = 20_000_000_000, memory = 1_073_741_824, procs = 128 }
-[languages.kotlin.execute_cmd]
-args = ["/usr/bin/java", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xshare:auto", "-jar", "/w/Main.jar"]
-env = ["PATH=/usr/bin:/bin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64"]
-limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50, min_memory = 268_435_456 }
-
-[languages.rust]
-compiler = ["/usr/bin/rustc", "--version"]
-allowed_flags = ["-O", "--edition=2018", "--edition=2021"]
-placement = { source = "/w/main.rs", binary = "/w/a.out" }
-# try_into is only in the edition 2021 prelude, so the self-test also proves the edition.
-hello = '''
-fn main() { let _x: u8 = 1u32.try_into().unwrap(); println!("hello"); }
-'''
-[languages.rust.compile_cmd]
-args = ["/usr/bin/rustc", "-O", "-o", "/w/a.out", "/w/main.rs"]
-# Without --edition rustc compiles as edition 2015, where TryFrom, TryInto and
-# FromIterator are not in the prelude.
-defaults = ["--edition=2021"]
-env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
-limits = { cpu = 20_000_000_000, memory = 536_870_912, procs = 50 }
-[languages.rust.execute_cmd]
-args = ["/w/a.out"]
-env = ["PATH=/usr/bin:/bin"]
-limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 10 }
-
 [languages.typescript]
-compiler = ["/usr/bin/bun", "--version"]
+compiler = ["/usr/local/bin/bun", "--version"]
 parallelism = 8
 placement = { source = "/w/main.ts" }
 hello = '''
@@ -219,30 +142,6 @@ const s: string = "hello";
 console.log(s);
 '''
 [languages.typescript.execute_cmd]
-args = ["/usr/bin/bun", "run", "/w/main.ts"]
-env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
-limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }
-
-[languages.php]
-compiler = ["/usr/bin/php", "--version"]
-parallelism = 8
-placement = { source = "/w/main.php" }
-hello = '''
-<?php echo "hello\n";
-'''
-[languages.php.execute_cmd]
-args = ["/usr/bin/php", "/w/main.php"]
-env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
-limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }
-
-[languages.ruby]
-compiler = ["/usr/bin/ruby", "--version"]
-parallelism = 8
-placement = { source = "/w/main.rb" }
-hello = '''
-puts "hello"
-'''
-[languages.ruby.execute_cmd]
-args = ["/usr/bin/ruby", "/w/main.rb"]
+args = ["/usr/local/bin/bun", "run", "/w/main.ts"]
 env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }
