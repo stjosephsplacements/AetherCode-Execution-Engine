@@ -26,6 +26,8 @@ pub struct Config {
 
     pub auth_enabled: bool,
     pub allow_unauth: bool,
+    /// Shared key callers send as `X-API-Key`. When set, every route except the probes needs it (or a valid bearer token).
+    pub api_key: String,
     pub oidc_issuer: String,
     pub oidc_jwks_url: String,
     pub oidc_audience: String,
@@ -108,6 +110,7 @@ impl Config {
 
             auth_enabled: boolean(m, "AC_AUTH_ENABLED", true)?,
             allow_unauth: boolean(m, "AC_ALLOW_UNAUTH", false)?,
+            api_key: s("AC_API_KEY", ""),
             oidc_issuer: s("AC_OIDC_ISSUER", "https://sso.example.com"),
             oidc_jwks_url: s("AC_OIDC_JWKS_URL", "http://127.0.0.1:8087/oauth/v2/keys"),
             oidc_audience: s("AC_OIDC_AUDIENCE", ""),
@@ -309,6 +312,7 @@ impl std::fmt::Debug for Config {
             .field("redis_db", &self.redis_db)
             .field("judge_url", &self.judge_url)
             .field("judge_token", &r)
+            .field("api_key", &r)
             .field(
                 "webhook_master_key",
                 &self.webhook_master_key.as_ref().map(|_| r),

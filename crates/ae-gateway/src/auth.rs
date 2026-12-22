@@ -574,12 +574,20 @@ async fn refresh_loop(jwks: Weak<Jwks>, every: Duration) {
 #[derive(Clone)]
 pub struct AuthLayer {
     auth: Option<Arc<Authenticator>>,
+    api_key: Option<Arc<str>>,
 }
 
 impl AuthLayer {
     #[must_use]
     pub fn new(auth: Arc<Authenticator>) -> Self {
-        Self { auth: Some(auth) }
+        Self { auth: Some(auth), api_key: None }
+    }
+
+    /// Requires `X-API-Key: <key>` on every route except the probes (a valid bearer token also passes).
+    #[must_use]
+    pub fn with_api_key(mut self, key: &str) -> Self {
+        self.api_key = (!key.is_empty()).then(|| Arc::from(key));
+        self
     }
 
     /// From `AC_AUTH_ENABLED`, `AC_ALLOW_UNAUTH` and the `AC_OIDC_*` settings. Auth
@@ -598,8 +606,12 @@ impl AuthLayer {
                     "AC_AUTH_ENABLED=false requires AC_ALLOW_UNAUTH=true to confirm this is intentional".to_owned(),
                 ));
             }
-            tracing::warn!("AC_AUTH_ENABLED=false: authentication is disabled");
-            return Ok(Self { auth: None });
+            if cfg.api_key.is_empty() {
+                tracing::warn!("AC_AUTH_ENABLED=false: authentication is disabled");
+            } else if cfg.api_key.len() < 24 {
+                return Err(AuthError::Config("AC_API_KEY must be at least 24 characters".to_owned()));
+            }
+            return Ok(Self { auth: None, api_key: None }.with_api_key(&cfg.api_key));
         }
         if cfg.oidc_issuer.is_empty() {
             return Err(AuthError::Config(
@@ -632,7 +644,7 @@ impl AuthLayer {
         )
         .await;
         tracing::info!(issuer = %cfg.oidc_issuer, "auth enabled");
-        Ok(Self::new(auth))
+        Ok(Self::new(auth).with_api_key(&cfg.api_key))
     }
 }
 
@@ -642,6 +654,7 @@ impl<S> Layer<S> for AuthLayer {
         Auth {
             inner,
             auth: self.auth.clone(),
+            api_key: self.api_key.clone(),
         }
     }
 }
@@ -650,6 +663,21 @@ impl<S> Layer<S> for AuthLayer {
 pub struct Auth<S> {
     inner: S,
     auth: Option<Arc<Authenticator>>,
+    api_key: Option<Arc<str>>,
+}
+
+/// Probes stay open so the platform can check health without a key.
+fn is_probe(path: &str) -> bool {
+    matches!(path, "/livez" | "/readyz" | "/api/v1/health")
+}
+
+/// Compares without stopping at the first difference, so timing does not reveal how much of a key matched.
+fn keys_equal(given: &[u8], expected: &[u8]) -> bool {
+    let mut diff = given.len() ^ expected.len();
+    for (i, byte) in expected.iter().enumerate() {
+        diff |= usize::from(given.get(i).copied().unwrap_or(0) ^ byte);
+    }
+    diff == 0
 }
 
 impl<S> Service<Request> for Auth<S>
@@ -669,7 +697,18 @@ where
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
         let auth = self.auth.clone();
+        let api_key = self.api_key.clone();
         Box::pin(async move {
+            let keyed = api_key.is_some() && !is_probe(req.uri().path());
+            if let Some(key) = api_key.as_deref().filter(|_| keyed) {
+                let given = req.headers().get("x-api-key").map(|v| v.as_bytes()).unwrap_or_default();
+                if keys_equal(given, key.as_bytes()) {
+                    return inner.call(req).await;
+                }
+                if !req.headers().contains_key(header::AUTHORIZATION) || auth.is_none() {
+                    return Ok(json_error(StatusCode::UNAUTHORIZED, "an API key is required"));
+                }
+            }
             let Some(auth) = auth else {
                 return inner.call(req).await;
             };
@@ -696,5 +735,25 @@ where
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod api_key_tests {
+    use super::*;
+
+    #[test]
+    fn keys_compare_whole_and_exactly() {
+        assert!(keys_equal(b"abcdef", b"abcdef"));
+        assert!(!keys_equal(b"abcdeX", b"abcdef"));
+        assert!(!keys_equal(b"abcde", b"abcdef"));
+        assert!(!keys_equal(b"abcdefg", b"abcdef"));
+        assert!(!keys_equal(b"", b"abcdef"));
+    }
+
+    #[test]
+    fn probes_stay_open() {
+        assert!(is_probe("/livez") && is_probe("/readyz") && is_probe("/api/v1/health"));
+        assert!(!is_probe("/api/v1/execute") && !is_probe("/api/v1/languages"));
     }
 }
