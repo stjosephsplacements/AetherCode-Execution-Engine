@@ -64,8 +64,8 @@ env = ["PATH=/usr/bin:/bin", "HOME=/tmp", "GOCACHE=/tmp/go-cache", "GOMAXPROCS=4
 limits = { cpu = 60_000_000_000, memory = 2_147_483_648, procs = 4096 }
 [languages.go.execute_cmd]
 args = ["/w/main"]
-env = ["PATH=/usr/bin:/bin"]
-limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 20 }
+env = ["PATH=/usr/bin:/bin", "GOMAXPROCS=2"]
+limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 64 }
 
 [languages.java]
 compiler = ["/usr/bin/javac", "--version"]
