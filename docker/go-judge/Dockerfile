@@ -31,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libc6-dev binut
  && rm -rf /var/lib/apt/lists/* \
  && echo /usr/local/lib64 > /etc/ld.so.conf.d/local.conf && echo /usr/local/lib >> /etc/ld.so.conf.d/local.conf && ldconfig \
  && for b in gcc g++ python3 node bun sqlite3; do ln -sf /usr/local/bin/$b /usr/bin/$b; done \
- && ln -sf /usr/local/go/bin/go /usr/bin/go \
+ && rm -f /usr/local/bin/go /usr/local/bin/gofmt /usr/local/bin/gccgo && ln -sf /usr/local/go/bin/go /usr/bin/go \
  && ln -sf /usr/local/jdk/bin/java /usr/bin/java && ln -sf /usr/local/jdk/bin/javac /usr/bin/javac \
  && gcc --version | head -1 && python3 --version && node --version && bun --version && go version && javac --version && sqlite3 --version
 

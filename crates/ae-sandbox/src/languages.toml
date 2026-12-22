@@ -60,8 +60,8 @@ func main() { fmt.Println("hello") }
 '''
 [languages.go.compile_cmd]
 args = ["/usr/bin/go", "build", "-ldflags=-s -w", "-o", "/w/main", "/w/main.go"]
-env = ["PATH=/usr/bin:/bin", "HOME=/tmp", "GOCACHE=/tmp/go-cache"]
-limits = { cpu = 30_000_000_000, memory = 1_073_741_824, procs = 512 }
+env = ["PATH=/usr/bin:/bin", "HOME=/tmp", "GOCACHE=/tmp/go-cache", "GOMAXPROCS=4"]
+limits = { cpu = 60_000_000_000, memory = 2_147_483_648, procs = 4096 }
 [languages.go.execute_cmd]
 args = ["/w/main"]
 env = ["PATH=/usr/bin:/bin"]
