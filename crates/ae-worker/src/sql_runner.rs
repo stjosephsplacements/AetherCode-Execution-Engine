@@ -16,7 +16,6 @@ use sqlx::mysql::{MySqlPoolOptions, MySqlRow};
 use sqlx::postgres::{PgPoolOptions, PgRow, PgValueFormat};
 use sqlx::{Column, MySqlPool, PgPool, Row, TypeInfo, ValueRef};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -27,14 +26,12 @@ const DEFAULT_PG_URL: &str =
 const DEFAULT_MYSQL_URL: &str =
     "mysql://sandbox_runner:sandbox_runner_pass_2026@exec-mysql:3306/sandbox";
 
-static SCHEMA_SEQ: AtomicU64 = AtomicU64::new(1);
 static PG_POOL: OnceLock<std::result::Result<PgPool, String>> = OnceLock::new();
 static MYSQL_POOL: OnceLock<std::result::Result<MySqlPool, String>> = OnceLock::new();
 
+/// Unique among all workers: they share one server, and in a container each of them is process 1.
 fn next_scope_name(prefix: &str) -> String {
-    let seq = SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    format!("{prefix}_{pid}_{seq}")
+    format!("{prefix}_{}", ae_core::requestid::new_request_id())
 }
 
 fn pg_pool() -> std::result::Result<&'static PgPool, Error> {
@@ -325,11 +322,15 @@ async fn run_one_postgres(
         .into_iter()
         .map(|s| (matches!(s, Statement::Query(_)), s.to_string()))
         .collect();
-    let mut conn = pool
-        .acquire()
+    // The pool knows this transaction, so it is rolled back on every way out. A connection handed back inside a failed one
+    // would fail each later run that got it.
+    let mut tx = pool
+        .begin()
         .await
-        .map_err(|e| Error::Other(format!("postgres acquire: {e}")))?;
-    run_pg_body(&mut conn, setup_sql, stmts, mode).await
+        .map_err(|e| Error::Other(format!("postgres begin: {e}")))?;
+    let outcome = run_pg_body(&mut tx, setup_sql, stmts, mode).await;
+    let _ = tx.rollback().await;
+    outcome
 }
 
 async fn run_pg_body(
@@ -338,17 +339,11 @@ async fn run_pg_body(
     stmts: Vec<(bool, String)>,
     mode: SqlMode,
 ) -> Result<SqlExecOutcome> {
-    pg_exec(conn, "BEGIN".to_owned())
-        .await
-        .map_err(|e| Error::Other(format!("postgres begin: {e}")))?;
-
     let schema = next_scope_name("sb");
-    pg_exec(conn, "SET LOCAL statement_timeout = '2000ms'".to_owned())
+    // The tables are ours and may be slow to build on a busy server; the candidate's own limit starts after them.
+    pg_exec(conn, "SET LOCAL statement_timeout = '10s'".to_owned())
         .await
-        .map_err(|e| Error::Other(format!("postgres timeout setup: {e}")))?;
-    pg_exec(conn, "SET LOCAL lock_timeout = '1000ms'".to_owned())
-        .await
-        .map_err(|e| Error::Other(format!("postgres lock_timeout setup: {e}")))?;
+        .map_err(|e| Error::Other(format!("postgres setup timeout: {e}")))?;
     pg_exec(conn, format!("CREATE SCHEMA \"{schema}\""))
         .await
         .map_err(|e| Error::Other(format!("postgres create schema: {e}")))?;
@@ -359,11 +354,17 @@ async fn run_pg_body(
     if !setup_sql.trim().is_empty()
         && let Err(e) = pg_raw_exec(conn, setup_sql).await
     {
-        let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
         return Ok(SqlExecOutcome::RuntimeError(format!(
             "test setup error: {e}"
         )));
     }
+
+    pg_exec(conn, "SET LOCAL statement_timeout = '2000ms'".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("postgres timeout setup: {e}")))?;
+    pg_exec(conn, "SET LOCAL lock_timeout = '1000ms'".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("postgres lock_timeout setup: {e}")))?;
 
     if mode == SqlMode::ReadOnly {
         pg_exec(conn, "SET LOCAL TRANSACTION READ ONLY".to_owned())
@@ -394,7 +395,6 @@ async fn run_pg_body(
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
                     if msg.contains("statement timeout")
                         || msg.contains("canceling statement due to statement timeout")
                     {
@@ -405,7 +405,6 @@ async fn run_pg_body(
             }
         } else if let Err(e) = pg_exec(conn, sql_str).await {
             let msg = e.to_string();
-            let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
             if msg.contains("statement timeout") {
                 return Ok(SqlExecOutcome::TimeLimitExceeded);
             }
@@ -413,7 +412,6 @@ async fn run_pg_body(
         }
     }
 
-    let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
     Ok(format_pg_rows(&last_rows))
 }
 
@@ -738,5 +736,46 @@ mod tests {
             "v\n3\n",
             "every run starts afresh"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_never_spoils_the_next_and_many_run_at_once() {
+        let node = Postgres::default()
+            .with_tag("18-alpine")
+            .start()
+            .await
+            .unwrap();
+        let port = node.get_host_port_ipv4(5432).await.unwrap();
+        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+        let pool = |size| -> &'static PgPool {
+            Box::leak(Box::new(
+                PgPoolOptions::new()
+                    .max_connections(size)
+                    .connect_lazy(&url)
+                    .unwrap(),
+            ))
+        };
+
+        // One connection: a run given up on halfway leaves it inside a failed transaction unless that is undone.
+        let one = pool(1);
+        let slow = "SELECT count(*) FROM generate_series(1, 2000000000)";
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(500),
+                run(one, slow, SqlMode::ReadOnly)
+            )
+            .await
+            .is_err()
+        );
+        let count = "SELECT count(*) AS v FROM pay";
+        assert_eq!(run(one, count, SqlMode::ReadOnly).await, "v\n3\n");
+
+        let many = pool(16);
+        let runs: Vec<_> = (0..60)
+            .map(|_| tokio::spawn(run(many, count, SqlMode::ReadOnly)))
+            .collect();
+        for done in runs {
+            assert_eq!(done.await.unwrap(), "v\n3\n");
+        }
     }
 }

@@ -13,6 +13,13 @@ spec:
       - name: postgres
         image: postgres:18
         imagePullPolicy: IfNotPresent
+        # The campus hosts' default AppArmor profile refuses signals between a pod's own processes. PostgreSQL wakes its
+        # sessions with them, so under load every run hung on a lock. Seccomp and dropped capabilities stay on.
+        securityContext:
+          appArmorProfile: {type: Unconfined}
+          seccompProfile: {type: RuntimeDefault}
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
         command: ["bash","-c"]
         args:
         - |

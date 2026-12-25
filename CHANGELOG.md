@@ -15,6 +15,17 @@ and uses [semantic versioning](https://semver.org/).
   same and be accepted. Values now print as PostgreSQL itself prints them.
   Expected outputs stored before this fix must be generated again where they
   hold such a value.
+- **SQL runs that broke the ones after them** — a PostgreSQL run that failed
+  before its query, or was given up on, handed its connection back inside a
+  failed transaction, and every later run on it failed until the worker
+  restarted. The pool now owns the transaction and always undoes it.
+- **SQL workers blocking each other** — sandbox schemas and databases were named
+  after the process ID, which is 1 in every container, so several workers could
+  pick the same name. Names are now unique, and building the tables no longer
+  counts against the candidate's two seconds.
+- **`exec-postgres` hanging under load** — its pod ran with the default AppArmor
+  profile, which on the campus hosts refuses the signals PostgreSQL wakes its
+  sessions with.
 - **Verdicts dropped between replicas** — the SSE and WebSocket streams compared
   event IDs, which start with a per-process epoch, to skip
   repeats. A run queued by a newer replica and judged by an older one had its
