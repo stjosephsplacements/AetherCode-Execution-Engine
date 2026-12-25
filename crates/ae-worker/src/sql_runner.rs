@@ -756,23 +756,29 @@ mod tests {
             ))
         };
 
-        // One connection: a run given up on halfway leaves it inside a failed transaction unless that is undone.
-        let one = pool(1);
-        let slow = "SELECT count(*) FROM generate_series(1, 2000000000)";
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(500),
-                run(one, slow, SqlMode::ReadOnly)
-            )
+        // One connection, and a step of ours that fails: the run after it must get a clean connection.
+        let admin = pool(16);
+        let setup = |sql: &'static str| sqlx::raw_sql(sql).execute(admin);
+        setup("CREATE ROLE guest LOGIN PASSWORD 'guest'")
             .await
-            .is_err()
-        );
+            .unwrap();
+        let guest: &'static PgPool = Box::leak(Box::new(
+            PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy(&url.replace("postgres:postgres@", "guest:guest@"))
+                .unwrap(),
+        ));
         let count = "SELECT count(*) AS v FROM pay";
-        assert_eq!(run(one, count, SqlMode::ReadOnly).await, "v\n3\n");
+        let refused =
+            run_one_postgres(guest, SETUP.to_owned(), count.to_owned(), SqlMode::ReadOnly);
+        assert!(refused.await.is_err());
+        setup("GRANT CREATE ON DATABASE postgres TO guest")
+            .await
+            .unwrap();
+        assert_eq!(run(guest, count, SqlMode::ReadOnly).await, "v\n3\n");
 
-        let many = pool(16);
         let runs: Vec<_> = (0..60)
-            .map(|_| tokio::spawn(run(many, count, SqlMode::ReadOnly)))
+            .map(|_| tokio::spawn(run(admin, count, SqlMode::ReadOnly)))
             .collect();
         for done in runs {
             assert_eq!(done.await.unwrap(), "v\n3\n");
