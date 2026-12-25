@@ -40,7 +40,7 @@ hello = '''
 int main() { std::cout << "hello\n"; return 0; }
 '''
 [languages.cpp.compile_cmd]
-args = ["/usr/bin/g++", "-o", "/w/a.out", "/w/main.cpp", "-O2", "-pipe", "-std=c++17"]
+args = ["/usr/bin/g++", "-o", "/w/a.out", "/w/main.cpp", "-O2", "-pipe", "-std=c++20"]
 env = ["PATH=/usr/bin:/bin"]
 limits = { cpu = 10_000_000_000, memory = 268_435_456, procs = 50 }
 [languages.cpp.execute_cmd]

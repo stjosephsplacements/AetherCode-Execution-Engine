@@ -575,7 +575,7 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 | Language Identifier | Compiler / Runtime Environment | Compilation Step | Default CPU Limit | Default Memory Quota |
 |---|---|---|---|---|
 | `c` | GCC 13.3 (`-O2 -pipe -lm`) | Yes | 2.0 s | 512 MB |
-| `cpp` | G++ 13.3 (`-O2 -pipe -std=c++17`) | Yes | 2.0 s | 512 MB |
+| `cpp` | G++ 16 (`-O2 -pipe -std=c++20`) | Yes | 2.0 s | 512 MB |
 | `java` | OpenJDK 21 (TieredCompilation level 1) | Yes | 2.0 s | 512 MB (Min 256 MB) |
 | `go` | Go 1.22 (`go build -o main`) | Yes | 2.0 s | 512 MB |
 | `python` | CPython 3.12 | No | 2.0 s | 512 MB |

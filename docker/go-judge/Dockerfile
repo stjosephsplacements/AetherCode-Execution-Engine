@@ -35,6 +35,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends libc6-dev binut
  && ln -sf /usr/local/jdk/bin/java /usr/bin/java && ln -sf /usr/local/jdk/bin/javac /usr/bin/javac \
  && gcc --version | head -1 && python3 --version && node --version && bun --version && go version && javac --version && sqlite3 --version
 
+# Precompiled <bits/stdc++.h>, which nearly every C++ answer includes: compiling it took over three seconds of every
+# submission. GCC uses it only for the same flags, so it must match compile_cmd in crates/ae-sandbox/src/languages.toml.
+RUN H=$(echo '#include <bits/stdc++.h>' | g++ -x c++ -M - | tr ' ' '\n' | grep 'bits/stdc++.h$') \
+ && g++ -O2 -pipe -std=c++20 -x c++-header "$H" -o "$H.gch"
+
 WORKDIR /opt
 # Pre-warm Go stdlib build cache so cold Go compiles skip rebuilding stdlib
 RUN GOCACHE=/tmp/go-cache HOME=/tmp /usr/bin/go build std || true
