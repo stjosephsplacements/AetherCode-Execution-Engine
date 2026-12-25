@@ -104,7 +104,7 @@ async fn compile_error_keeps_diagnostics() {
     let h = Harness::new().await;
     *h.sb.compile_fail.lock().unwrap() = Some("error[E0308]: mismatched types".into());
     let j = id(1);
-    h.job(&j, "rust", "fn main(){", &[("1", "1")]);
+    h.job(&j, "cpp", "int main(){", &[("1", "1")]);
     h.worker().process(delivery(&j)).await.unwrap();
     let row = h.store.row(&j);
     assert_eq!(row.status, Some(Status::Failed));

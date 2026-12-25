@@ -9,6 +9,12 @@ and uses [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- **Blank SQL values** — PostgreSQL results of any type but text, booleans,
+  integers and floats (NUMERIC, so every `AVG` and `ROUND`, and dates, times,
+  arrays, JSON) printed as an empty cell, so two different answers could look the
+  same and be accepted. Values now print as PostgreSQL itself prints them.
+  Expected outputs stored before this fix must be generated again where they
+  hold such a value.
 - **Verdicts dropped between replicas** — the SSE and WebSocket streams compared
   event IDs, which start with a per-process epoch, to skip
   repeats. A run queued by a newer replica and judged by an older one had its

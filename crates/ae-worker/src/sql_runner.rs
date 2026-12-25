@@ -9,11 +9,11 @@ use ae_core::model::{Checker, TestResult, Verdict};
 use ae_db::truncate;
 use ae_queue::TestData;
 use serde_json::json;
-use sqlparser::ast::Statement;
+use sqlparser::ast::{SetExpr, Statement};
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 use sqlx::mysql::{MySqlPoolOptions, MySqlRow};
-use sqlx::postgres::{PgPoolOptions, PgRow};
+use sqlx::postgres::{PgPoolOptions, PgRow, PgValueFormat};
 use sqlx::{Column, MySqlPool, PgPool, Row, TypeInfo, ValueRef};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -103,17 +103,18 @@ fn format_pg_value(row: &PgRow, idx: usize) -> String {
             .try_get::<f64, _>(idx)
             .map(|v| v.to_string())
             .unwrap_or_else(|_| "NULL".to_owned()),
+        // Query results arrive as PostgreSQL's own text (see pg_query). RETURNING rows are binary: a type with no text form
+        // shows its bytes, never an empty cell, since two different values must not look the same to the checker.
         _ => {
-            if let Ok(s) = row.try_get::<String, _>(idx) {
+            if let (PgValueFormat::Text, Ok(text)) = (raw.format(), raw.as_str()) {
+                text.to_owned()
+            } else if let Ok(s) = row.try_get::<String, _>(idx) {
                 s
-            } else if let Ok(v) = row.try_get::<i64, _>(idx) {
-                v.to_string()
-            } else if let Ok(v) = row.try_get::<f64, _>(idx) {
-                v.to_string()
-            } else if let Ok(b) = row.try_get::<Vec<u8>, _>(idx) {
-                String::from_utf8_lossy(&b).into_owned()
             } else {
-                String::new()
+                raw.as_bytes()
+                    .unwrap_or_default()
+                    .iter()
+                    .fold("\\x".to_owned(), |hex, byte| format!("{hex}{byte:02x}"))
             }
         }
     }
@@ -255,6 +256,28 @@ async fn pg_fetch(
     sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(conn).await
 }
 
+/// Runs one query and returns its rows as PostgreSQL's own text, so every type (NUMERIC, DATE, arrays) prints as it does in
+/// psql. The candidate's SQL still goes through the extended protocol, which refuses a second statement; only the FETCH,
+/// which is ours, uses the simple one, because that is what answers in text.
+async fn pg_query(
+    conn: &mut sqlx::PgConnection,
+    sql: &str,
+) -> std::result::Result<Vec<PgRow>, sqlx::Error> {
+    pg_exec(
+        conn,
+        format!("DECLARE ac_result NO SCROLL CURSOR FOR {sql}"),
+    )
+    .await?;
+    let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "FETCH FORWARD {} FROM ac_result",
+        MAX_SQL_ROWS + 1
+    )))
+    .fetch_all(&mut *conn)
+    .await?;
+    pg_exec(conn, "CLOSE ac_result".to_owned()).await?;
+    Ok(rows)
+}
+
 async fn mysql_exec(
     conn: &mut sqlx::MySqlConnection,
     sql: String,
@@ -273,6 +296,22 @@ async fn mysql_fetch(
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .fetch_all(conn)
         .await
+}
+
+/// A WITH that inserts, updates or deletes cannot be a cursor's query. DML mode only; read-only questions refuse it earlier.
+fn writes_rows(sql: &str) -> bool {
+    let found = Parser::parse_sql(&PostgreSqlDialect {}, sql).unwrap_or_default();
+    found.iter().any(|statement| {
+        let Statement::Query(query) = statement else {
+            return false;
+        };
+        let writes = |body: &SetExpr| matches!(body, SetExpr::Insert(_) | SetExpr::Update(_));
+        writes(&query.body)
+            || query
+                .with
+                .as_ref()
+                .is_some_and(|with| with.cte_tables.iter().any(|cte| writes(&cte.query.body)))
+    })
 }
 
 async fn run_one_postgres(
@@ -332,12 +371,22 @@ async fn run_pg_body(
             .map_err(|e| Error::Other(format!("postgres read only: {e}")))?;
     }
 
+    // A cursor is otherwise planned for its first rows, and a query without ORDER BY could come back in another order.
+    pg_exec(conn, "SET LOCAL cursor_tuple_fraction = 1.0".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("postgres cursor setup: {e}")))?;
+
     let mut last_rows: Vec<PgRow> = Vec::new();
     let total = stmts.len();
     for (idx, (is_query, sql_str)) in stmts.into_iter().enumerate() {
         let is_last = idx + 1 == total;
         if is_last || is_query {
-            match pg_fetch(conn, sql_str).await {
+            let fetched = if is_query && !writes_rows(&sql_str) {
+                pg_query(conn, &sql_str).await
+            } else {
+                pg_fetch(conn, sql_str).await
+            };
+            match fetched {
                 Ok(rows) => {
                     if is_last || !rows.is_empty() {
                         last_rows = rows;
@@ -573,4 +622,121 @@ async fn run_sql_tests_inner(
         results,
         verdict: overall,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use testcontainers::ImageExt;
+    use testcontainers::runners::AsyncRunner;
+    use testcontainers_modules::postgres::Postgres;
+
+    const SETUP: &str = "CREATE TABLE pay (name text, amount numeric(10,2), on_day date);
+        INSERT INTO pay VALUES ('Asha', 10.50, '2026-01-02'), ('Ravi', 20.25, '2026-01-03'), ('Mina', NULL, NULL);";
+
+    async fn run(pool: &'static PgPool, sql: &str, mode: SqlMode) -> String {
+        match run_one_postgres(pool, SETUP.to_owned(), sql.to_owned(), mode)
+            .await
+            .unwrap()
+        {
+            SqlExecOutcome::Output(out) => out,
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn every_type_prints_as_postgres_prints_it() {
+        let node = Postgres::default()
+            .with_tag("18-alpine")
+            .start()
+            .await
+            .unwrap();
+        let port = node.get_host_port_ipv4(5432).await.unwrap();
+        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+        let pool: &'static PgPool = Box::leak(Box::new(PgPool::connect(&url).await.unwrap()));
+
+        for (sql, cell) in [
+            ("SELECT avg(amount) AS v FROM pay", "15.3750000000000000"),
+            ("SELECT round(12.345, 2) AS v", "12.35"),
+            ("SELECT sum(5000000000::bigint) AS v", "5000000000"),
+            ("SELECT DATE '2026-01-02' AS v", "2026-01-02"),
+            (
+                "SELECT TIMESTAMP '2026-01-02 03:04:05' AS v",
+                "2026-01-02 03:04:05",
+            ),
+            ("SELECT INTERVAL '2 days' AS v", "2 days"),
+            ("SELECT ARRAY[1, 2] AS v", "{1,2}"),
+            ("SELECT '{\"a\": 1}'::jsonb AS v", "{\"a\": 1}"),
+            // Unchanged from before.
+            ("SELECT 1 = 1 AS v", "true"),
+            ("SELECT 12.5::float8 AS v", "12.5"),
+            ("SELECT 7::int2 AS v", "7"),
+            ("SELECT 'two words' AS v", "two words"),
+            ("SELECT NULL::numeric AS v", "NULL"),
+        ] {
+            assert_eq!(
+                run(pool, sql, SqlMode::ReadOnly).await,
+                format!("v\n{cell}\n"),
+                "{sql}"
+            );
+        }
+
+        assert_eq!(
+            run(
+                pool,
+                "SELECT name, amount FROM pay ORDER BY name",
+                SqlMode::ReadOnly
+            )
+            .await,
+            "name\tamount\nAsha\t10.50\nMina\tNULL\nRavi\t20.25\n"
+        );
+        assert_eq!(
+            run(pool, "SELECT 1 AS v WHERE false", SqlMode::ReadOnly).await,
+            ""
+        );
+        assert!(
+            run(pool, "SELECT nothing FROM pay", SqlMode::ReadOnly)
+                .await
+                .contains("does not exist")
+        );
+        assert!(
+            run(
+                pool,
+                "SELECT * FROM generate_series(1, 10001)",
+                SqlMode::ReadOnly
+            )
+            .await
+            .contains("OutputLimitExceeded")
+        );
+        assert!(
+            run(
+                pool,
+                "SELECT count(*) FROM generate_series(1, 2000000000)",
+                SqlMode::ReadOnly
+            )
+            .await
+            .contains("TimeLimitExceeded")
+        );
+        assert_eq!(
+            run(pool, "UPDATE pay SET amount = 1.5 WHERE name = 'Mina'; SELECT amount FROM pay WHERE name = 'Mina'", SqlMode::Dml).await,
+            "amount\n1.50\n"
+        );
+        let returned = |amount: &str| {
+            format!("UPDATE pay SET amount = {amount} WHERE name = 'Asha' RETURNING amount")
+        };
+        assert_ne!(
+            run(pool, &returned("1.5"), SqlMode::Dml).await,
+            run(pool, &returned("2.5"), SqlMode::Dml).await,
+            "different values never look the same"
+        );
+        assert_eq!(
+            run(pool, "WITH paid AS (UPDATE pay SET amount = 1 RETURNING name) SELECT count(*) AS v FROM paid", SqlMode::Dml).await,
+            "v\n3\n"
+        );
+        assert_eq!(
+            run(pool, "SELECT count(*) AS v FROM pay", SqlMode::ReadOnly).await,
+            "v\n3\n",
+            "every run starts afresh"
+        );
+    }
 }
