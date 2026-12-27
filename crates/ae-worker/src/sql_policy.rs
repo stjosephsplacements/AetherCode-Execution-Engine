@@ -1,6 +1,6 @@
 //! AST-level SQL safety guard for student queries (`postgres`, `mysql`, `sqlite`).
 
-use sqlparser::ast::{Expr, Function, Statement, Visit, Visitor};
+use sqlparser::ast::{Expr, Function, SetExpr, Statement, Visit, Visitor};
 use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 use std::ops::ControlFlow;
@@ -49,6 +49,7 @@ const BLOCKED_FUNCTIONS: &[&str] = &[
 ];
 
 struct GuardVisitor {
+    mode: SqlMode,
     violation: Option<String>,
 }
 
@@ -60,7 +61,11 @@ impl Visitor for GuardVisitor {
             let fn_name = name
                 .0
                 .last()
-                .map(|ident| ident.to_string().to_ascii_lowercase())
+                .map(|part| {
+                    // "pg_sleep" and `sleep` call the same function as the bare name.
+                    let name = part.to_string().to_ascii_lowercase();
+                    name.trim_matches(['"', '`']).to_owned()
+                })
                 .unwrap_or_default();
             if BLOCKED_FUNCTIONS.contains(&fn_name.as_str()) {
                 self.violation = Some(format!("disallowed SQL function: {fn_name}"));
@@ -71,10 +76,20 @@ impl Visitor for GuardVisitor {
     }
 
     fn pre_visit_query(&mut self, query: &sqlparser::ast::Query) -> ControlFlow<Self::Break> {
-        if let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref()
-            && let Some(into) = &select.into
-        {
-            self.violation = Some(format!("SELECT INTO ({}) is not allowed", into.name));
+        self.violation = match query.body.as_ref() {
+            SetExpr::Select(select) => select
+                .into
+                .as_ref()
+                .map(|into| format!("SELECT {into} is not allowed")),
+            // WITH gone AS (DELETE ... RETURNING *) SELECT ... is a query that writes.
+            SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_)
+                if self.mode == SqlMode::ReadOnly =>
+            {
+                Some("a read-only query may not change data".to_owned())
+            }
+            _ => None,
+        };
+        if self.violation.is_some() {
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
@@ -125,7 +140,10 @@ pub fn validate_sql(lang_id: &str, source: &str, mode: SqlMode) -> Result<(), St
             ));
         }
 
-        let mut visitor = GuardVisitor { violation: None };
+        let mut visitor = GuardVisitor {
+            mode,
+            violation: None,
+        };
         let _ = stmt.visit(&mut visitor);
         if let Some(reason) = visitor.violation {
             return Err(reason);
@@ -197,5 +215,26 @@ mod tests {
             .is_err()
         );
         assert!(validate_sql("mysql", "SELECT SLEEP(10);", SqlMode::ReadOnly).is_err());
+    }
+
+    #[test]
+    fn blocks_writes_hidden_in_queries() {
+        for (lang, sql) in [
+            ("postgres", "SELECT * INTO copy FROM users;"),
+            ("mysql", "SELECT * FROM users INTO OUTFILE '/tmp/x';"),
+            ("mysql", "SELECT * INTO OUTFILE '/tmp/x' FROM users;"),
+            ("postgres", "SELECT \"pg_sleep\"(10);"),
+            ("mysql", "SELECT `sleep`(10);"),
+            (
+                "postgres",
+                "WITH gone AS (DELETE FROM users RETURNING *) SELECT * FROM gone;",
+            ),
+            (
+                "postgres",
+                "WITH made AS (INSERT INTO users (id) VALUES (1) RETURNING *) SELECT * FROM made;",
+            ),
+        ] {
+            assert!(validate_sql(lang, sql, SqlMode::ReadOnly).is_err(), "{sql}");
+        }
     }
 }

@@ -85,7 +85,7 @@ fn run_cmd_carries_args_stack_and_procs() {
 #[test]
 fn java_starts_lean_and_keeps_its_executables() {
     let l = langs();
-    for id in ["java", "kotlin"] {
+    for id in ["java"] {
         let run = &l.get(id).unwrap().run.args;
         assert_eq!(run[0], "/usr/bin/java", "{id}");
         for flag in [
@@ -164,7 +164,6 @@ fn validate_env_cases() {
         "PATH",
         "HOME",
         "GOROOT",
-        "KOTLIN_HOME",
     ] {
         cases.push((k.into(), vec![format!("{k}=/w/x")], true));
     }
@@ -238,7 +237,6 @@ fn validate_compiler_flags_cases() {
         ("cpp", s(&["-O3", "-std=c++20"]), false),
         ("c", s(&["-O2", "-Wall"]), false),
         ("c", s(&["-O3", "-std=c11", "-lm"]), false),
-        ("rust", s(&["-O", "--edition=2021"]), false),
         ("cpp", s(&["-funsafe-flag"]), true),
         ("python", s(&["-O3"]), true),
         ("cpp", s(&["-I/etc/shadow"]), true),
@@ -337,28 +335,6 @@ fn run_cmd_sets_limits_and_clock() {
 }
 
 #[test]
-fn rust_compiles_as_edition_2021() {
-    let l = langs();
-    let rust = l.get("rust").unwrap();
-    let rustc = s(&["/usr/bin/rustc", "-O", "-o", "/w/a.out", "/w/main.rs"]);
-    let with = |extra: &[&str]| {
-        let mut v = rustc.clone();
-        v.extend(s(extra));
-        v
-    };
-    let cases = [
-        (vec![], with(&["--edition=2021"])),
-        (s(&["--edition=2018"]), with(&["--edition=2018"])),
-        (s(&["--edition=2021"]), with(&["--edition=2021"])),
-        (s(&["-O"]), with(&["--edition=2021", "-O"])),
-    ];
-    for (flags, want) in cases {
-        let cmd = compile_cmd(rust, "fn main(){}", &BTreeMap::new(), &flags).unwrap();
-        assert_eq!(cmd.args, want, "{flags:?}");
-    }
-}
-
-#[test]
 fn compile_cmd_without_defaults() {
     let l = langs();
     let cpp = l.get("cpp").unwrap();
@@ -453,12 +429,16 @@ fn run_cmd_file_placement() {
         l.get("sqlite").unwrap(),
         &RunInput {
             source: "SELECT 1;",
-            stdin: "ignored",
+            stdin: "CREATE TABLE t(x);",
             ..RunInput::default()
         },
         caps(),
     );
-    assert_eq!(sql.files[0].content.as_deref(), Some("SELECT 1;"));
+    // The question's tables (stdin) load first, then the student's query runs on them.
+    assert_eq!(
+        sql.files[0].content.as_deref(),
+        Some("CREATE TABLE t(x);\nSELECT 1;")
+    );
     assert!(sql.copy_in.is_empty());
 }
 
@@ -484,15 +464,13 @@ fn cache_source_cmd_shape() {
 #[test]
 fn parallelism_hints_by_language() {
     let l = langs();
-    for id in ["c", "cpp", "rust"] {
+    for id in ["c", "cpp"] {
         assert_eq!(l.get(id).unwrap().parallelism, None, "{id}");
     }
     for id in ["python", "javascript"] {
         assert_eq!(l.get(id).unwrap().parallelism, Some(8), "{id}");
     }
-    for id in ["java", "csharp"] {
-        assert_eq!(l.get(id).unwrap().parallelism, Some(4), "{id}");
-    }
+    assert_eq!(l.get("java").unwrap().parallelism, Some(4));
 }
 
 #[test]
@@ -519,9 +497,9 @@ fn injection_attempts_stay_single_argv_entries() {
     let l = langs();
     let evil = s(&["$(id)", "; rm -rf /", "`whoami`"]);
     let cmd = run_cmd(
-        l.get("bash").unwrap(),
+        l.get("python").unwrap(),
         &RunInput {
-            source: "echo hi",
+            source: "print(1)",
             limits: RunLimits {
                 args: evil.clone(),
                 ..RunLimits::default()
@@ -530,7 +508,7 @@ fn injection_attempts_stay_single_argv_entries() {
         },
         caps(),
     );
-    assert_eq!(&cmd.args[..2], &s(&["/bin/bash", "/w/main.sh"])[..]);
+    assert_eq!(&cmd.args[..2], &s(&["/usr/bin/python3", "/w/main.py"])[..]);
     assert_eq!(&cmd.args[2..], &evil[..]);
     // A file name with shell metacharacters is a copyIn key only, never an argument.
     let name = "x; rm -rf $(pwd).h";

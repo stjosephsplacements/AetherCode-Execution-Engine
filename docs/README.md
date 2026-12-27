@@ -14,7 +14,6 @@ Welcome to the documentation hub for **AetherCode Execution Engine** (`stjosephs
 ## Operations, Security & Benchmarks
 
 - [OpenAPI 3.1 Specification](../api/openapi.yaml)
-- [gVisor Runtime Guide](GVISOR.md)
 - [Secrets Management](../deploy/SECRETS.md)
 - [Security Policy](../.github/SECURITY.md)
 - **Benchmarks**

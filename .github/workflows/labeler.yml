@@ -3,24 +3,24 @@ name: labeler
 # Auto-labels PRs based on the files they touch.
 # Labels are defined in .github/labeler.yml
 #
-# Uses pull_request_target so the GITHUB_TOKEN has write access even for
-# fork PRs. The labeler only reads PR metadata (file paths) — it never
-# checks out untrusted code — so pull_request_target is safe here.
+# Runs for branches of this repository only: a fork's token cannot write labels,
+# and pull_request_target would hand forks a privileged one.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions: {}
 
 jobs:
   label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           configuration-path: .github/labeler.yml

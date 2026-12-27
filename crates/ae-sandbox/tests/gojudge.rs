@@ -224,7 +224,7 @@ impl Respond for ProbeResponder {
                 assert_eq!(c["args"][0], "/usr/bin/test");
                 assert_eq!(c["args"][1], "-x");
                 let bin = c["args"][2].as_str().unwrap();
-                if bin == "/usr/bin/rustc" || bin == "/usr/bin/php" {
+                if bin == "/usr/bin/javac" {
                     serde_json::json!({"status": STATUS_NONZERO_EXIT, "exitStatus": 1})
                 } else {
                     serde_json::json!({"status": STATUS_ACCEPTED})
@@ -261,8 +261,8 @@ async fn probe_languages_marks_missing_binaries() {
     let avail = probe_languages(&judge(&server.uri(), "t"), &l)
         .await
         .unwrap();
-    assert!(!avail["rust"] && !avail["php"]);
-    assert!(avail["c"] && avail["java"] && avail["python"]);
+    assert!(!avail["java"]);
+    assert!(avail["c"] && avail["python"] && avail["mysql"]);
     assert_eq!(avail.len(), l.iter().count());
 }
 

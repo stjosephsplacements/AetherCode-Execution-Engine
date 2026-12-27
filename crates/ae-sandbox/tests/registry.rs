@@ -130,31 +130,31 @@ async fn all_languages_available_when_self_test_passes() {
     let fake = Fake::default();
     let reg = Registry::load(&cfg(), &fake).await.unwrap();
     let cat = reg.catalogue();
-    assert_eq!(cat.len(), 16);
+    assert_eq!(cat.len(), 10);
     assert!(cat.iter().all(|s| s.available), "{cat:?}");
-    assert!(reg.get("rust").is_some());
+    assert!(reg.get("c").is_some());
     assert_eq!(
-        reg.toolchain_version("rust").as_deref(),
-        Some("/usr/bin/rustc 1.2.3")
+        reg.toolchain_version("c").as_deref(),
+        Some("/usr/bin/gcc 1.2.3")
     );
     assert_eq!(reg.toolchain_version("nope"), None);
     // Every compiled language's cached binary is released after its self-test.
-    assert_eq!(fake.deleted.lock().unwrap().len(), 7);
+    assert_eq!(fake.deleted.lock().unwrap().len(), 4);
 }
 
 #[tokio::test]
 async fn failed_self_test_marks_language_unavailable() {
     let fake = Fake {
         broken: Mutex::new(["/usr/bin/python3".to_owned()].into()),
-        missing: ["/usr/bin/php".to_owned()].into(),
+        missing: ["/usr/bin/go".to_owned()].into(),
         ..Fake::default()
     };
     let reg = Registry::load(&cfg(), &fake).await.unwrap();
     assert!(!available(&reg, "python"));
-    assert!(!available(&reg, "php"));
+    assert!(!available(&reg, "go"));
     assert!(available(&reg, "c") && available(&reg, "java") && available(&reg, "javascript"));
     assert!(reg.get("python").is_none());
-    assert!(reg.get("php").is_none());
+    assert!(reg.get("go").is_none());
     assert!(reg.get("c").is_some());
     assert!(reg.catalogue().contains(&LanguageStatus {
         id: "python".into(),
@@ -170,7 +170,7 @@ async fn version_probe_failure_keeps_language_available() {
     };
     let reg = Registry::load(&cfg(), &fake).await.unwrap();
     assert!(reg.catalogue().iter().all(|s| s.available));
-    assert_eq!(reg.toolchain_version("rust").as_deref(), Some("unknown"));
+    assert_eq!(reg.toolchain_version("c").as_deref(), Some("unknown"));
 }
 
 #[tokio::test]

@@ -39,7 +39,7 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the forward path. Go (`cmd
 - [Quickstart Guide](#quickstart-guide)
   - [Prerequisites](#prerequisites)
   - [Docker Compose Deployment](#docker-compose-deployment)
-  - [Production Docker, Podman & Kubernetes Deployment](#production-docker-podman--kubernetes-deployment)
+  - [Production Docker & Kubernetes Deployment](#production-docker--kubernetes-deployment)
   - [Local Source Compilation](#local-source-compilation)
   - [Systemd Production Service](#systemd-production-service)
   - [Verification and Benchmarking](#verification-and-benchmarking)
@@ -135,7 +135,7 @@ until curl -fsS http://127.0.0.1:5101/readyz; do sleep 1; done
 
 > **Security Note:** In the local development compose file, the sandbox container runs with `privileged: true` solely to mount cgroups and configure nested namespaces on dev kernels. For bare-metal or cloud production deployments, run go-judge directly as a dedicated unprivileged system daemon or Kubernetes pod with configured cgroups v2 controllers.
 
-### Production Docker, Podman & Kubernetes Deployment
+### Production Docker & Kubernetes Deployment
 
 - **Docker Compose (Rust `engine-rs` split gateway + scalable workers):**
 
@@ -144,22 +144,10 @@ cp .env.example .env   # set POSTGRES_PASSWORD and AC_JUDGE_TOKEN
 docker compose -f docker-compose.rs.yml up -d --build --scale engine-rs-worker=3
 ```
 
-- **Podman (`podman-compose` or single-Pod `podman kube play`):**
+- **Kubernetes (Rust gateway and workers on the shared base):** set the image tag in the overlay first.
 
 ```bash
-# Option 1: podman-compose (with :Z SELinux volume labels)
-podman-compose -f deploy/podman/podman-compose.yml up -d --build
-
-# Option 2: native Podman Pod
-podman build -t localhost/aethercode-exec-rs:latest -f Dockerfile.rs .
-podman build -t localhost/aethercode-go-judge:latest ./docker/go-judge
-podman kube play deploy/podman/aethercode-exec-pod.yaml
-```
-
-- **Kubernetes (`rust-production` Kustomize overlay + Prometheus `ServiceMonitor`):**
-
-```bash
-kubectl apply -k deploy/k8s-overlays/rust-production/
+kubectl apply -k deploy/k8s-overlays/rust/
 ```
 
 ### Local Source Compilation
@@ -226,7 +214,7 @@ go build -o /tmp/loadgen ./cmd/loadgen
 | Role today | Live traffic | Shadow / cutover candidate |
 
 - **Shadow:** `docker compose --profile rust-shadow up --build engine-rs-shadow` — compare-only worker; verdicts in `ac:shadow:<job_id>`, no Postgres writes. Diff with `ae-shadowdiff`. Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/benchmarks/rust-vs-go.md`](docs/benchmarks/rust-vs-go.md).
-- **K8s:** `deploy/k8s-overlays/rust-shadow/` (safe beside Go) and `deploy/k8s-overlays/rust/` (cutover — shared consumer group).
+- **K8s:** `deploy/k8s-overlays/rust/` (cutover — shared consumer group).
 - Do not remove or break the Go engine, image, or manifests until cutover is complete ([`AGENTS.md`](AGENTS.md)).
 
 ---
@@ -575,7 +563,7 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 | Language Identifier | Compiler / Runtime Environment | Compilation Step | Default CPU Limit | Default Memory Quota |
 |---|---|---|---|---|
 | `c` | GCC 13.3 (`-O2 -pipe -lm`) | Yes | 2.0 s | 512 MB |
-| `cpp` | G++ 13.3 (`-O2 -pipe -std=c++17`) | Yes | 2.0 s | 512 MB |
+| `cpp` | G++ 16 (`-O2 -pipe -std=c++20`) | Yes | 2.0 s | 512 MB |
 | `java` | OpenJDK 21 (TieredCompilation level 1) | Yes | 2.0 s | 512 MB (Min 256 MB) |
 | `go` | Go 1.22 (`go build -o main`) | Yes | 2.0 s | 512 MB |
 | `python` | CPython 3.12 | No | 2.0 s | 512 MB |
@@ -793,12 +781,11 @@ If queue wait dominates, add capacity; if `run` dominates, look at the language 
 | `api/openapi.yaml` | The HTTP API contract |
 | `migrations/` | Embedded PostgreSQL migrations (shared) |
 | `deploy/systemd/` | systemd units and environment templates |
-| `deploy/k8s/`, `deploy/k8s-overlays/` | Kustomize manifests (Go + Rust shadow/cutover) |
+| `deploy/k8s/`, `deploy/k8s-overlays/` | Kustomize manifests (Go base + Rust cutover) |
 | `deploy/monitoring/` | Prometheus alert rules |
 | `docker/go-judge/` | Sandbox image (go-judge and language toolchains) |
 | `scripts/` | Smoke and end-to-end shell tests |
 | `fuzz/` | cargo-fuzz targets |
-| `third_party/` | Vendored security-patched dependencies |
 | `docs/` | [Documentation Hub](docs/README.md): architecture, [`components/`](docs/components/engine/README.md) (`/engine`, `/worker`, `/sandbox`, `/database`), `benchmarks/`, `assets/` |
 
 ## Contributing

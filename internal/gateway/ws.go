@@ -57,6 +57,7 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		CompressionMode: websocket.CompressionDisabled,
+		OriginPatterns:  h.wsOriginPatterns,
 	})
 	if err != nil {
 		slog.Warn("ws: accept failed", "job_id", safeJobID, "err", err)

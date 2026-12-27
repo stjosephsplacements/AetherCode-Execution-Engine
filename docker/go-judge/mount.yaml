@@ -29,21 +29,6 @@ mount:
     target: /etc/alternatives
     readonly: true
 
-  # Java 21 JDK config
-  - type: bind
-    source: /etc/java-21-openjdk
-    target: /etc/java-21-openjdk
-    readonly: true
-
-  # Ephemeral PostgreSQL (PGlite) and MySQL/MariaDB template data dirs
-  - type: bind
-    source: /opt/pglite
-    target: /opt/pglite
-    readonly: true
-  - type: bind
-    source: /opt/mysql-template
-    target: /opt/mysql-template
-    readonly: true
 
   # Device nodes
   - type: bind
