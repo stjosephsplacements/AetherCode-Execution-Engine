@@ -30,11 +30,12 @@ func NewCORS(origins string) *CORSMiddleware {
 //
 // Entries that are not absolute origins (no scheme or no host, such as the bare
 // "*" this middleware already treats as a literal origin) contribute no pattern.
+// Neither do hosts with wildcards: over HTTP they match nothing, here they would match every site.
 func (c *CORSMiddleware) OriginPatterns() []string {
 	patterns := make([]string, 0, len(c.allowedOrigins))
 	for origin := range c.allowedOrigins {
 		u, err := url.Parse(origin)
-		if err != nil || u.Scheme == "" || u.Host == "" {
+		if err != nil || u.Scheme == "" || u.Host == "" || strings.ContainsAny(u.Host, `*?[\`) {
 			continue
 		}
 		patterns = append(patterns, u.Host)
