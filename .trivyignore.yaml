@@ -1,0 +1,66 @@
+# Accepted Trivy findings. Each one is limited to a file and says why. Real findings get fixed, not listed here.
+misconfigurations:
+  - id: KSV-0001
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0003
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0004
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0012
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0017
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0020
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0021
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0030
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0104
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0105
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0106
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0118
+    paths:
+      - deploy/k8s/go-judge.yaml
+    statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  - id: KSV-0125
+    paths:
+      - deploy/k8s/go-judge.yaml
+      - deploy/k8s/deployment.yaml
+      - deploy/k8s-overlays/rust/gateway.yaml
+      - deploy/k8s-overlays/rust/worker.yaml
+    statement: "Images come from this organisation's own registry; the rule only knows a fixed list of registries."
+  - id: KSV-01010
+    paths:
+      - deploy/k8s/configmap.yaml
+      - deploy/k8s-overlays/rust/configmap.yaml
+    statement: "Queue, cache and port numbers, not secrets."
+  - id: DS-0002
+    paths:
+      - docker/go-judge/Dockerfile
+    statement: "The sandbox must start as root; see go-judge.yaml."

@@ -31,6 +31,8 @@ spec:
             - "-copy-out-limit=16m"
             - "-dir=/opt/file-store"
           env:
+            - name: TMPDIR # the root filesystem is read-only
+              value: /run/judge
             - name: AC_JUDGE_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -49,9 +51,12 @@ spec:
               memory: "4Gi"
           securityContext:
             privileged: true
+            readOnlyRootFilesystem: true
           volumeMounts:
             - name: file-store
               mountPath: /opt/file-store
+            - name: tmp
+              mountPath: /run/judge
             - name: mount-conf
               mountPath: /opt/mount.yaml
               subPath: mount.yaml
@@ -72,6 +77,8 @@ spec:
             timeoutSeconds: 2
       volumes:
         - name: file-store
+          emptyDir: {}
+        - name: tmp
           emptyDir: {}
         - name: mount-conf
           configMap:
