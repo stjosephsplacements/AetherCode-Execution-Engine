@@ -470,9 +470,7 @@ fn parallelism_hints_by_language() {
     for id in ["python", "javascript"] {
         assert_eq!(l.get(id).unwrap().parallelism, Some(8), "{id}");
     }
-    for id in ["java"] {
-        assert_eq!(l.get(id).unwrap().parallelism, Some(4), "{id}");
-    }
+    assert_eq!(l.get("java").unwrap().parallelism, Some(4));
 }
 
 #[test]

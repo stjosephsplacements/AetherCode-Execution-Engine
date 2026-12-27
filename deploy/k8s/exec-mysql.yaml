@@ -1,0 +1,64 @@
+# MariaDB 11 for the engine's mysql SQL runner. Its data lives in an emptyDir, so everything the runner needs is set up on
+# each start: a grant made by hand is lost with the pod, and every run then fails.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: exec-mysql-init, namespace: aethercode}
+data:
+  # One database per run, named sb_<id>; the runner reaches nothing else, the server's own tables included.
+  10-runs.sql: |
+    GRANT ALL PRIVILEGES ON `sb\_%`.* TO 'sandbox_runner'@'%';
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: exec-mysql, namespace: aethercode, labels: {app.kubernetes.io/name: exec-mysql, app.kubernetes.io/part-of: aethercode}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: exec-mysql}}
+  template:
+    metadata: {labels: {app.kubernetes.io/name: exec-mysql, app.kubernetes.io/part-of: aethercode}}
+    spec:
+      securityContext: {runAsUser: 999, runAsGroup: 999, fsGroup: 999}
+      containers:
+      - name: mysql
+        image: mariadb:11
+        imagePullPolicy: IfNotPresent
+        # The campus hosts' default AppArmor profile refuses signals between a pod's own processes. Seccomp stays on.
+        securityContext:
+          appArmorProfile: {type: Unconfined}
+          seccompProfile: {type: RuntimeDefault}
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+        args: ["--max-connections=200", "--local-infile=0", "--innodb-flush-log-at-trx-commit=0"]
+        env:
+        - {name: MARIADB_RANDOM_ROOT_PASSWORD, value: "1"}
+        - {name: MARIADB_USER, value: sandbox_runner}
+        - {name: MARIADB_PASSWORD, value: sandbox_runner_pass_2026}
+        - {name: MARIADB_DATABASE, value: sandbox}
+        ports: [{name: mysql, containerPort: 3306}]
+        readinessProbe: {tcpSocket: {port: 3306}, periodSeconds: 10}
+        livenessProbe: {tcpSocket: {port: 3306}, initialDelaySeconds: 30, periodSeconds: 20, failureThreshold: 6}
+        resources: {limits: {cpu: "2", memory: 2Gi}, requests: {cpu: 250m, memory: 512Mi}}
+        volumeMounts:
+        - {name: mysqldata, mountPath: /var/lib/mysql}
+        - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+      - {name: mysqldata, emptyDir: {}}
+      - {name: init, configMap: {name: exec-mysql-init}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: exec-mysql, namespace: aethercode}
+spec:
+  selector: {app.kubernetes.io/name: exec-mysql}
+  ports: [{name: mysql, port: 3306, targetPort: 3306}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: exec-mysql-from-worker, namespace: aethercode}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: exec-mysql}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app.kubernetes.io/name: aethercode-exec-rs}}
+    ports: [{port: 3306}]

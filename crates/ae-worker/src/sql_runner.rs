@@ -124,42 +124,25 @@ fn format_mysql_value(row: &MySqlRow, idx: usize) -> String {
     if raw.is_null() {
         return "NULL".to_owned();
     }
-    let type_info = raw.type_info();
-    let type_name = type_info.name();
-    match type_name {
+    let type_name = raw.type_info().name().to_owned();
+    match type_name.as_str() {
         "BOOLEAN" => row
             .try_get::<bool, _>(idx)
             .map(|v| v.to_string())
-            .unwrap_or_else(|_| "NULL".to_owned()),
-        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" => row
-            .try_get::<i64, _>(idx)
-            .map(|v| v.to_string())
-            .unwrap_or_else(|_| "NULL".to_owned()),
-        "TINYINT UNSIGNED" | "SMALLINT UNSIGNED" | "MEDIUMINT UNSIGNED" | "INT UNSIGNED"
-        | "BIGINT UNSIGNED" => row
-            .try_get::<u64, _>(idx)
-            .map(|v| v.to_string())
-            .unwrap_or_else(|_| "NULL".to_owned()),
-        "DECIMAL" | "NEWDECIMAL" => row
-            .try_get::<rust_decimal::Decimal, _>(idx)
-            .map(|d| d.normalize().to_string())
             .unwrap_or_else(|_| "NULL".to_owned()),
         "FLOAT" | "DOUBLE" => row
             .try_get::<f64, _>(idx)
             .map(|v| v.to_string())
             .unwrap_or_else(|_| "NULL".to_owned()),
+        // Rows arrive over the text protocol (see mysql_fetch), so the bytes are the server's own text: 10.50 stays 10.50 and
+        // a date is a date. What is not text shows its bytes, never an empty cell.
         _ => {
-            if let Ok(s) = row.try_get::<String, _>(idx) {
-                s
-            } else if let Ok(v) = row.try_get::<i64, _>(idx) {
-                v.to_string()
-            } else if let Ok(v) = row.try_get::<f64, _>(idx) {
-                v.to_string()
-            } else if let Ok(b) = row.try_get::<Vec<u8>, _>(idx) {
-                String::from_utf8_lossy(&b).into_owned()
-            } else {
-                String::new()
-            }
+            let bytes = row.try_get_unchecked::<Vec<u8>, _>(idx).unwrap_or_default();
+            String::from_utf8(bytes).unwrap_or_else(|e| {
+                e.as_bytes()
+                    .iter()
+                    .fold("0x".to_owned(), |hex, byte| format!("{hex}{byte:02x}"))
+            })
         }
     }
 }
@@ -415,10 +398,17 @@ async fn run_pg_body(
     Ok(format_pg_rows(&last_rows))
 }
 
+/// The session as our own steps need it: writable, with time to build and drop the tables.
+const MYSQL_OURS: [&str; 2] = [
+    "SET SESSION TRANSACTION READ WRITE",
+    "SET SESSION max_statement_time = 10",
+];
+
 async fn run_one_mysql(
     pool: &'static MySqlPool,
     setup_sql: String,
     student_sql: String,
+    mode: SqlMode,
 ) -> Result<SqlExecOutcome> {
     let stmts: Vec<(bool, String)> = Parser::parse_sql(&MySqlDialect {}, &student_sql)
         .map_err(|e| Error::Other(format!("sql parse: {e}")))?
@@ -430,12 +420,22 @@ async fn run_one_mysql(
         .await
         .map_err(|e| Error::Other(format!("mysql acquire: {e}")))?;
 
+    // The connection may come from an earlier run. The tables are ours and may be slow to build on a busy server; the
+    // candidate's own limit starts after them.
+    for step in MYSQL_OURS {
+        mysql_exec(&mut conn, step.to_owned())
+            .await
+            .map_err(|e| Error::Other(format!("mysql session: {e}")))?;
+    }
     let db = next_scope_name("sb");
     mysql_exec(&mut conn, format!("CREATE DATABASE `{db}`"))
         .await
         .map_err(|e| Error::Other(format!("mysql create db: {e}")))?;
 
-    let res = run_mysql_body(&mut conn, db.clone(), setup_sql, stmts).await;
+    let res = run_mysql_body(&mut conn, db.clone(), setup_sql, stmts, mode).await;
+    for step in MYSQL_OURS {
+        let _ = mysql_exec(&mut conn, step.to_owned()).await;
+    }
     let _ = mysql_exec(&mut conn, format!("DROP DATABASE IF EXISTS `{db}`")).await;
     res
 }
@@ -445,13 +445,11 @@ async fn run_mysql_body(
     db: String,
     setup_sql: String,
     stmts: Vec<(bool, String)>,
+    mode: SqlMode,
 ) -> Result<SqlExecOutcome> {
     mysql_exec(conn, format!("USE `{db}`"))
         .await
         .map_err(|e| Error::Other(format!("mysql use db: {e}")))?;
-    mysql_exec(conn, "SET SESSION max_statement_time = 2".to_owned())
-        .await
-        .map_err(|e| Error::Other(format!("mysql timeout setup: {e}")))?;
 
     if !setup_sql.trim().is_empty() {
         let setup_stmts = Parser::parse_sql(&MySqlDialect {}, &setup_sql)
@@ -463,6 +461,15 @@ async fn run_mysql_body(
                 )));
             }
         }
+    }
+
+    mysql_exec(conn, "SET SESSION max_statement_time = 2".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("mysql timeout setup: {e}")))?;
+    if mode == SqlMode::ReadOnly {
+        mysql_exec(conn, "SET SESSION TRANSACTION READ ONLY".to_owned())
+            .await
+            .map_err(|e| Error::Other(format!("mysql read only: {e}")))?;
     }
 
     let mut last_rows: Vec<MySqlRow> = Vec::new();
@@ -546,7 +553,7 @@ async fn run_sql_tests_inner(
             }
             "mysql" => {
                 let pool = mysql_pool()?;
-                run_one_mysql(pool, test.input.clone(), source.clone()).await?
+                run_one_mysql(pool, test.input.clone(), source.clone(), mode).await?
             }
             other => return Err(Error::Other(format!("unsupported sql dialect: {other}"))),
         };
@@ -625,8 +632,9 @@ async fn run_sql_tests_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use testcontainers::ImageExt;
+    use testcontainers::core::{IntoContainerPort, WaitFor};
     use testcontainers::runners::AsyncRunner;
+    use testcontainers::{GenericImage, ImageExt};
     use testcontainers_modules::postgres::Postgres;
 
     const SETUP: &str = "CREATE TABLE pay (name text, amount numeric(10,2), on_day date);
@@ -783,5 +791,99 @@ mod tests {
         for done in runs {
             assert_eq!(done.await.unwrap(), "v\n3\n");
         }
+    }
+
+    #[tokio::test]
+    async fn mysql_prints_every_type_and_never_spoils_the_next_run() {
+        let node = GenericImage::new("mariadb", "11")
+            .with_exposed_port(3306.tcp())
+            .with_wait_for(WaitFor::message_on_stderr("port: 3306"))
+            .with_env_var("MARIADB_ROOT_PASSWORD", "root")
+            .start()
+            .await
+            .unwrap();
+        let port = node.get_host_port_ipv4(3306).await.unwrap();
+        // The runner's rights as deploy/k8s/exec-mysql.yaml gives them, and no more.
+        let root = MySqlPool::connect(&format!("mysql://root:root@127.0.0.1:{port}/mysql"))
+            .await
+            .unwrap();
+        for sql in [
+            "CREATE USER runner IDENTIFIED BY 'runner'",
+            "GRANT ALL PRIVILEGES ON `sb\\_%`.* TO runner",
+        ] {
+            sqlx::raw_sql(sql).execute(&root).await.unwrap();
+        }
+        let pool: &'static MySqlPool = Box::leak(Box::new(
+            MySqlPoolOptions::new()
+                .max_connections(8)
+                .connect_lazy(&format!("mysql://runner:runner@127.0.0.1:{port}"))
+                .unwrap(),
+        ));
+        let run = |sql: &str, mode| {
+            let sql = sql.to_owned();
+            async move {
+                match run_one_mysql(pool, SETUP.to_owned(), sql, mode)
+                    .await
+                    .unwrap()
+                {
+                    SqlExecOutcome::Output(out) => out,
+                    other => format!("{other:?}"),
+                }
+            }
+        };
+        for (sql, out) in [
+            (
+                "SELECT name, amount, on_day FROM pay ORDER BY name",
+                "name\tamount\ton_day\nAsha\t10.50\t2026-01-02\nMina\tNULL\tNULL\nRavi\t20.25\t2026-01-03\n",
+            ),
+            ("SELECT count(*) AS v FROM pay", "v\n3\n"),
+            (
+                "SELECT TIMESTAMP '2026-01-02 03:04:05' AS v",
+                "v\n2026-01-02 03:04:05\n",
+            ),
+            ("SELECT 12.5e0 AS v", "v\n12.5\n"),
+            ("SELECT 'தமிழ்' AS v", "v\nதமிழ்\n"),
+            ("SELECT 1 AS v FROM pay WHERE false", ""),
+        ] {
+            assert_eq!(run(sql, SqlMode::ReadOnly).await, out, "{sql}");
+        }
+        let slow = "SELECT count(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c";
+        assert!(
+            run(slow, SqlMode::ReadOnly)
+                .await
+                .contains("TimeLimitExceeded")
+        );
+        assert!(
+            run("DELETE FROM pay", SqlMode::ReadOnly)
+                .await
+                .contains("READ ONLY")
+        );
+        assert_eq!(
+            run(
+                "UPDATE pay SET amount = 1.5 WHERE name = 'Mina'; SELECT amount FROM pay WHERE name = 'Mina'",
+                SqlMode::Dml
+            )
+            .await,
+            "amount\n1.50\n"
+        );
+        assert!(
+            run("SELECT count(*) FROM mysql.user", SqlMode::ReadOnly)
+                .await
+                .contains("denied"),
+            "the server's own tables are closed"
+        );
+        let runs: Vec<_> = (0..40)
+            .map(|_| tokio::spawn(run("SELECT count(*) AS v FROM pay", SqlMode::ReadOnly)))
+            .collect();
+        for done in runs {
+            assert_eq!(done.await.unwrap(), "v\n3\n");
+        }
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.schemata WHERE schema_name LIKE 'sb\\_%'",
+        )
+        .fetch_one(&root)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "every run drops its database");
     }
 }
