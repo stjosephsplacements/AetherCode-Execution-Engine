@@ -22,11 +22,13 @@ func NewCORS(origins string) *CORSMiddleware {
 	return &CORSMiddleware{allowedOrigins: allowed}
 }
 
-// OriginPatterns returns the host[:port] of every allowed origin, in the form
-// the WebSocket handshake matches an Origin header against (no scheme). It lets
-// the /api/v1/ws upgrade accept exactly the browser origins that
+// OriginPatterns returns each allowed origin as scheme://host[:port], the form
+// the WebSocket handshake matches an Origin header against. It lets the
+// /api/v1/ws upgrade accept exactly the browser origins that
 // AC_CORS_ALLOWED_ORIGINS already allows over HTTP, instead of the handshake
-// library's same-origin default.
+// library's same-origin default. The scheme is part of the pattern on purpose:
+// the handshake matches a bare host whatever its scheme, so http:// would be
+// accepted where only https:// is configured.
 //
 // Entries that are not absolute origins (no scheme or no host, such as the bare
 // "*" this middleware already treats as a literal origin) contribute no pattern.
@@ -38,7 +40,7 @@ func (c *CORSMiddleware) OriginPatterns() []string {
 		if err != nil || u.Scheme == "" || u.Host == "" || strings.ContainsAny(u.Host, `*?[\`) {
 			continue
 		}
-		patterns = append(patterns, u.Host)
+		patterns = append(patterns, u.Scheme+"://"+u.Host)
 	}
 	sort.Strings(patterns) // map order is random; keep the handshake's allowlist stable
 	return patterns

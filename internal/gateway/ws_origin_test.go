@@ -33,7 +33,7 @@ func wsOriginHandler(t *testing.T, allowedOrigins string) *Handler {
 }
 
 // TestCORSOriginPatterns pins the pattern form the WebSocket handshake needs:
-// host[:port] without the scheme, with unusable entries dropped.
+// scheme://host[:port], with unusable entries dropped.
 func TestCORSOriginPatterns(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -41,9 +41,9 @@ func TestCORSOriginPatterns(t *testing.T) {
 		want    []string
 	}{
 		{"empty config allows no cross origin", "", nil},
-		{"scheme stripped", "https://app.example.com", []string{"app.example.com"}},
-		{"port kept", "http://localhost:3000", []string{"localhost:3000"}},
-		{"sorted and trimmed", " https://b.example.com , https://a.example.com ", []string{"a.example.com", "b.example.com"}},
+		{"scheme kept", "https://app.example.com", []string{"https://app.example.com"}},
+		{"port kept", "http://localhost:3000", []string{"http://localhost:3000"}},
+		{"sorted and trimmed", " https://b.example.com , https://a.example.com ", []string{"https://a.example.com", "https://b.example.com"}},
 		{"bare wildcard is not an origin", "*", nil},
 		{"wildcard host is not a pattern", "https://*,https://*.example.com", nil},
 		{"host without scheme is not an origin", "app.example.com", nil},
@@ -105,6 +105,37 @@ func TestHandleWS_AcceptsCorsAllowedOrigin(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"VERDICT"`) {
 		t.Fatalf("payload=%s want the replayed VERDICT", data)
+	}
+}
+
+// TestHandleWS_RejectsOtherScheme: the pattern keeps the configured scheme, so an
+// origin that differs only in scheme is refused here exactly as HTTP CORS refuses
+// it. Dropping the scheme would let http:// through where https:// is configured.
+func TestHandleWS_RejectsOtherScheme(t *testing.T) {
+	h := wsOriginHandler(t, "https://app.example.com")
+
+	ctx := context.Background()
+	jobID := uuid.New().String()
+	token, err := newStreamToken(ctx, h.rdb, jobID)
+	if err != nil {
+		t.Fatalf("stream token: %v", err)
+	}
+
+	srv := httptest.NewServer(NewCORS("https://app.example.com").Wrap(http.HandlerFunc(h.HandleWS)))
+	t.Cleanup(srv.Close)
+
+	wsURL := strings.Replace(srv.URL, "http://", "ws://", 1) + "?job_id=" + jobID + "&stream_token=" + token
+	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"http://app.example.com"}},
+	})
+	if err == nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "") //nolint:errcheck // best-effort: test teardown
+		t.Fatal("handshake from the same host on another scheme must fail")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status=%v want 403", resp)
 	}
 }
 
