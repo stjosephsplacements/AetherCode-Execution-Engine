@@ -15,15 +15,15 @@ groups:
             root cause (sandbox crash, DB write failure, or reclaimer bug).
 
       - alert: DLQPoisonBacklog
-        expr: ac_dlq_poison_stream_depth > 0
+        expr: max(ac_dlq_poison_stream_depth) > 0
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "DLQ poison stream has unacknowledged entries ({{ $value }})"
+          summary: "DLQ poison stream has retained entries ({{ $value }})"
           description: >
-            The ac:dlq:poison Redis stream has held {{ $value }} message(s) for
-            more than 10 minutes. Inspect entries via Redis CLI
+            The ac:dlq:poison Redis stream has held {{ $value }} retained entries
+            for more than 10 minutes. Inspect them via Redis CLI
             (XRANGE ac:dlq:poison - + COUNT 10) and resolve the underlying cause.
 
       # ── Worker stall ────────────────────────────────────────────────────────

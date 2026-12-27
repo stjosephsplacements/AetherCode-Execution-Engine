@@ -556,7 +556,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(rate(ac_jobs_processed_total{job=~\"$job\",verdict=\"internal_error\"}[$__rate_interval])) / (sum(rate(ac_jobs_processed_total{job=~\"$job\"}[$__rate_interval])) > 0)",
+          "expr": "(sum(rate(ac_jobs_processed_total{job=~\"$job\",verdict=\"internal_error\"}[$__rate_interval])) or vector(0)) / (sum(rate(ac_jobs_processed_total{job=~\"$job\"}[$__rate_interval])) > 0)",
           "legendFormat": "internal_error rate",
           "range": true,
           "refId": "A"

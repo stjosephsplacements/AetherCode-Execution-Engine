@@ -48,7 +48,7 @@ Copy or mount [`dlq-poison.json`](dlq-poison.json) into `/var/lib/grafana/dashbo
 | DLQ Poison Stream Depth Over Time | Time series | `max(ac_dlq_poison_stream_depth{job=~"$job"})` | `ac:dlq:poison` depth trend over the selected window |
 | Dead-Letter Churn Rate (per minute) | Time series | `sum(rate(ac_poison_messages_total{job=~"$job"}[$__rate_interval])) * 60` | Rate of messages entering the dead-letter stream per minute |
 | Source Streams Backlog | Time series | `max by (stream) (ac_queue_depth{job=~"$job"})` | Current queue depth per source stream (`ac:submissions:submit`, `ac:submissions:run`, `ac:submissions:bulk`) |
-| Internal Error Verdict Rate | Time series | `sum(rate(ac_jobs_processed_total{job=~"$job",verdict="internal_error"}[$__rate_interval])) / (sum(rate(ac_jobs_processed_total{job=~"$job"}[$__rate_interval])) > 0)` | Share of processed jobs ending in `internal_error` (threshold line at 5%) |
+| Internal Error Verdict Rate | Time series | `(sum(rate(ac_jobs_processed_total{job=~"$job",verdict="internal_error"}[$__rate_interval])) or vector(0)) / (sum(rate(ac_jobs_processed_total{job=~"$job"}[$__rate_interval])) > 0)` | Share of processed jobs ending in `internal_error` (threshold line at 5%) |
 
 ### Related Alerts
 
