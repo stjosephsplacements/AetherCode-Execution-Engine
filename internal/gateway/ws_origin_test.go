@@ -86,7 +86,7 @@ func TestHandleWS_AcceptsCorsAllowedOrigin(t *testing.T) {
 	wsURL := strings.Replace(srv.URL, "http://", "ws://", 1) + "?job_id=" + jobID + "&stream_token=" + token
 	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{ //nolint:bodyclose // the library closes it
 		HTTPHeader: http.Header{"Origin": []string{"https://app.example.com"}},
 	})
 	if err != nil {
@@ -126,7 +126,7 @@ func TestHandleWS_RejectsUnlistedOrigin(t *testing.T) {
 	wsURL := strings.Replace(srv.URL, "http://", "ws://", 1) + "?job_id=" + jobID + "&stream_token=" + token
 	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{ //nolint:bodyclose // the library closes it
 		HTTPHeader: http.Header{"Origin": []string{"https://evil.example.com"}},
 	})
 	if err == nil {
@@ -156,7 +156,7 @@ func TestHandleWS_CrossOriginClosedWithoutCORS(t *testing.T) {
 	wsURL := strings.Replace(srv.URL, "http://", "ws://", 1) + "?job_id=" + jobID + "&stream_token=" + token
 	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{ //nolint:bodyclose // the library closes it
 		HTTPHeader: http.Header{"Origin": []string{"https://app.example.com"}},
 	})
 	if err == nil {
