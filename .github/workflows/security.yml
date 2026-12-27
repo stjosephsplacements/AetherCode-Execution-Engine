@@ -79,15 +79,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install and run Semgrep
+      - name: Run Semgrep
         run: |
-          python3 -m pip install --quiet semgrep==1.151.0
-          semgrep scan \
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.151.0@sha256:d3d1be3a3770514d16a6a57b9761575d7536d70f45a5220274f4ec7d55c442b9 semgrep scan \
             --config p/golang \
             --config p/rust \
             --config p/dockerfile \
             --config p/kubernetes \
-            --exclude third_party \
             --sarif \
             --output semgrep.sarif
 

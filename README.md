@@ -798,7 +798,6 @@ If queue wait dominates, add capacity; if `run` dominates, look at the language 
 | `docker/go-judge/` | Sandbox image (go-judge and language toolchains) |
 | `scripts/` | Smoke and end-to-end shell tests |
 | `fuzz/` | cargo-fuzz targets |
-| `third_party/` | Vendored security-patched dependencies |
 | `docs/` | [Documentation Hub](docs/README.md): architecture, [`components/`](docs/components/engine/README.md) (`/engine`, `/worker`, `/sandbox`, `/database`), `benchmarks/`, `assets/` |
 
 ## Contributing

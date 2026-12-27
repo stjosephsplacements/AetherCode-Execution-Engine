@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Dependency Review
-        uses: actions/dependency-review-action@589e64c445210a3b08e36e16e7e3c57c29e65929 # v4
+        uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
         with:
           fail-on-severity: high
           comment-summary-in-pr: always

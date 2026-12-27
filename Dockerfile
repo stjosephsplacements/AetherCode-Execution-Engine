@@ -20,4 +20,6 @@ USER aethercode
 COPY --from=build /out/aethercode-exec /usr/local/bin/aethercode-exec
 # 5100 = HTTP gateway + SSE, 6060 = Prometheus metrics + pprof
 EXPOSE 5100 6060
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:5100/api/v1/health || exit 1
 ENTRYPOINT ["aethercode-exec"]

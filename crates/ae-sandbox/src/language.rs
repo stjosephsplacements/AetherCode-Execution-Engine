@@ -351,7 +351,8 @@ fn java_idents(src: &str) -> Vec<(usize, usize)> {
             }
             c if c.is_ascii_alphabetic() || c == b'_' || c == b'$' => {
                 let start = i;
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$') {
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$')
+                {
                     i += 1;
                 }
                 out.push((start, i));
@@ -372,11 +373,16 @@ pub fn java_main_as_main(source: &str) -> String {
         return source.to_string();
     }
     let Some(main_at) = (2..ids.len()).find(|&k| {
-        word(k) == "main" && word(k - 1) == "void" && source[ids[k].1..].trim_start().starts_with('(')
+        word(k) == "main"
+            && word(k - 1) == "void"
+            && source[ids[k].1..].trim_start().starts_with('(')
     }) else {
         return source.to_string();
     };
-    let Some(class_at) = (1..main_at).rev().find(|&k| matches!(word(k - 1), "class" | "interface" | "enum" | "record")) else {
+    let Some(class_at) = (1..main_at)
+        .rev()
+        .find(|&k| matches!(word(k - 1), "class" | "interface" | "enum" | "record"))
+    else {
         return source.to_string();
     };
     let name = word(class_at);
@@ -687,7 +693,9 @@ mod java_rename_tests {
 
     #[test]
     fn public_class_and_other_classes() {
-        let out = f("class Helper{}\npublic class Sum { public static void main(String[] args){ Helper h=null; } }");
+        let out = f(
+            "class Helper{}\npublic class Sum { public static void main(String[] args){ Helper h=null; } }",
+        );
         assert!(out.contains("public class Main {") && out.contains("class Helper{}"));
     }
 

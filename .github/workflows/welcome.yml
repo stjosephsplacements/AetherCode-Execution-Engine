@@ -3,8 +3,6 @@ name: Welcome First-Time Contributors
 on:
   issues:
     types: [opened]
-  pull_request_target:
-    types: [opened]
 
 permissions: {}
 
@@ -14,7 +12,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       issues: write
-      pull-requests: write
     steps:
       - uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d # v3.1.0
         with:

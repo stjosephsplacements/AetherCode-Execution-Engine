@@ -1,14 +1,14 @@
 name: PR Policy
 
 # Enforces repository contribution and branching rules without checking out
-# untrusted PR code (safe for fork PRs):
+# PR code. It needs no secrets, so it runs with the read-only token of pull_request:
 #   1. All contributor PRs must target `development`.
 #      `production` only accepts `development` (promotion) or same-repo `hotfix/*`.
 #   2. PR titles must follow Conventional Commits for clean changelog & release notes.
 #   3. Dependabot PRs are bypassed so dependabot-auto-merge works uninterrupted.
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [development, production]
     types: [opened, edited, synchronize, reopened]
 
