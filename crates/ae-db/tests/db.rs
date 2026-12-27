@@ -183,7 +183,7 @@ async fn migrates_a_database_already_migrated_by_go() {
         .fetch_all(db.pool())
         .await
         .unwrap();
-    assert_eq!(versions, (1..=9).collect::<Vec<_>>());
+    assert_eq!(versions, (1..=11).collect::<Vec<_>>());
     assert_eq!(
         scalar_i64(
             &db,
@@ -551,7 +551,7 @@ async fn app_pool_falls_back_to_main_pool_without_url() {
         .fetch_one(e.db.app_pool())
         .await
         .unwrap();
-    assert_eq!(n, 9);
+    assert_eq!(n, 11);
 }
 
 #[test]
