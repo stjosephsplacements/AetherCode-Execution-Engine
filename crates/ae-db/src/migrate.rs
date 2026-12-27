@@ -19,6 +19,11 @@ pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
     m!(7, "007_drop_legacy_problem_bank.sql"),
     m!(8, "008_webhook_delivered.sql"),
     m!(9, "009_retention_prune.sql"),
+    m!(
+        10,
+        "010_drop_redundant_test_results_idx_and_add_status_check.sql"
+    ),
+    m!(11, "011_add_submissions_user_idx.sql"),
 ];
 
 impl Db {
