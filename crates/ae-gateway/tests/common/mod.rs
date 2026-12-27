@@ -34,7 +34,7 @@ pub struct Key {
 }
 
 pub fn rsa_key(kid: &str) -> Key {
-    let k = rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).unwrap();
+    let k = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
     let der = k.to_pkcs1_der().unwrap();
     let enc = EncodingKey::from_rsa_der(der.as_bytes());
     let public = k.to_public_key();
@@ -43,8 +43,8 @@ pub fn rsa_key(kid: &str) -> Key {
         "use": "sig",
         "alg": "RS256",
         "kid": kid,
-        "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
-        "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+        "n": URL_SAFE_NO_PAD.encode(public.n().to_be_bytes_trimmed_vartime()),
+        "e": URL_SAFE_NO_PAD.encode(public.e().to_be_bytes_trimmed_vartime()),
     });
     let public_pem =
         rsa::pkcs1::EncodeRsaPublicKey::to_pkcs1_pem(&public, Default::default()).unwrap();

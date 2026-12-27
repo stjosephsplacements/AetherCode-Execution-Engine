@@ -35,10 +35,6 @@ data:
         target: /etc/alternatives
         readonly: true
       - type: bind
-        source: /etc/java-21-openjdk
-        target: /etc/java-21-openjdk
-        readonly: true
-      - type: bind
         source: /dev/null
         target: /dev/null
       - type: bind

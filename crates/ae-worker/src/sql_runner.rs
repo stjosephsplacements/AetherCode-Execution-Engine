@@ -9,14 +9,13 @@ use ae_core::model::{Checker, TestResult, Verdict};
 use ae_db::truncate;
 use ae_queue::TestData;
 use serde_json::json;
-use sqlparser::ast::Statement;
+use sqlparser::ast::{SetExpr, Statement};
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 use sqlx::mysql::{MySqlPoolOptions, MySqlRow};
-use sqlx::postgres::{PgPoolOptions, PgRow};
+use sqlx::postgres::{PgPoolOptions, PgRow, PgValueFormat};
 use sqlx::{Column, MySqlPool, PgPool, Row, TypeInfo, ValueRef};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -27,14 +26,12 @@ const DEFAULT_PG_URL: &str =
 const DEFAULT_MYSQL_URL: &str =
     "mysql://sandbox_runner:sandbox_runner_pass_2026@exec-mysql:3306/sandbox";
 
-static SCHEMA_SEQ: AtomicU64 = AtomicU64::new(1);
 static PG_POOL: OnceLock<std::result::Result<PgPool, String>> = OnceLock::new();
 static MYSQL_POOL: OnceLock<std::result::Result<MySqlPool, String>> = OnceLock::new();
 
+/// Unique among all workers: they share one server, and in a container each of them is process 1.
 fn next_scope_name(prefix: &str) -> String {
-    let seq = SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    format!("{prefix}_{pid}_{seq}")
+    format!("{prefix}_{}", ae_core::requestid::new_request_id())
 }
 
 fn pg_pool() -> std::result::Result<&'static PgPool, Error> {
@@ -103,17 +100,18 @@ fn format_pg_value(row: &PgRow, idx: usize) -> String {
             .try_get::<f64, _>(idx)
             .map(|v| v.to_string())
             .unwrap_or_else(|_| "NULL".to_owned()),
+        // Query results arrive as PostgreSQL's own text (see pg_query). RETURNING rows are binary: a type with no text form
+        // shows its bytes, never an empty cell, since two different values must not look the same to the checker.
         _ => {
-            if let Ok(s) = row.try_get::<String, _>(idx) {
+            if let (PgValueFormat::Text, Ok(text)) = (raw.format(), raw.as_str()) {
+                text.to_owned()
+            } else if let Ok(s) = row.try_get::<String, _>(idx) {
                 s
-            } else if let Ok(v) = row.try_get::<i64, _>(idx) {
-                v.to_string()
-            } else if let Ok(v) = row.try_get::<f64, _>(idx) {
-                v.to_string()
-            } else if let Ok(b) = row.try_get::<Vec<u8>, _>(idx) {
-                String::from_utf8_lossy(&b).into_owned()
             } else {
-                String::new()
+                raw.as_bytes()
+                    .unwrap_or_default()
+                    .iter()
+                    .fold("\\x".to_owned(), |hex, byte| format!("{hex}{byte:02x}"))
             }
         }
     }
@@ -126,42 +124,25 @@ fn format_mysql_value(row: &MySqlRow, idx: usize) -> String {
     if raw.is_null() {
         return "NULL".to_owned();
     }
-    let type_info = raw.type_info();
-    let type_name = type_info.name();
-    match type_name {
+    let type_name = raw.type_info().name().to_owned();
+    match type_name.as_str() {
         "BOOLEAN" => row
             .try_get::<bool, _>(idx)
             .map(|v| v.to_string())
-            .unwrap_or_else(|_| "NULL".to_owned()),
-        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" => row
-            .try_get::<i64, _>(idx)
-            .map(|v| v.to_string())
-            .unwrap_or_else(|_| "NULL".to_owned()),
-        "TINYINT UNSIGNED" | "SMALLINT UNSIGNED" | "MEDIUMINT UNSIGNED" | "INT UNSIGNED"
-        | "BIGINT UNSIGNED" => row
-            .try_get::<u64, _>(idx)
-            .map(|v| v.to_string())
-            .unwrap_or_else(|_| "NULL".to_owned()),
-        "DECIMAL" | "NEWDECIMAL" => row
-            .try_get::<rust_decimal::Decimal, _>(idx)
-            .map(|d| d.normalize().to_string())
             .unwrap_or_else(|_| "NULL".to_owned()),
         "FLOAT" | "DOUBLE" => row
             .try_get::<f64, _>(idx)
             .map(|v| v.to_string())
             .unwrap_or_else(|_| "NULL".to_owned()),
+        // Rows arrive over the text protocol (see mysql_fetch), so the bytes are the server's own text: 10.50 stays 10.50 and
+        // a date is a date. What is not text shows its bytes, never an empty cell.
         _ => {
-            if let Ok(s) = row.try_get::<String, _>(idx) {
-                s
-            } else if let Ok(v) = row.try_get::<i64, _>(idx) {
-                v.to_string()
-            } else if let Ok(v) = row.try_get::<f64, _>(idx) {
-                v.to_string()
-            } else if let Ok(b) = row.try_get::<Vec<u8>, _>(idx) {
-                String::from_utf8_lossy(&b).into_owned()
-            } else {
-                String::new()
-            }
+            let bytes = row.try_get_unchecked::<Vec<u8>, _>(idx).unwrap_or_default();
+            String::from_utf8(bytes).unwrap_or_else(|e| {
+                e.as_bytes()
+                    .iter()
+                    .fold("0x".to_owned(), |hex, byte| format!("{hex}{byte:02x}"))
+            })
         }
     }
 }
@@ -255,6 +236,28 @@ async fn pg_fetch(
     sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(conn).await
 }
 
+/// Runs one query and returns its rows as PostgreSQL's own text, so every type (NUMERIC, DATE, arrays) prints as it does in
+/// psql. The candidate's SQL still goes through the extended protocol, which refuses a second statement; only the FETCH,
+/// which is ours, uses the simple one, because that is what answers in text.
+async fn pg_query(
+    conn: &mut sqlx::PgConnection,
+    sql: &str,
+) -> std::result::Result<Vec<PgRow>, sqlx::Error> {
+    pg_exec(
+        conn,
+        format!("DECLARE ac_result NO SCROLL CURSOR FOR {sql}"),
+    )
+    .await?;
+    let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "FETCH FORWARD {} FROM ac_result",
+        MAX_SQL_ROWS + 1
+    )))
+    .fetch_all(&mut *conn)
+    .await?;
+    pg_exec(conn, "CLOSE ac_result".to_owned()).await?;
+    Ok(rows)
+}
+
 async fn mysql_exec(
     conn: &mut sqlx::MySqlConnection,
     sql: String,
@@ -275,6 +278,22 @@ async fn mysql_fetch(
         .await
 }
 
+/// A WITH that inserts, updates or deletes cannot be a cursor's query. DML mode only; read-only questions refuse it earlier.
+fn writes_rows(sql: &str) -> bool {
+    let found = Parser::parse_sql(&PostgreSqlDialect {}, sql).unwrap_or_default();
+    found.iter().any(|statement| {
+        let Statement::Query(query) = statement else {
+            return false;
+        };
+        let writes = |body: &SetExpr| matches!(body, SetExpr::Insert(_) | SetExpr::Update(_));
+        writes(&query.body)
+            || query
+                .with
+                .as_ref()
+                .is_some_and(|with| with.cte_tables.iter().any(|cte| writes(&cte.query.body)))
+    })
+}
+
 async fn run_one_postgres(
     pool: &'static PgPool,
     setup_sql: String,
@@ -286,11 +305,15 @@ async fn run_one_postgres(
         .into_iter()
         .map(|s| (matches!(s, Statement::Query(_)), s.to_string()))
         .collect();
-    let mut conn = pool
-        .acquire()
+    // The pool knows this transaction, so it is rolled back on every way out. A connection handed back inside a failed one
+    // would fail each later run that got it.
+    let mut tx = pool
+        .begin()
         .await
-        .map_err(|e| Error::Other(format!("postgres acquire: {e}")))?;
-    run_pg_body(&mut conn, setup_sql, stmts, mode).await
+        .map_err(|e| Error::Other(format!("postgres begin: {e}")))?;
+    let outcome = run_pg_body(&mut tx, setup_sql, stmts, mode).await;
+    let _ = tx.rollback().await;
+    outcome
 }
 
 async fn run_pg_body(
@@ -299,17 +322,11 @@ async fn run_pg_body(
     stmts: Vec<(bool, String)>,
     mode: SqlMode,
 ) -> Result<SqlExecOutcome> {
-    pg_exec(conn, "BEGIN".to_owned())
-        .await
-        .map_err(|e| Error::Other(format!("postgres begin: {e}")))?;
-
     let schema = next_scope_name("sb");
-    pg_exec(conn, "SET LOCAL statement_timeout = '2000ms'".to_owned())
+    // The tables are ours and may be slow to build on a busy server; the candidate's own limit starts after them.
+    pg_exec(conn, "SET LOCAL statement_timeout = '10s'".to_owned())
         .await
-        .map_err(|e| Error::Other(format!("postgres timeout setup: {e}")))?;
-    pg_exec(conn, "SET LOCAL lock_timeout = '1000ms'".to_owned())
-        .await
-        .map_err(|e| Error::Other(format!("postgres lock_timeout setup: {e}")))?;
+        .map_err(|e| Error::Other(format!("postgres setup timeout: {e}")))?;
     pg_exec(conn, format!("CREATE SCHEMA \"{schema}\""))
         .await
         .map_err(|e| Error::Other(format!("postgres create schema: {e}")))?;
@@ -320,11 +337,17 @@ async fn run_pg_body(
     if !setup_sql.trim().is_empty()
         && let Err(e) = pg_raw_exec(conn, setup_sql).await
     {
-        let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
         return Ok(SqlExecOutcome::RuntimeError(format!(
             "test setup error: {e}"
         )));
     }
+
+    pg_exec(conn, "SET LOCAL statement_timeout = '2000ms'".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("postgres timeout setup: {e}")))?;
+    pg_exec(conn, "SET LOCAL lock_timeout = '1000ms'".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("postgres lock_timeout setup: {e}")))?;
 
     if mode == SqlMode::ReadOnly {
         pg_exec(conn, "SET LOCAL TRANSACTION READ ONLY".to_owned())
@@ -332,12 +355,22 @@ async fn run_pg_body(
             .map_err(|e| Error::Other(format!("postgres read only: {e}")))?;
     }
 
+    // A cursor is otherwise planned for its first rows, and a query without ORDER BY could come back in another order.
+    pg_exec(conn, "SET LOCAL cursor_tuple_fraction = 1.0".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("postgres cursor setup: {e}")))?;
+
     let mut last_rows: Vec<PgRow> = Vec::new();
     let total = stmts.len();
     for (idx, (is_query, sql_str)) in stmts.into_iter().enumerate() {
         let is_last = idx + 1 == total;
         if is_last || is_query {
-            match pg_fetch(conn, sql_str).await {
+            let fetched = if is_query && !writes_rows(&sql_str) {
+                pg_query(conn, &sql_str).await
+            } else {
+                pg_fetch(conn, sql_str).await
+            };
+            match fetched {
                 Ok(rows) => {
                     if is_last || !rows.is_empty() {
                         last_rows = rows;
@@ -345,7 +378,6 @@ async fn run_pg_body(
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
                     if msg.contains("statement timeout")
                         || msg.contains("canceling statement due to statement timeout")
                     {
@@ -356,7 +388,6 @@ async fn run_pg_body(
             }
         } else if let Err(e) = pg_exec(conn, sql_str).await {
             let msg = e.to_string();
-            let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
             if msg.contains("statement timeout") {
                 return Ok(SqlExecOutcome::TimeLimitExceeded);
             }
@@ -364,14 +395,20 @@ async fn run_pg_body(
         }
     }
 
-    let _ = pg_exec(conn, "ROLLBACK".to_owned()).await;
     Ok(format_pg_rows(&last_rows))
 }
+
+/// The session as our own steps need it: writable, with time to build and drop the tables.
+const MYSQL_OURS: [&str; 2] = [
+    "SET SESSION TRANSACTION READ WRITE",
+    "SET SESSION max_statement_time = 10",
+];
 
 async fn run_one_mysql(
     pool: &'static MySqlPool,
     setup_sql: String,
     student_sql: String,
+    mode: SqlMode,
 ) -> Result<SqlExecOutcome> {
     let stmts: Vec<(bool, String)> = Parser::parse_sql(&MySqlDialect {}, &student_sql)
         .map_err(|e| Error::Other(format!("sql parse: {e}")))?
@@ -383,12 +420,22 @@ async fn run_one_mysql(
         .await
         .map_err(|e| Error::Other(format!("mysql acquire: {e}")))?;
 
+    // The connection may come from an earlier run. The tables are ours and may be slow to build on a busy server; the
+    // candidate's own limit starts after them.
+    for step in MYSQL_OURS {
+        mysql_exec(&mut conn, step.to_owned())
+            .await
+            .map_err(|e| Error::Other(format!("mysql session: {e}")))?;
+    }
     let db = next_scope_name("sb");
     mysql_exec(&mut conn, format!("CREATE DATABASE `{db}`"))
         .await
         .map_err(|e| Error::Other(format!("mysql create db: {e}")))?;
 
-    let res = run_mysql_body(&mut conn, db.clone(), setup_sql, stmts).await;
+    let res = run_mysql_body(&mut conn, db.clone(), setup_sql, stmts, mode).await;
+    for step in MYSQL_OURS {
+        let _ = mysql_exec(&mut conn, step.to_owned()).await;
+    }
     let _ = mysql_exec(&mut conn, format!("DROP DATABASE IF EXISTS `{db}`")).await;
     res
 }
@@ -398,13 +445,11 @@ async fn run_mysql_body(
     db: String,
     setup_sql: String,
     stmts: Vec<(bool, String)>,
+    mode: SqlMode,
 ) -> Result<SqlExecOutcome> {
     mysql_exec(conn, format!("USE `{db}`"))
         .await
         .map_err(|e| Error::Other(format!("mysql use db: {e}")))?;
-    mysql_exec(conn, "SET SESSION max_statement_time = 2".to_owned())
-        .await
-        .map_err(|e| Error::Other(format!("mysql timeout setup: {e}")))?;
 
     if !setup_sql.trim().is_empty() {
         let setup_stmts = Parser::parse_sql(&MySqlDialect {}, &setup_sql)
@@ -416,6 +461,15 @@ async fn run_mysql_body(
                 )));
             }
         }
+    }
+
+    mysql_exec(conn, "SET SESSION max_statement_time = 2".to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("mysql timeout setup: {e}")))?;
+    if mode == SqlMode::ReadOnly {
+        mysql_exec(conn, "SET SESSION TRANSACTION READ ONLY".to_owned())
+            .await
+            .map_err(|e| Error::Other(format!("mysql read only: {e}")))?;
     }
 
     let mut last_rows: Vec<MySqlRow> = Vec::new();
@@ -499,7 +553,7 @@ async fn run_sql_tests_inner(
             }
             "mysql" => {
                 let pool = mysql_pool()?;
-                run_one_mysql(pool, test.input.clone(), source.clone()).await?
+                run_one_mysql(pool, test.input.clone(), source.clone(), mode).await?
             }
             other => return Err(Error::Other(format!("unsupported sql dialect: {other}"))),
         };
@@ -573,4 +627,263 @@ async fn run_sql_tests_inner(
         results,
         verdict: overall,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use testcontainers::core::{IntoContainerPort, WaitFor};
+    use testcontainers::runners::AsyncRunner;
+    use testcontainers::{GenericImage, ImageExt};
+    use testcontainers_modules::postgres::Postgres;
+
+    const SETUP: &str = "CREATE TABLE pay (name text, amount numeric(10,2), on_day date);
+        INSERT INTO pay VALUES ('Asha', 10.50, '2026-01-02'), ('Ravi', 20.25, '2026-01-03'), ('Mina', NULL, NULL);";
+
+    async fn run(pool: &'static PgPool, sql: &str, mode: SqlMode) -> String {
+        match run_one_postgres(pool, SETUP.to_owned(), sql.to_owned(), mode)
+            .await
+            .unwrap()
+        {
+            SqlExecOutcome::Output(out) => out,
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn every_type_prints_as_postgres_prints_it() {
+        let node = Postgres::default()
+            .with_tag("18-alpine")
+            .start()
+            .await
+            .unwrap();
+        let port = node.get_host_port_ipv4(5432).await.unwrap();
+        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+        let pool: &'static PgPool = Box::leak(Box::new(PgPool::connect(&url).await.unwrap()));
+
+        for (sql, cell) in [
+            ("SELECT avg(amount) AS v FROM pay", "15.3750000000000000"),
+            ("SELECT round(12.345, 2) AS v", "12.35"),
+            ("SELECT sum(5000000000::bigint) AS v", "5000000000"),
+            ("SELECT DATE '2026-01-02' AS v", "2026-01-02"),
+            (
+                "SELECT TIMESTAMP '2026-01-02 03:04:05' AS v",
+                "2026-01-02 03:04:05",
+            ),
+            ("SELECT INTERVAL '2 days' AS v", "2 days"),
+            ("SELECT ARRAY[1, 2] AS v", "{1,2}"),
+            ("SELECT '{\"a\": 1}'::jsonb AS v", "{\"a\": 1}"),
+            // Unchanged from before.
+            ("SELECT 1 = 1 AS v", "true"),
+            ("SELECT 12.5::float8 AS v", "12.5"),
+            ("SELECT 7::int2 AS v", "7"),
+            ("SELECT 'two words' AS v", "two words"),
+            ("SELECT NULL::numeric AS v", "NULL"),
+        ] {
+            assert_eq!(
+                run(pool, sql, SqlMode::ReadOnly).await,
+                format!("v\n{cell}\n"),
+                "{sql}"
+            );
+        }
+
+        assert_eq!(
+            run(
+                pool,
+                "SELECT name, amount FROM pay ORDER BY name",
+                SqlMode::ReadOnly
+            )
+            .await,
+            "name\tamount\nAsha\t10.50\nMina\tNULL\nRavi\t20.25\n"
+        );
+        assert_eq!(
+            run(pool, "SELECT 1 AS v WHERE false", SqlMode::ReadOnly).await,
+            ""
+        );
+        assert!(
+            run(pool, "SELECT nothing FROM pay", SqlMode::ReadOnly)
+                .await
+                .contains("does not exist")
+        );
+        assert!(
+            run(
+                pool,
+                "SELECT * FROM generate_series(1, 10001)",
+                SqlMode::ReadOnly
+            )
+            .await
+            .contains("OutputLimitExceeded")
+        );
+        assert!(
+            run(
+                pool,
+                "SELECT count(*) FROM generate_series(1, 2000000000)",
+                SqlMode::ReadOnly
+            )
+            .await
+            .contains("TimeLimitExceeded")
+        );
+        assert_eq!(
+            run(pool, "UPDATE pay SET amount = 1.5 WHERE name = 'Mina'; SELECT amount FROM pay WHERE name = 'Mina'", SqlMode::Dml).await,
+            "amount\n1.50\n"
+        );
+        let returned = |amount: &str| {
+            format!("UPDATE pay SET amount = {amount} WHERE name = 'Asha' RETURNING amount")
+        };
+        assert_ne!(
+            run(pool, &returned("1.5"), SqlMode::Dml).await,
+            run(pool, &returned("2.5"), SqlMode::Dml).await,
+            "different values never look the same"
+        );
+        assert_eq!(
+            run(pool, "WITH paid AS (UPDATE pay SET amount = 1 RETURNING name) SELECT count(*) AS v FROM paid", SqlMode::Dml).await,
+            "v\n3\n"
+        );
+        assert_eq!(
+            run(pool, "SELECT count(*) AS v FROM pay", SqlMode::ReadOnly).await,
+            "v\n3\n",
+            "every run starts afresh"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_never_spoils_the_next_and_many_run_at_once() {
+        let node = Postgres::default()
+            .with_tag("18-alpine")
+            .start()
+            .await
+            .unwrap();
+        let port = node.get_host_port_ipv4(5432).await.unwrap();
+        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+        let pool = |size| -> &'static PgPool {
+            Box::leak(Box::new(
+                PgPoolOptions::new()
+                    .max_connections(size)
+                    .connect_lazy(&url)
+                    .unwrap(),
+            ))
+        };
+
+        // One connection, and a step of ours that fails: the run after it must get a clean connection.
+        let admin = pool(16);
+        let setup = |sql: &'static str| sqlx::raw_sql(sql).execute(admin);
+        setup("CREATE ROLE guest LOGIN PASSWORD 'guest'")
+            .await
+            .unwrap();
+        let guest: &'static PgPool = Box::leak(Box::new(
+            PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy(&url.replace("postgres:postgres@", "guest:guest@"))
+                .unwrap(),
+        ));
+        let count = "SELECT count(*) AS v FROM pay";
+        let refused =
+            run_one_postgres(guest, SETUP.to_owned(), count.to_owned(), SqlMode::ReadOnly);
+        assert!(refused.await.is_err());
+        setup("GRANT CREATE ON DATABASE postgres TO guest")
+            .await
+            .unwrap();
+        assert_eq!(run(guest, count, SqlMode::ReadOnly).await, "v\n3\n");
+
+        let runs: Vec<_> = (0..60)
+            .map(|_| tokio::spawn(run(admin, count, SqlMode::ReadOnly)))
+            .collect();
+        for done in runs {
+            assert_eq!(done.await.unwrap(), "v\n3\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn mysql_prints_every_type_and_never_spoils_the_next_run() {
+        let node = GenericImage::new("mariadb", "11")
+            .with_exposed_port(3306.tcp())
+            .with_wait_for(WaitFor::message_on_stderr("port: 3306"))
+            .with_env_var("MARIADB_ROOT_PASSWORD", "root")
+            .start()
+            .await
+            .unwrap();
+        let port = node.get_host_port_ipv4(3306).await.unwrap();
+        // The runner's rights as deploy/k8s/exec-mysql.yaml gives them, and no more.
+        let root = MySqlPool::connect(&format!("mysql://root:root@127.0.0.1:{port}/mysql"))
+            .await
+            .unwrap();
+        for sql in [
+            "CREATE USER runner IDENTIFIED BY 'runner'",
+            "GRANT ALL PRIVILEGES ON `sb\\_%`.* TO runner",
+        ] {
+            sqlx::raw_sql(sql).execute(&root).await.unwrap();
+        }
+        let pool: &'static MySqlPool = Box::leak(Box::new(
+            MySqlPoolOptions::new()
+                .max_connections(8)
+                .connect_lazy(&format!("mysql://runner:runner@127.0.0.1:{port}"))
+                .unwrap(),
+        ));
+        let run = |sql: &str, mode| {
+            let sql = sql.to_owned();
+            async move {
+                match run_one_mysql(pool, SETUP.to_owned(), sql, mode)
+                    .await
+                    .unwrap()
+                {
+                    SqlExecOutcome::Output(out) => out,
+                    other => format!("{other:?}"),
+                }
+            }
+        };
+        for (sql, out) in [
+            (
+                "SELECT name, amount, on_day FROM pay ORDER BY name",
+                "name\tamount\ton_day\nAsha\t10.50\t2026-01-02\nMina\tNULL\tNULL\nRavi\t20.25\t2026-01-03\n",
+            ),
+            ("SELECT count(*) AS v FROM pay", "v\n3\n"),
+            (
+                "SELECT TIMESTAMP '2026-01-02 03:04:05' AS v",
+                "v\n2026-01-02 03:04:05\n",
+            ),
+            ("SELECT 12.5e0 AS v", "v\n12.5\n"),
+            ("SELECT 'தமிழ்' AS v", "v\nதமிழ்\n"),
+            ("SELECT 1 AS v FROM pay WHERE false", ""),
+        ] {
+            assert_eq!(run(sql, SqlMode::ReadOnly).await, out, "{sql}");
+        }
+        let slow = "SELECT count(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c";
+        assert!(
+            run(slow, SqlMode::ReadOnly)
+                .await
+                .contains("TimeLimitExceeded")
+        );
+        assert!(
+            run("DELETE FROM pay", SqlMode::ReadOnly)
+                .await
+                .contains("READ ONLY")
+        );
+        assert_eq!(
+            run(
+                "UPDATE pay SET amount = 1.5 WHERE name = 'Mina'; SELECT amount FROM pay WHERE name = 'Mina'",
+                SqlMode::Dml
+            )
+            .await,
+            "amount\n1.50\n"
+        );
+        assert!(
+            run("SELECT count(*) FROM mysql.user", SqlMode::ReadOnly)
+                .await
+                .contains("denied"),
+            "the server's own tables are closed"
+        );
+        let runs: Vec<_> = (0..40)
+            .map(|_| tokio::spawn(run("SELECT count(*) AS v FROM pay", SqlMode::ReadOnly)))
+            .collect();
+        for done in runs {
+            assert_eq!(done.await.unwrap(), "v\n3\n");
+        }
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.schemata WHERE schema_name LIKE 'sb\\_%'",
+        )
+        .fetch_one(&root)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "every run drops its database");
+    }
 }
