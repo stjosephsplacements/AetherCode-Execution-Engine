@@ -7,17 +7,18 @@ FROM criyle/go-judge:v1.13.0@sha256:045fc695345e87aefd1aefe18f68a1b7c9307709519a
 
 # Toolchains come from the vendors' official images (latest releases), copied
 # under /usr/local because the sandbox only bind-mounts /usr, /bin and /lib.
-FROM golang:1.27.5-trixie AS go
-FROM node:26.15.1-trixie-slim AS node
-FROM oven/bun:1.5.0 AS bun
-FROM python:3.15.3-slim-trixie AS py
-FROM eclipse-temurin:27-jdk AS jdk
-FROM gcc:16 AS gcc
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS node
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun
+FROM python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS py
+FROM eclipse-temurin:27-jdk@sha256:aa7488aba88894cbf34bd8f278353741e7382aaa8e53599a21b74dde45bf5351 AS jdk
+FROM gcc:16@sha256:e2338072078aed0635b9e06de17d9fe2692adbd6d86515523e9f7cb635dc2e34 AS gcc
 FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS sqlite
 ARG SQLITE_ZIP=sqlite-autoconf-3550000
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make \
- && curl -fsSL "https://sqlite.org/2026/${SQLITE_ZIP}.tar.gz" | tar xz -C /tmp \
- && cd /tmp/${SQLITE_ZIP} && ./configure --prefix=/usr/local && make -s -j"$(nproc)" install
+ && curl -fsSL "https://sqlite.org/2026/${SQLITE_ZIP}.tar.gz" | tar xz -C /tmp
+WORKDIR /tmp/${SQLITE_ZIP}
+RUN ./configure --prefix=/usr/local && make -s -j"$(nproc)" install
 
 FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
 COPY --from=gcc /usr/local/ /usr/local/

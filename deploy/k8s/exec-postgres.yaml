@@ -8,7 +8,7 @@ spec:
   template:
     metadata: {labels: {app.kubernetes.io/name: exec-postgres, app.kubernetes.io/part-of: aethercode}}
     spec:
-      securityContext: {runAsUser: 999, runAsGroup: 999, fsGroup: 999}
+      securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999}
       containers:
       - name: postgres
         image: postgres:18
@@ -19,6 +19,7 @@ spec:
           appArmorProfile: {type: Unconfined}
           seccompProfile: {type: RuntimeDefault}
           allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
           capabilities: {drop: [ALL]}
         command: ["bash","-c"]
         args:
@@ -39,8 +40,8 @@ spec:
         - {name: POSTGRES_DB, value: sandbox}
         ports: [{containerPort: 5432}]
         resources: {limits: {cpu: "2", memory: 2Gi}, requests: {cpu: 250m, memory: 512Mi}}
-        volumeMounts: [{name: pgdata, mountPath: /var/lib/postgresql}]
-      volumes: [{name: pgdata, emptyDir: {}}]
+        volumeMounts: [{name: pgdata, mountPath: /var/lib/postgresql}, {name: tmp, mountPath: /tmp}, {name: run, mountPath: /var/run/postgresql}]
+      volumes: [{name: pgdata, emptyDir: {}}, {name: tmp, emptyDir: {}}, {name: run, emptyDir: {}}]
 ---
 apiVersion: v1
 kind: Service

@@ -580,7 +580,10 @@ pub struct AuthLayer {
 impl AuthLayer {
     #[must_use]
     pub fn new(auth: Arc<Authenticator>) -> Self {
-        Self { auth: Some(auth), api_key: None }
+        Self {
+            auth: Some(auth),
+            api_key: None,
+        }
     }
 
     /// Requires `X-API-Key: <key>` on every route except the probes (a valid bearer token also passes).
@@ -609,9 +612,15 @@ impl AuthLayer {
             if cfg.api_key.is_empty() {
                 tracing::warn!("AC_AUTH_ENABLED=false: authentication is disabled");
             } else if cfg.api_key.len() < 24 {
-                return Err(AuthError::Config("AC_API_KEY must be at least 24 characters".to_owned()));
+                return Err(AuthError::Config(
+                    "AC_API_KEY must be at least 24 characters".to_owned(),
+                ));
             }
-            return Ok(Self { auth: None, api_key: None }.with_api_key(&cfg.api_key));
+            return Ok(Self {
+                auth: None,
+                api_key: None,
+            }
+            .with_api_key(&cfg.api_key));
         }
         if cfg.oidc_issuer.is_empty() {
             return Err(AuthError::Config(
@@ -701,12 +710,19 @@ where
         Box::pin(async move {
             let keyed = api_key.is_some() && !is_probe(req.uri().path());
             if let Some(key) = api_key.as_deref().filter(|_| keyed) {
-                let given = req.headers().get("x-api-key").map(|v| v.as_bytes()).unwrap_or_default();
+                let given = req
+                    .headers()
+                    .get("x-api-key")
+                    .map(|v| v.as_bytes())
+                    .unwrap_or_default();
                 if keys_equal(given, key.as_bytes()) {
                     return inner.call(req).await;
                 }
                 if !req.headers().contains_key(header::AUTHORIZATION) || auth.is_none() {
-                    return Ok(json_error(StatusCode::UNAUTHORIZED, "an API key is required"));
+                    return Ok(json_error(
+                        StatusCode::UNAUTHORIZED,
+                        "an API key is required",
+                    ));
                 }
             }
             let Some(auth) = auth else {

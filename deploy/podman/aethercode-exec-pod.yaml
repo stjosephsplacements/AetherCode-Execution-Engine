@@ -18,6 +18,9 @@ spec:
   containers:
     - name: postgres
       image: docker.io/library/postgres:18-alpine
+      resources:
+        requests: {cpu: "250m", memory: 256Mi}
+        limits: {cpu: "2", memory: 1Gi}
       securityContext:
         runAsNonRoot: true
         runAsUser: 70
@@ -43,6 +46,9 @@ spec:
           mountPath: /tmp
     - name: redis
       image: docker.io/library/redis:7-alpine
+      resources:
+        requests: {cpu: "100m", memory: 128Mi}
+        limits: {cpu: "1", memory: 512Mi}
       securityContext:
         runAsNonRoot: true
         runAsUser: 999
@@ -58,6 +64,9 @@ spec:
           mountPath: /tmp
     - name: go-judge
       image: ghcr.io/stjosephsplacements/aethercode-go-judge:latest
+      resources:
+        requests: {cpu: "1", memory: 1Gi}
+        limits: {cpu: "8", memory: 8Gi}
       securityContext:
         privileged: true
         seccompProfile:
@@ -75,6 +84,9 @@ spec:
           mountPath: /opt/file-store
     - name: gateway
       image: ghcr.io/stjosephsplacements/aethercode-exec-rs:latest
+      resources:
+        requests: {cpu: "250m", memory: 256Mi}
+        limits: {cpu: "2", memory: 1Gi}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -111,6 +123,9 @@ spec:
           mountPath: /tmp
     - name: worker
       image: ghcr.io/stjosephsplacements/aethercode-exec-rs:latest
+      resources:
+        requests: {cpu: "500m", memory: 512Mi}
+        limits: {cpu: "4", memory: 3Gi}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
