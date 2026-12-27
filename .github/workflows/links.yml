@@ -33,7 +33,7 @@ jobs:
       - name: Check links
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
-          args: --verbose --no-progress --exclude-path 'third_party' '**/*.md'
+          args: --verbose --no-progress '**/*.md'
           fail: true
 
   codespell:
@@ -47,6 +47,6 @@ jobs:
       - name: Check spelling
         uses: codespell-project/actions-codespell@8f01853be192eb0f849a5c7d721450e7a467c579 # v2
         with:
-          skip: .git,target,third_party,go.sum,Cargo.lock,crates/ae-core/testdata,docs/assets
+          skip: .git,target,go.sum,Cargo.lock,crates/ae-core/testdata,docs/assets
           check_filenames: false
           only_warn: true
