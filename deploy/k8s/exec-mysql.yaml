@@ -17,7 +17,7 @@ spec:
   template:
     metadata: {labels: {app.kubernetes.io/name: exec-mysql, app.kubernetes.io/part-of: aethercode}}
     spec:
-      securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
       containers:
       - name: mysql
         image: mariadb:11
