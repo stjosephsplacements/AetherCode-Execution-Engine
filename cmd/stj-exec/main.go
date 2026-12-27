@@ -194,6 +194,9 @@ func main() {
 
 	// CORS (must be outside auth so OPTIONS preflight works without a token)
 	cors := gateway.NewCORS(cfg.CORSAllowedOrigins)
+	// The WebSocket handshake is not subject to CORS: it refuses cross-origin
+	// requests unless the same allowlist is handed to it as host patterns.
+	h.SetWSCrossOriginPatterns(cors.OriginPatterns())
 	handler = cors.Wrap(handler)
 
 	// Gzip: decompress inbound bodies; compress JSON responses (SSE excluded).
