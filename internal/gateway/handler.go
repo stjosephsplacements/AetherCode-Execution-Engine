@@ -106,8 +106,8 @@ type Handler struct {
 	workerCount            int
 	trustedProxies         []*net.IPNet
 	// wsOriginPatterns are the browser origins the WebSocket handshake accepts
-	// in addition to the request host, as host[:port] patterns. Empty keeps the
-	// library default: same-origin only. Set before serving.
+	// in addition to the request host, as scheme://host[:port] patterns. Empty
+	// keeps the library default: same-origin only. Set before serving.
 	wsOriginPatterns []string
 	// available is the last language probe: language id to whether its
 	// executables exist in the sandbox. Nil until the first probe succeeds, in
@@ -140,7 +140,7 @@ func NewTieredHandler(pool *pgxpool.Pool, submitStream, runStream, bulkStream *q
 }
 
 // SetWSCrossOriginPatterns sets the browser origins the /api/v1/ws handshake
-// accepts, as host[:port] patterns (see CORSMiddleware.OriginPatterns). Call it
+// accepts, as scheme://host[:port] patterns (see CORSMiddleware.OriginPatterns). Call it
 // before the server starts serving. Without it the handshake library accepts
 // same-origin requests only, so a browser app on an origin that
 // AC_CORS_ALLOWED_ORIGINS allows over HTTP is refused at the upgrade.
