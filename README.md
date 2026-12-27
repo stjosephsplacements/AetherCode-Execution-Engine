@@ -619,6 +619,9 @@ Instrumentation metrics are served on a separate administrative HTTP port at `ht
 | `ac_queue_depth{stream}` | Gauge | Live message depth sampled every 15 seconds across streams |
 | `ac_rate_limit_rejections_total{type}` | Counter | Rate limit denials categorized by user or IP address |
 | `ac_poison_messages_total` | Counter | Cumulative messages routed to dead-letter queue |
+| `ac_dlq_poison_stream_depth` | Gauge | Current `XLEN` of the `ac:dlq:poison` dead-letter stream sampled every 15 seconds |
+
+For monitoring, import the DLQ poison Grafana dashboard at [`deploy/grafana/dlq-poison.json`](deploy/grafana/dlq-poison.json) ([setup guide](deploy/grafana/README.md)) and configure the Prometheus alert rules in [`deploy/monitoring/alerts.yml`](deploy/monitoring/alerts.yml).
 
 ### Continuous Profiling (pprof)
 

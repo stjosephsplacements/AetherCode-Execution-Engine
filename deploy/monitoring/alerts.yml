@@ -14,6 +14,18 @@ groups:
             These submissions will never receive a verdict. Check logs for the
             root cause (sandbox crash, DB write failure, or reclaimer bug).
 
+      - alert: DLQPoisonBacklog
+        expr: ac_dlq_poison_stream_depth > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DLQ poison stream has unacknowledged entries ({{ $value }})"
+          description: >
+            The ac:dlq:poison Redis stream has held {{ $value }} message(s) for
+            more than 10 minutes. Inspect entries via Redis CLI
+            (XRANGE ac:dlq:poison - + COUNT 10) and resolve the underlying cause.
+
       # ── Worker stall ────────────────────────────────────────────────────────
       - alert: AllWorkersIdle
         expr: ac_active_workers == 0 and sum(ac_queue_depth) > 0

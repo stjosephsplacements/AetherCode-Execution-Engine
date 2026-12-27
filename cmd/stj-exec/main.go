@@ -359,22 +359,23 @@ func reapOrphans(ctx context.Context, pool *pgxpool.Pool, runStream *queue.Strea
 	}
 }
 
-func scrapeQueueDepth(ctx context.Context, rdb *redis.Client, streams ...string) {
-	scrape := func() {
-		for _, stream := range streams {
-			if stream == "" {
-				continue
-			}
-			length, err := rdb.XLen(ctx, stream).Result()
-			if err == nil {
-				metrics.QueueDepth.WithLabelValues(stream).Set(float64(length))
-			}
+func sampleQueueDepth(ctx context.Context, rdb *redis.Client, streams ...string) {
+	for _, stream := range streams {
+		if stream == "" {
+			continue
 		}
-		if length, err := rdb.XLen(ctx, "ac:dlq:poison").Result(); err == nil {
-			metrics.DLQPoisonStreamDepth.Set(float64(length))
+		length, err := rdb.XLen(ctx, stream).Result()
+		if err == nil {
+			metrics.QueueDepth.WithLabelValues(stream).Set(float64(length))
 		}
 	}
-	scrape() // immediate first reading
+	if length, err := rdb.XLen(ctx, "ac:dlq:poison").Result(); err == nil {
+		metrics.DLQPoisonStreamDepth.Set(float64(length))
+	}
+}
+
+func scrapeQueueDepth(ctx context.Context, rdb *redis.Client, streams ...string) {
+	sampleQueueDepth(ctx, rdb, streams...) // immediate first reading
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -382,7 +383,7 @@ func scrapeQueueDepth(ctx context.Context, rdb *redis.Client, streams ...string)
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			scrape()
+			sampleQueueDepth(ctx, rdb, streams...)
 		}
 	}
 }
