@@ -35,7 +35,7 @@ spec:
       terminationGracePeriodSeconds: 135  # workerDrainTimeout (120s) + margin
       containers:
         - name: engine
-          image: ghcr.io/stjosephsplacements/aethercode-execution-engine:latest
+          image: ghcr.io/stjosephsplacements/aethercode-execution-engine:SET_ME
           imagePullPolicy: Always
           ports:
             - name: http

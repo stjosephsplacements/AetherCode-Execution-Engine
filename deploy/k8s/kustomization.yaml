@@ -23,3 +23,5 @@ resources:
 images:
   - name: ghcr.io/stjosephsplacements/aethercode-execution-engine
     newTag: SET_ME
+  - name: ghcr.io/stjosephsplacements/aethercode-go-judge
+    newTag: SET_ME

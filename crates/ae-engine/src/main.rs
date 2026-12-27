@@ -50,6 +50,21 @@ struct Cli {
     /// Compare-only worker beside the Go engine (requires --role worker).
     #[arg(long)]
     shadow: bool,
+    /// Ask the running engine for /livez on the debug port and exit 0 or 1 (container health check).
+    #[arg(long)]
+    healthcheck: bool,
+}
+
+fn healthy(port: u16) -> std::io::Result<bool> {
+    use std::io::{Read, Write};
+    let limit = Some(std::time::Duration::from_secs(3));
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(limit)?;
+    stream.set_write_timeout(limit)?;
+    stream.write_all(b"GET /livez HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+    let mut head = [0; 12];
+    stream.read_exact(&mut head)?;
+    Ok(head.ends_with(b" 200"))
 }
 
 /// Everything decided before the runtime starts.
@@ -89,6 +104,17 @@ fn settings(cli: Cli, mut cfg: Config) -> Result<Settings, String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.healthcheck {
+        let port = std::env::var("AC_DEBUG_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(6060);
+        return if healthy(port).unwrap_or(false) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let s = match Config::from_env()
         .map_err(|e| e.to_string())
         .and_then(|cfg| settings(cli, cfg))
@@ -145,6 +171,25 @@ mod tests {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         Config::from_map(&m).unwrap()
+    }
+
+    #[test]
+    fn healthcheck_reads_the_status() {
+        use std::io::{Read, Write};
+        for (reply, want) in [
+            ("HTTP/1.0 200 OK\r\n\r\n", true),
+            ("HTTP/1.0 503 No\r\n\r\n", false),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.read(&mut [0; 256]).unwrap();
+                s.write_all(reply.as_bytes()).unwrap();
+            });
+            assert_eq!(healthy(port).unwrap(), want);
+            server.join().unwrap();
+        }
     }
 
     fn cli(args: &[&str]) -> Cli {

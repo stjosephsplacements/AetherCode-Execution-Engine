@@ -1,4 +1,4 @@
-# PostgreSQL 18 for the engine's postgres SQL runner. Runs as the postgres user and creates the cluster itself: the image entrypoint hangs on shutdown of its temporary server on kernel 7.x.
+# PostgreSQL 18 for the engine's postgres SQL runner. Runs as its own unprivileged user and creates the cluster itself: the image entrypoint hangs on shutdown of its temporary server on kernel 7.x.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: exec-postgres, namespace: aethercode, labels: {app.kubernetes.io/name: exec-postgres, app.kubernetes.io/part-of: aethercode}}
@@ -8,7 +8,7 @@ spec:
   template:
     metadata: {labels: {app.kubernetes.io/name: exec-postgres, app.kubernetes.io/part-of: aethercode}}
     spec:
-      securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
       containers:
       - name: postgres
         image: postgres:18
@@ -28,10 +28,14 @@ spec:
           D=/var/lib/postgresql/18/docker
           if [ ! -s "$D/PG_VERSION" ]; then
             echo "$POSTGRES_PASSWORD" > /tmp/pw
+            # initdb looks its user up by name; this number is not in the image's /etc/passwd
+            echo "postgres:x:$(id -u):$(id -g)::/tmp:/bin/false" > /tmp/passwd
+            export LD_PRELOAD=libnss_wrapper.so NSS_WRAPPER_PASSWD=/tmp/passwd NSS_WRAPPER_GROUP=/etc/group
             initdb -D "$D" -U "$POSTGRES_USER" -A scram-sha-256 --pwfile=/tmp/pw >/dev/null
             echo "host all all 0.0.0.0/0 scram-sha-256" >> "$D/pg_hba.conf"
             rm -f /tmp/pw
             echo "CREATE DATABASE $POSTGRES_DB;" | postgres --single -D "$D" postgres >/dev/null
+            unset LD_PRELOAD NSS_WRAPPER_PASSWD NSS_WRAPPER_GROUP
           fi
           exec postgres -D "$D" -c io_method=sync -c listen_addresses='*' -c max_connections=200 -c shared_buffers=64MB -c fsync=off -c synchronous_commit=off -c full_page_writes=off
         env:
