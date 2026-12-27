@@ -15,7 +15,6 @@ Untrusted code is never executed inside the engine process. Every compilation an
 - **cgroups v2**: Enforces per-submission CPU time, memory limits, swap isolation, and PID caps.
 - **seccomp-bpf**: Restricts syscalls available to untrusted binaries.
 - **Filesystem Mount Security**: Configured via [`docker/go-judge/mount.yaml`](../../../docker/go-judge/mount.yaml). Host directories such as `/home`, `/root`, and cloud credential paths are excluded; only immutable runtime libraries are mounted read-only alongside ephemeral `tmpfs` scratch space.
-- **Optional gVisor Runtime**: Hardened user-space kernel isolation documented in [GVISOR.md](../../GVISOR.md) with Kustomize overlay in [`deploy/k8s-overlays/rust-gvisor/`](../../../deploy/k8s-overlays/rust-gvisor/).
 
 ## Connection Pooling
 - The sandbox HTTP client maintains persistent keep-alive connections (`TCP_NODELAY`, compression disabled for binary I/O efficiency) and enforces per-request context deadlines.

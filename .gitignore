@@ -45,6 +45,4 @@ postman_collection_generated.json
 docs/superpowers/
 /target/
 
-# Shadow worker DB credentials
-deploy/k8s-overlays/rust-shadow/.env.shadow
 PENDING.md

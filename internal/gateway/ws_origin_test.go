@@ -45,6 +45,7 @@ func TestCORSOriginPatterns(t *testing.T) {
 		{"port kept", "http://localhost:3000", []string{"localhost:3000"}},
 		{"sorted and trimmed", " https://b.example.com , https://a.example.com ", []string{"a.example.com", "b.example.com"}},
 		{"bare wildcard is not an origin", "*", nil},
+		{"wildcard host is not a pattern", "https://*,https://*.example.com", nil},
 		{"host without scheme is not an origin", "app.example.com", nil},
 	}
 	for _, c := range cases {

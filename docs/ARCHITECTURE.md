@@ -187,7 +187,7 @@ A drop-in rewrite of the Go engine at the repo root (binary `engine`, crate `ae-
 
 #### Shadow database role
 
-The shadow worker only reads `submissions`, so it must not hold the owner DSN. Create a read-only role and put its DSN in the Secret `aethercode-exec-shadow` (key `AC_DATABASE_URL`, generated from `deploy/k8s-overlays/rust-shadow/.env.shadow`); in compose set `AC_SHADOW_DATABASE_URL`:
+The shadow worker only reads `submissions`, so it must not hold the owner DSN. Create a read-only role and set `AC_SHADOW_DATABASE_URL` for the compose profile:
 
 ```sql
 CREATE ROLE aethercode_shadow LOGIN PASSWORD 'CHANGE_ME' NOSUPERUSER NOCREATEDB NOCREATEROLE;
@@ -233,4 +233,4 @@ Same `AC_*` variables as the Go engine (database, Redis, go-judge, OIDC, streams
 
 ### Deployment assets
 
-`Dockerfile.rs` (distroless, uid 65532, no shell), `docker-compose.yml` (profiles `rust`, `rust-shadow`), `deploy/k8s-overlays/rust-shadow/` (only the compare-only worker, safe beside live Go traffic) and `deploy/k8s-overlays/rust/` (gateway and worker Deployments, HPA, PDB, NetworkPolicy; applying it is a real cutover because the workers share the Go consumer group), `deploy/systemd/aethercode-exec-rs.service` with `env-rs.example`.
+`Dockerfile.rs` (distroless, uid 65532, no shell), `docker-compose.yml` (profiles `rust`, `rust-shadow`), `deploy/k8s-overlays/rust/` (gateway and worker Deployments, HPA, PDB, NetworkPolicy; applying it is a real cutover because the workers share the Go consumer group), `deploy/systemd/aethercode-exec-rs.service` with `env-rs.example`.
