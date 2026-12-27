@@ -116,7 +116,7 @@ async fn health_is_unhealthy_503_when_database_down() {
 #[tokio::test]
 async fn languages_lists_unavailable_flag() {
     let st = stack(StackOpts {
-        missing: vec!["/usr/bin/rustc"],
+        missing: vec!["/usr/bin/go"],
         ..StackOpts::default()
     })
     .await;
@@ -131,7 +131,7 @@ async fn languages_lists_unavailable_flag() {
     let mut sorted = ids.clone();
     sorted.sort_unstable();
     assert_eq!(ids, sorted, "sorted by id");
-    for id in ["bash", "c", "cpp", "python", "rust", "sqlite"] {
+    for id in ["c", "cpp", "go", "python", "sqlite"] {
         assert!(ids.contains(&id), "{id} missing");
     }
     let by = |id: &str| langs.iter().find(|l| l["id"] == id).unwrap().clone();
@@ -141,12 +141,12 @@ async fn languages_lists_unavailable_flag() {
     assert_eq!(py["default_memory_limit_kb"], 524_288);
     assert_eq!(py["available"], true);
     assert_eq!(by("cpp")["compiled"], true);
-    assert_eq!(by("rust")["available"], false);
+    assert_eq!(by("go")["available"], false);
 
     let (code, msg) = error_of(
         post_execute(
             &st,
-            r#"{"language":"rust","source_code":"fn main(){}","tests":[{"input":"","expected_output":""}]}"#,
+            r#"{"language":"go","source_code":"package main","tests":[{"input":"","expected_output":""}]}"#,
             None,
         )
         .await,
@@ -154,7 +154,7 @@ async fn languages_lists_unavailable_flag() {
     .await;
     assert_eq!(
         (code, msg.as_str()),
-        (400, "language rust is not installed on this engine")
+        (400, "language go is not installed on this engine")
     );
 }
 

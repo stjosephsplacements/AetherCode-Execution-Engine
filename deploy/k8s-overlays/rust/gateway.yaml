@@ -38,7 +38,7 @@ spec:
       containers:
         - name: engine
           # The tag comes from images: in kustomization.yaml (kustomize edit set image).
-          image: ghcr.io/stjosephsplacements/aethercode-exec-rs
+          image: ghcr.io/stjosephsplacements/aethercode-exec-rs:SET_ME
           imagePullPolicy: IfNotPresent
           args: ["--role", "gateway"]
           lifecycle:

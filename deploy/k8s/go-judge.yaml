@@ -19,7 +19,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: go-judge
-          image: ghcr.io/stjosephsplacements/aethercode-go-judge:latest
+          image: ghcr.io/stjosephsplacements/aethercode-go-judge:SET_ME
           imagePullPolicy: IfNotPresent
           args:
             - "-http-addr=0.0.0.0:5050"

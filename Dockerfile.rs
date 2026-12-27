@@ -40,4 +40,5 @@ USER 65532:65532
 # 5100 = HTTP gateway + SSE (/livez, /readyz, /api/v1/*).
 # Metrics, /livez and /readyz are served on ${AC_DEBUG_ADDR:-127.0.0.1}:${AC_DEBUG_PORT:-6060} (not published).
 EXPOSE 5100
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["/usr/local/bin/engine", "--healthcheck"]
 ENTRYPOINT ["/usr/local/bin/engine"]
