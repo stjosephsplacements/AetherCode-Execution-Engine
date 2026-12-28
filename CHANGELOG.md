@@ -9,6 +9,11 @@ and uses [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- **First PostgreSQL run after a restart failed** — `exec-postgres` had no health
+  probe. When its new pod got a recently used address, the host still held the old
+  pod's hardware address and dropped connections for about 11 s, longer than the
+  5 s a run waits, so it ended as `internal_error`. A readiness probe now makes the
+  host correct the address before the pod receives traffic.
 - **Blank SQL values** — PostgreSQL results of any type but text, booleans,
   integers and floats (NUMERIC, so every `AVG` and `ROUND`, and dates, times,
   arrays, JSON) printed as an empty cell, so two different answers could look the

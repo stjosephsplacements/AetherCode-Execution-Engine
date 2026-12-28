@@ -43,6 +43,9 @@ spec:
         - {name: POSTGRES_PASSWORD, value: sandbox_admin_pass_2026}
         - {name: POSTGRES_DB, value: sandbox}
         ports: [{containerPort: 5432}]
+        # Also keeps the first run after a restart from failing: a pod that gets a recently used address is unreachable for
+        # about 11 s, until the host looks its hardware address up again. The probe makes it do so before the pod gets traffic.
+        readinessProbe: {tcpSocket: {port: 5432}, periodSeconds: 5}
         resources: {limits: {cpu: "2", memory: 2Gi}, requests: {cpu: 250m, memory: 512Mi}}
         volumeMounts: [{name: pgdata, mountPath: /var/lib/postgresql}, {name: tmp, mountPath: /tmp}, {name: run, mountPath: /var/run/postgresql}]
       volumes: [{name: pgdata, emptyDir: {}}, {name: tmp, emptyDir: {}}, {name: run, emptyDir: {}}]
