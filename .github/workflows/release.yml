@@ -1,7 +1,7 @@
 name: Release
 
-# Runs on semver tags pushed to production.
-# Produces: multi-arch Docker image, static binaries, SBOM, provenance attestation.
+# A vX.Y.Z tag on production publishes the Rust engine: image, Linux amd64 binary with checksum and provenance, and
+# that version's notes from CHANGELOG.md.
 on:
   push:
     tags:
@@ -9,56 +9,61 @@ on:
 
 permissions: {}
 
-# NOTE: the Rust engine image (Dockerfile.rs) is intentionally NOT published here
-# yet. It is built (not pushed) by rust.yml and stays out of releases until the Go
-# engine is cut over; publishing will be a separate image name, aethercode-exec-rs.
-
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
-      contents: write     # create GitHub release + upload assets
+      contents: write     # create the GitHub release
       packages: write     # push to GHCR
-      id-token: write     # SLSA provenance attestation
-      attestations: write # attest artifacts
+      id-token: write     # provenance
+      attestations: write # provenance
     env:
-      REGISTRY: ghcr.io
-      IMAGE_NAME: ${{ github.repository_owner }}/aethercode-execution-engine
+      IMAGE: ghcr.io/stjosephsplacements/aethercode-exec-rs
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0 # goreleaser needs full history for changelogs
+          fetch-depth: 0
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Set up QEMU (multi-arch builds)
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Check the tag, the version and the notes
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/production
+          grep -qx "version = \"${TAG#v}\"" crates/ae-gateway/Cargo.toml
+          awk -v h="## [${TAG#v}]" 'index($0, h) == 1 {on = 1; next} /^## \[/ {on = 0} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: "~> v2.6"
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the image and take the binary from it
+        run: |
+          docker build -f Dockerfile.rs --build-arg COMMIT_SHA="$GITHUB_SHA" -t "$IMAGE:$TAG" -t "$IMAGE:latest" .
+          docker run --rm "$IMAGE:$TAG" --help
+          mkdir -p dist/pkg
+          id=$(docker create "$IMAGE:$TAG")
+          docker cp "$id:/usr/local/bin/engine" dist/pkg/engine
+          docker rm "$id"
+          cp README.md LICENSE NOTICE dist/pkg/
+          tar -C dist/pkg -czf dist/aethercode-exec-rs_linux_amd64.tar.gz .
+          (cd dist && sha256sum ./*.tar.gz > checksums.txt)
+
+      - name: Push the image
+        run: |
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/aethercode-exec_linux_amd64_v1/aethercode-exec
+          subject-path: dist/aethercode-exec-rs_linux_amd64.tar.gz
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" dist/*.tar.gz dist/checksums.txt --verify-tag --title "$TAG" --notes-file notes.md

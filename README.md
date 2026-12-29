@@ -6,7 +6,7 @@
 
 An enterprise-grade, high-throughput, on-premise distributed code execution and evaluation engine (**Rust + Go** dual stack after the Pure-Go migration). AetherCode ingests untrusted code submissions over HTTP, safely runs them inside hardware-isolated Linux kernel sandboxes (cgroups v2, seccomp-bpf, network namespaces, and tmpfs overlays), and streams real-time execution lifecycle events and test verdicts back to clients via Server-Sent Events (SSE).
 
-Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the forward path. Go (`cmd/`, `internal/`, `Dockerfile`) remains the live production engine through shadow comparison and cutover — same HTTP API, Redis stream layout, Postgres migrations, and Prometheus metric names.
+Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the production engine. Go (`cmd/`, `internal/`, `Dockerfile`) is the earlier engine, no longer released — same HTTP API, Redis stream layout, Postgres migrations, and Prometheus metric names.
 
 <p align="center">
   <a href="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/ci.yml"><img src="https://github.com/stjosephsplacements/AetherCode-Execution-Engine/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -798,7 +798,7 @@ Contributions are welcome. Please consult:
 ### Branch & PR Policy
 - **Target `development`:** All feature, fix, docs, and chore PRs must target `development`. `production` only accepts promotion PRs from `development` (or maintainer `hotfix/*` branches).
 - **Conventional PR Titles:** Use Conventional Commits (e.g. `feat(worker): ...`, `fix(gateway): ...`) so release notes and changelogs stay accurate.
-- **Releases:** Semantic version tags (`v*.*.*`) on `production` trigger GoReleaser, multi-arch GHCR builds, SBOM generation, and SLSA build provenance attestations.
+- **Releases:** Semantic version tags (`v*.*.*`) on `production` publish the Rust engine: the image `ghcr.io/stjosephsplacements/aethercode-exec-rs`, a Linux amd64 binary with its checksum and build provenance, and the notes of that version from `CHANGELOG.md`.
 
 Before submitting pull requests:
 
