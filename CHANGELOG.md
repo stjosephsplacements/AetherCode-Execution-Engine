@@ -32,9 +32,9 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
   `deploy/k8s/exec-mysql.yaml`), one throwaway schema or database for each run, with statements checked before they run.
 - **TypeScript** — beside C, C++, Java, Go, Python, JavaScript and SQLite.
 - **API key** — `AC_API_KEY` asks for `X-API-Key` on every route but health.
-- **Reclaimer jitter** — the queue reclaimer now waits a random 0–30s between
+- **Reclaimer jitter (Go engine only)** — the queue reclaimer now waits a random 0–30s between
   cycles instead of a fixed 30s, so nodes that restart together no longer scan
-  Redis in lock-step. In the Go engine, a new
+  Redis in lock-step. A new
   `ac_reclaimer_claims_total{stream, result}` counter records each message the reclaimer recovers (`recovered`) or dead-letters
   (`poison`), counted only once the message is acknowledged. Failed handlers,
   failed DLQ writes and failed ACKs leave the message pending and are not
@@ -54,6 +54,7 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
 
 ### Changed
 
+- **License** — Apache-2.0 instead of AGPL-3.0.
 - **C++23 by default** — C++ compiles as C++23 with a precompiled standard header; `-std=c23` is allowed for C.
 - **One compile for the same source** — jobs with the same source, language, files and flags that arrive together share a single compile instead of each starting their own. A source that does not compile fails the same way for all of them; a sandbox error in the one compiling makes the others try for themselves.
 - **`output` mode** — `POST /api/v1/execute` accepts `output`: `full` (default), `preview` or `none`, to keep full stdout and stderr out of the event log, SSE and webhook when only verdicts are needed.
