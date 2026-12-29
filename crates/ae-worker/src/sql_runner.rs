@@ -398,6 +398,9 @@ async fn run_pg_body(
     Ok(format_pg_rows(&last_rows))
 }
 
+/// The number of "over max_statement_time"; MariaDB changes the words between versions.
+const MYSQL_TIME_LIMIT: &str = "1969 (70100)";
+
 /// The session as our own steps need it: writable, with time to build and drop the tables.
 const MYSQL_OURS: [&str; 2] = [
     "SET SESSION TRANSACTION READ WRITE",
@@ -485,9 +488,7 @@ async fn run_mysql_body(
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    if msg.contains("max_statement_time")
-                        || msg.contains("Query execution was interrupted")
-                    {
+                    if msg.contains(MYSQL_TIME_LIMIT) {
                         return Ok(SqlExecOutcome::TimeLimitExceeded);
                     }
                     return Ok(SqlExecOutcome::RuntimeError(msg));
@@ -495,8 +496,7 @@ async fn run_mysql_body(
             }
         } else if let Err(e) = mysql_exec(conn, sql_str).await {
             let msg = e.to_string();
-            if msg.contains("max_statement_time") || msg.contains("Query execution was interrupted")
-            {
+            if msg.contains(MYSQL_TIME_LIMIT) {
                 return Ok(SqlExecOutcome::TimeLimitExceeded);
             }
             return Ok(SqlExecOutcome::RuntimeError(msg));
