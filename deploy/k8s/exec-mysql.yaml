@@ -1,4 +1,4 @@
-# MariaDB 11 for the engine's mysql SQL runner. Its data lives in an emptyDir, so everything the runner needs is set up on
+# MySQL 26.10 for the engine's mysql SQL runner. Its data lives in an emptyDir, so everything the runner needs is set up on
 # each start: a grant made by hand is lost with the pod, and every run then fails.
 apiVersion: v1
 kind: ConfigMap
@@ -20,7 +20,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
       containers:
       - name: mysql
-        image: mariadb:11
+        image: mysql:26.10
         imagePullPolicy: IfNotPresent
         # The campus hosts' default AppArmor profile refuses signals between a pod's own processes. Seccomp stays on.
         securityContext:
@@ -29,12 +29,12 @@ spec:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities: {drop: [ALL]}
-        args: ["--max-connections=200", "--local-infile=0", "--innodb-flush-log-at-trx-commit=0"]
+        args: ["--max-connections=200", "--local-infile=0", "--innodb-flush-log-at-trx-commit=0", "--skip-log-bin", "--secure-file-priv=NULL", "--mysqlx=OFF"]
         env:
-        - {name: MARIADB_RANDOM_ROOT_PASSWORD, value: "1"}
-        - {name: MARIADB_USER, value: sandbox_runner}
-        - {name: MARIADB_PASSWORD, value: sandbox_runner_pass_2026}
-        - {name: MARIADB_DATABASE, value: sandbox}
+        - {name: MYSQL_RANDOM_ROOT_PASSWORD, value: "1"}
+        - {name: MYSQL_USER, value: sandbox_runner}
+        - {name: MYSQL_PASSWORD, value: sandbox_runner_pass_2026}
+        - {name: MYSQL_DATABASE, value: sandbox}
         ports: [{name: mysql, containerPort: 3306}]
         readinessProbe: {tcpSocket: {port: 3306}, periodSeconds: 10}
         livenessProbe: {tcpSocket: {port: 3306}, initialDelaySeconds: 30, periodSeconds: 20, failureThreshold: 6}
@@ -42,7 +42,7 @@ spec:
         volumeMounts:
         - {name: mysqldata, mountPath: /var/lib/mysql}
         - {name: tmp, mountPath: /tmp}
-        - {name: run, mountPath: /run/mysqld}
+        - {name: run, mountPath: /var/run/mysqld}
         - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
       volumes:
       - {name: mysqldata, emptyDir: {}}

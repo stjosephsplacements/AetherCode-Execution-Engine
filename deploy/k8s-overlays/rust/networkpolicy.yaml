@@ -129,6 +129,20 @@ spec:
     - to:
         - podSelector:
             matchLabels:
+              app.kubernetes.io/name: exec-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exec-mysql
+      ports:
+        - protocol: TCP
+          port: 3306
+    - to:
+        - podSelector:
+            matchLabels:
               app.kubernetes.io/name: redis
       ports:
         - protocol: TCP

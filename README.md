@@ -372,7 +372,7 @@ Submit code for evaluation against test cases.
 | `interactor_code` | string | No | Interactor source code for bidirectional interactive problems (max 64 KB) |
 | `interactor_language` | string | No | Interactor language (defaults to `python`) |
 | `files` | object | No | Multi-file submission map `{"helper.h": "...", "sol.cpp": "..."}` (max 10 files, 128 KB total) |
-| `compiler_flags` | array | No | Whitelisted optimization/standard flags (`["-O3", "-std=c++20"]`) |
+| `compiler_flags` | array | No | Whitelisted optimization/standard flags (`["-O3", "-std=c++23"]`) |
 | `env` | array | No | `KEY=VALUE` env vars applied to every test's run (`["TZ=UTC", "LANG=en_US.UTF-8"]`). Max 32 vars, 4 KB per value, 8 KB total. Loader and runtime hooks (`LD_*`, `GLIBC_TUNABLES`, `JAVA_*`, `PYTHON*`, `NODE_*`, ...) and engine-set keys (`PATH`, `HOME`, ...) are rejected. Not applied to the compiler, checker, or interactor |
 | `callback_url` | string | No | Optional HTTP/HTTPS webhook URL for asynchronous completion callback |
 | `callback_secret` | string | No | Optional HMAC-SHA256 signature secret for webhook validation |
@@ -563,14 +563,14 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 | Language Identifier | Compiler / Runtime Environment | Compilation Step | Default CPU Limit | Default Memory Quota |
 |---|---|---|---|---|
 | `c` | GCC 13.3 (`-O2 -pipe -lm`) | Yes | 2.0 s | 512 MB |
-| `cpp` | G++ 16 (`-O2 -pipe -std=c++20`) | Yes | 2.0 s | 512 MB |
+| `cpp` | G++ 16 (`-O2 -pipe -std=c++23`) | Yes | 2.0 s | 512 MB |
 | `java` | OpenJDK 21 (TieredCompilation level 1) | Yes | 2.0 s | 512 MB (Min 256 MB) |
 | `go` | Go 1.22 (`go build -o main`) | Yes | 2.0 s | 512 MB |
 | `python` | CPython 3.12 | No | 2.0 s | 512 MB |
 | `javascript` | Node.js 24 LTS | No | 2.0 s | 512 MB |
 | `sqlite` | SQLite 3.45 (`sqlite3 -batch`) | No | 2.0 s | 512 MB |
 | `postgres` | PostgreSQL (`@electric-sql/pglite` via `ae-pg-run`) | No | 5.0 s | 1 GB |
-| `mysql` | MariaDB / MySQL (`mariadbd` sandbox via `ae-mysql-run`) | No | 5.0 s | 1 GB |
+| `mysql` | MySQL 26.10 (own server, `deploy/k8s/exec-mysql.yaml`) | No | 5.0 s | 1 GB |
 | `bash` | Bash | No | 2.0 s | 256 MB |
 | `rust` | rustc 1.85 (`-O --edition=2021`) | Yes | 2.0 s | 512 MB |
 | `csharp` | Mono (`mcs`, `mono`) | Yes | 2.0 s | 512 MB (Min 128 MB) |
@@ -583,7 +583,7 @@ The bundled sandbox image (`docker/go-judge`) installs every language above exce
 
 - **Live k3s Verification (12/16 `accepted` out-of-the-box):** `c`, `cpp`, `java`, `go`, `python`, `javascript`, `sqlite`, `bash`, `rust`, `php`, `ruby`, and `kotlin` all pass end-to-end execution (`accepted`).
 - **`csharp` (`mcs`/`mono`):** `crates/ae-sandbox/src/languages.toml` sets `HOME=/tmp` so Mono's startup probe succeeds inside read-only/sandboxed environments (rebuild `engine-rs` to pick up if running an older image).
-- **`postgres`, `mysql`, `typescript`:** Require `ae-pg-run`, `ae-mysql-run` (`mariadbd`), and `bun` to be bundled in the `go-judge` sandbox image; otherwise `GET /api/v1/languages` safely reports `available: false`.
+- **`postgres`, `mysql`:** run on their own servers. Apply `deploy/k8s/exec-postgres.yaml` and `deploy/k8s/exec-mysql.yaml` yourself; the kustomization does not include them. The Go engine does not use these servers: it needs `ae-pg-run` and `ae-mysql-run` in the sandbox image. **`typescript`** needs `bun` in the `go-judge` sandbox image; otherwise `GET /api/v1/languages` reports `available: false`.
 
 Compilation phase limits: C and C++ allow 10 s CPU and 256 MB RAM; Java allows 15 s CPU and 512 MB RAM; Go allows 30 s CPU and 1 GB RAM.
 
