@@ -404,6 +404,8 @@ const MYSQL_WRITABLE: &str = "SET SESSION TRANSACTION READ WRITE";
 /// Our tables may be slow to build on a busy server; the candidate's own limit starts after them.
 const MYSQL_OUR_LIMIT: Duration = Duration::from_secs(10);
 const MYSQL_ANSWER_LIMIT: Duration = Duration::from_secs(2);
+const MYSQL_STOP_LIMIT: Duration = Duration::from_secs(1);
+const MYSQL_STOP_TRIES: u32 = 4;
 
 /// Waits for one statement of session `id` and stops it on the server when it takes too long. MySQL's own limit covers
 /// only SELECT.
@@ -415,19 +417,25 @@ async fn mysql_within<T>(
 ) -> sqlx::Result<T> {
     tokio::pin!(work);
     let mut wait = limit;
-    loop {
+    for _ in 0..=MYSQL_STOP_TRIES {
         tokio::select! {
             biased;
             done = &mut work => return done,
             () = tokio::time::sleep(wait) => {}
         }
         // A connection of its own: the pool may be full of runs that wait for exactly this.
-        if let Ok(mut other) = sqlx::MySqlConnection::connect_with(&pool.connect_options()).await {
-            let _ = mysql_exec(&mut other, format!("KILL QUERY {id}")).await;
-            let _ = other.close().await;
-        }
+        let _ = tokio::time::timeout(MYSQL_STOP_LIMIT, async {
+            let mut other = sqlx::MySqlConnection::connect_with(&pool.connect_options()).await?;
+            mysql_exec(&mut other, format!("KILL QUERY {id}")).await?;
+            other.close().await
+        })
+        .await;
         wait = Duration::from_millis(500);
     }
+    // The server does not answer. The caller closes this session.
+    Err(sqlx::Error::Protocol(format!(
+        "{MYSQL_STOPPED}: the statement could not be stopped"
+    )))
 }
 
 async fn run_one_mysql(
@@ -460,8 +468,15 @@ async fn run_one_mysql(
         .map_err(|e| Error::Other(format!("mysql create db: {e}")))?;
 
     let res = run_mysql_body(pool, id, &mut conn, db.clone(), setup_sql, stmts, mode).await;
-    let _ = mysql_exec(&mut conn, MYSQL_WRITABLE.to_owned()).await;
-    let _ = mysql_exec(&mut conn, format!("DROP DATABASE IF EXISTS `{db}`")).await;
+    let cleaned = tokio::time::timeout(MYSQL_OUR_LIMIT, async {
+        mysql_exec(&mut conn, MYSQL_WRITABLE.to_owned()).await?;
+        mysql_exec(&mut conn, format!("DROP DATABASE IF EXISTS `{db}`")).await
+    })
+    .await;
+    if !matches!(cleaned, Ok(Ok(_))) {
+        // Never give a session that is still busy to the next run.
+        drop(conn.detach());
+    }
     res
 }
 
@@ -821,6 +836,20 @@ mod tests {
         for done in runs {
             assert_eq!(done.await.unwrap(), "v\n3\n");
         }
+    }
+
+    #[tokio::test]
+    async fn a_statement_nobody_can_stop_still_ends() {
+        let nobody = MySqlPoolOptions::new()
+            .connect_lazy("mysql://runner@127.0.0.1:1")
+            .unwrap();
+        let forever = std::future::pending::<sqlx::Result<()>>();
+        let run = mysql_within(&nobody, 1, Duration::from_millis(10), forever);
+        let err = tokio::time::timeout(Duration::from_secs(20), run)
+            .await
+            .expect("must not wait forever")
+            .unwrap_err();
+        assert!(err.to_string().contains(MYSQL_STOPPED));
     }
 
     #[tokio::test]
