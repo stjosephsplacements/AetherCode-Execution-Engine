@@ -106,7 +106,7 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the production engine. Go 
 | Component | Minimum Version | Default Network Address | Function |
 |---|---|---|---|
 | Rust | 1.99 (see `rust-toolchain.toml`) | Localhost | Forward-path engine workspace (`cargo`) |
-| Go | 1.27+ | Localhost | Live engine through shadow/cutover |
+| Go | 1.27+ | Localhost | The earlier engine |
 | PostgreSQL | 18 | `127.0.0.1:5433` | Submissions, results, and RLS tenant records |
 | Redis | 7+ | `127.0.0.1:6379` | Priority message streams, pub/sub, rate limiting, and cache |
 | go-judge | v1.13.0 | `127.0.0.1:5050` | Isolated containerized execution sandbox |
@@ -152,7 +152,7 @@ kubectl apply -k deploy/k8s-overlays/rust/
 
 ### Local Source Compilation
 
-**Go engine** (current production path):
+**Go engine** (the earlier engine, no longer released):
 
 ```bash
 go build -o aethercode-exec ./cmd/stj-exec
@@ -211,11 +211,11 @@ go build -o /tmp/loadgen ./cmd/loadgen
 | Location | `cmd/`, `internal/` | `crates/` (`ae-engine`, `ae-gateway`, `ae-queue`, `ae-worker`, …) |
 | Image | `Dockerfile` | `Dockerfile.rs` (distroless) |
 | Compose | `engine` (default) | `engine-rs` (`--profile rust`) |
-| Role today | Live traffic | Shadow / cutover candidate |
+| Role today | Earlier engine, no longer released | Live traffic, published by releases |
 
 - **Shadow:** `docker compose --profile rust-shadow up --build engine-rs-shadow` — compare-only worker; verdicts in `ac:shadow:<job_id>`, no Postgres writes. Diff with `ae-shadowdiff`. Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/benchmarks/rust-vs-go.md`](docs/benchmarks/rust-vs-go.md).
-- **K8s:** `deploy/k8s-overlays/rust/` (cutover — shared consumer group).
-- Do not remove or break the Go engine, image, or manifests until cutover is complete ([`AGENTS.md`](AGENTS.md)).
+- **K8s:** `deploy/k8s-overlays/rust/` (the Rust gateway and workers on the shared base).
+- The Go engine stays buildable: it is the reference for shadow comparison.
 
 ---
 
@@ -225,7 +225,7 @@ go build -o /tmp/loadgen ./cmd/loadgen
   <img src="docs/assets/Architecture.png" alt="AetherCode Execution Engine System Architecture" width="100%">
 </p>
 
-The sections below describe the shared execution contract. Both engines implement it; production traffic today is served by the Go binary unless you have cut over to Rust.
+The sections below describe the shared execution contract. Both engines implement it; production traffic is served by the Rust engine.
 
 ### Execution Flow
 
@@ -775,9 +775,9 @@ If queue wait dominates, add capacity; if `run` dominates, look at the language 
 
 | Path | Contents |
 |---|---|
-| `crates/`, `Cargo.toml` | Rust engine workspace (forward path; binary `engine`) |
+| `crates/`, `Cargo.toml` | Rust engine workspace (live; binary `engine`) |
 | `Dockerfile.rs` | Distroless Rust engine image |
-| `cmd/stj-exec`, `cmd/loadgen` | Go engine binary and load generator (live through shadow/cutover) |
+| `cmd/stj-exec`, `cmd/loadgen` | Go engine binary and load generator (the earlier engine) |
 | `internal/` | Go gateway, queue, worker, sandbox client, database layer |
 | `Dockerfile` | Go engine image |
 | `api/openapi.yaml` | The HTTP API contract |
@@ -800,7 +800,7 @@ Contributions are welcome. Please consult:
 ### Branch & PR Policy
 - **Target `development`:** All feature, fix, docs, and chore PRs must target `development`. `production` only accepts promotion PRs from `development` (or maintainer `hotfix/*` branches).
 - **Conventional PR Titles:** Use Conventional Commits (e.g. `feat(worker): ...`, `fix(gateway): ...`) so release notes and changelogs stay accurate.
-- **Releases:** Semantic version tags (`v*.*.*`) on `production` publish the Rust engine: the image `ghcr.io/stjosephsplacements/aethercode-exec-rs`, a Linux amd64 binary with its checksum and build provenance, and the notes of that version from `CHANGELOG.md`.
+- **Releases:** Semantic version tags (`v*.*.*`) on `production` publish the Rust engine: the image `ghcr.io/stjosephsplacements/aethercode-exec-rs`, a Linux amd64 archive of the binary with its checksum, build provenance for both, and the notes of that version from `CHANGELOG.md`.
 
 Before submitting pull requests:
 

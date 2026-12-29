@@ -19,8 +19,9 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
 - `tests` is always required (at least one). Callers that used `mode: submit` must now send their own tests.
 - Idempotency keys are no longer scoped by mode: the same key and user returns the original job ID.
 - Every new job receives a `stream_token` (previously only unauthenticated run-mode jobs).
-- Per-test results now always include full `stdout`/`stderr` and previews (no hidden-test masking).
-- Migration 006 clears the idempotency key on later duplicates that reused a key across run/submit (the oldest row keeps it).
+- Per-test results are no longer masked for hidden tests. By default the `VERDICT` event and the webhook carry the full
+  `stdout`/`stderr` (see `output`); the database keeps previews only.
+- Migration 006 clears the idempotency key on every later row with the same tenant, user and key (the oldest row keeps it).
 - Upgrade order: move callers off `mode: submit` (send `tests`) before deploying this release.
 - Unauthenticated `DELETE /api/v1/submissions/{id}` requires `stream_token`; the `404` for an unknown problem version is gone.
 
@@ -31,7 +32,7 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
 - **PostgreSQL 19 and MySQL 26.10** — SQL runs on their own servers (`deploy/k8s/exec-postgres.yaml`,
   `deploy/k8s/exec-mysql.yaml`), one throwaway schema or database for each run, with statements checked before they run.
 - **TypeScript** — beside C, C++, Java, Go, Python, JavaScript and SQLite.
-- **API key** — `AC_API_KEY` asks for `X-API-Key` on every route but health.
+- **API key** — `AC_API_KEY` asks for `X-API-Key` on every route but `/livez`, `/readyz` and `/api/v1/health`.
 - **Reclaimer jitter (Go engine only)** — the queue reclaimer now waits a random 0–30s between
   cycles instead of a fixed 30s, so nodes that restart together no longer scan
   Redis in lock-step. A new
@@ -39,8 +40,8 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
   (`poison`), counted only once the message is acknowledged. Failed handlers,
   failed DLQ writes and failed ACKs leave the message pending and are not
   counted.
-- **Richer results** — each test in the `VERDICT` event, the webhook and the
-  stored results now carries `exit_status`, `sandbox_status` and `message`
+- **Richer results** — each test in the `VERDICT` event and the webhook
+  now carries `exit_status`, `sandbox_status` and `message`
   beside the existing CPU, wall-clock (`run_time_ns`) and memory figures.
 - **Run controls** — `stack_limit_kb`, `max_processes` and `args` (command-line
   arguments) on `POST /api/v1/execute`, validated at the gateway and stored with
@@ -50,12 +51,13 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
   sandbox. `GET /api/v1/languages` reports `available`, and `POST
   /api/v1/execute` answers 400 for a language that is not installed instead of
   failing the job later.
-- Per-request `checker` field on `POST /api/v1/execute` (`exact` | `token` | `float`).
+- Per-request `checker` field on `POST /api/v1/execute` (`exact` | `token` | `float` | `custom`); `custom`
+  takes `checker_code` and an optional `checker_language`.
 
 ### Changed
 
 - **License** — Apache-2.0 instead of AGPL-3.0.
-- **C++23 by default** — C++ compiles as C++23 with a precompiled standard header; `-std=c23` is allowed for C.
+- **C++23 by default (Rust engine only)** — C++ compiles as C++23 with a precompiled standard header; `-std=c23` is allowed for C.
 - **One compile for the same source** — jobs with the same source, language, files and flags that arrive together share a single compile instead of each starting their own. A source that does not compile fails the same way for all of them; a sandbox error in the one compiling makes the others try for themselves.
 - **`output` mode** — `POST /api/v1/execute` accepts `output`: `full` (default), `preview` or `none`, to keep full stdout and stderr out of the event log, SSE and webhook when only verdicts are needed.
 - **Pool sizes** — `AC_DB_MAX_CONNS`, `AC_REDIS_POOL_SIZE` and `AC_REDIS_MIN_IDLE_CONNS` (defaults 128, 256, 32, as before).
@@ -69,7 +71,8 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
 - Requests accept `time_limit_ms` and `memory_limit_kb`; runs also get a wall-clock limit (2x CPU + 1 s).
 - VERDICT results include the complete `stdout`/`stderr`; test data up to 8 MB, output up to 8 MB.
 - Job deadline grows to the worst case of its tests and limits instead of cutting off late tests.
-- Unauthenticated requests are no longer rate limited by IP; `AC_TRUST_PROXY` is removed.
+- Unauthenticated requests are rate limited by IP only when `AC_RATE_LIMIT_UNAUTH_PER_MINUTE` is above 0 (default 0);
+  `AC_TRUST_PROXY` is removed.
 - Output comparison treats CRLF and lone CR as line breaks.
 
 ### Fixed

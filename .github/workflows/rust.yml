@@ -73,7 +73,7 @@ jobs:
       - name: Audit
         run: cargo audit
 
-  # Build only: the Rust image is deliberately not pushed or released yet (see release.yml).
+  # Build only: release.yml publishes the image for a version tag.
   docker:
     runs-on: ubuntu-24.04
     steps:
