@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ae-core"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "ae-db"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "ae-core",
  "serde",
@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "ae-engine"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "ae-core",
  "ae-db",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "ae-gateway"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "ae-core",
  "ae-db",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "ae-loadgen"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "clap",
  "humantime",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "ae-queue"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "ae-core",
  "ae-db",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "ae-sandbox"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "ae-core",
  "async-trait",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "ae-shadowdiff"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "ae-core",
  "ae-db",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "ae-worker"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "ae-core",
  "ae-db",
