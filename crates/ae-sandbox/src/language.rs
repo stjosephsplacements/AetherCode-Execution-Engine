@@ -157,8 +157,8 @@ impl Language {
     /// and the program that runs it (not the compiled program itself).
     pub fn binaries(&self) -> Vec<&str> {
         let mut out = Vec::new();
-        if let Some(c) = &self.compile {
-            out.push(c.args[0].as_str());
+        if self.compile.is_some() {
+            out.push(self.compiler[0].as_str());
         }
         let r = self.run.args[0].as_str();
         if Some(r) != self.placement.binary.as_deref() {

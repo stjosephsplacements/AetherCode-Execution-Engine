@@ -308,7 +308,8 @@ impl Worker {
                 &lang.id,
                 &set.files,
                 &set.compiler_flags,
-                &version,
+                // A build made by another command is another binary.
+                &format!("{version} {:?}", lang.compile),
             );
             compile_key = Some(key.clone());
             let build = compile(
