@@ -560,6 +560,8 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 
 ## Supported Languages and Runtime Limits
 
+The Rust engine, which releases publish, runs `c`, `cpp`, `java`, `go`, `python`, `javascript`, `typescript`, `sqlite`, `postgres` and `mysql`. The others below are in the Go engine only.
+
 | Language Identifier | Compiler / Runtime Environment | Compilation Step | Default CPU Limit | Default Memory Quota |
 |---|---|---|---|---|
 | `c` | GCC 13.3 (`-O2 -pipe -lm`) | Yes | 2.0 s | 512 MB |

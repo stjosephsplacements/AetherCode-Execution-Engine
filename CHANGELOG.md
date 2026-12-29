@@ -30,12 +30,12 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
   `ghcr.io/stjosephsplacements/aethercode-exec-rs` and as a Linux amd64 binary.
 - **PostgreSQL 19 and MySQL 26.10** — SQL runs on their own servers (`deploy/k8s/exec-postgres.yaml`,
   `deploy/k8s/exec-mysql.yaml`), one throwaway schema or database for each run, with statements checked before they run.
-- **More languages** — TypeScript, Rust, C#, PHP, Ruby, Kotlin and Bash beside C, C++, Java, Go, Python, JavaScript and SQLite.
+- **TypeScript** — beside C, C++, Java, Go, Python, JavaScript and SQLite.
 - **API key** — `AC_API_KEY` asks for `X-API-Key` on every route but health.
 - **Reclaimer jitter** — the queue reclaimer now waits a random 0–30s between
   cycles instead of a fixed 30s, so nodes that restart together no longer scan
-  Redis in lock-step. A new `ac_reclaimer_claims_total{stream, result}` counter
-  records each message the reclaimer recovers (`recovered`) or dead-letters
+  Redis in lock-step. In the Go engine, a new
+  `ac_reclaimer_claims_total{stream, result}` counter records each message the reclaimer recovers (`recovered`) or dead-letters
   (`poison`), counted only once the message is acknowledged. Failed handlers,
   failed DLQ writes and failed ACKs leave the message pending and are not
   counted.
@@ -59,12 +59,12 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
 - **`output` mode** — `POST /api/v1/execute` accepts `output`: `full` (default), `preview` or `none`, to keep full stdout and stderr out of the event log, SSE and webhook when only verdicts are needed.
 - **Pool sizes** — `AC_DB_MAX_CONNS`, `AC_REDIS_POOL_SIZE` and `AC_REDIS_MIN_IDLE_CONNS` (defaults 128, 256, 32, as before).
 - **Latency alerts** — Prometheus rules for queue-wait p99, slow database or Redis stages, and a compile cache that almost never hits.
-- **Where the time goes** — new histograms `ac_queue_wait_seconds{stream}` (time between enqueue and a worker reading the job) and `ac_job_stage_seconds{stage}` (`claim`, `load_tests`, `run`, `persist`, `publish`), beside the existing `ac_compile_duration_seconds`.
+- **Where the time goes (Go engine only)** — new histograms `ac_queue_wait_seconds{stream}` (time between enqueue and a worker reading the job) and `ac_job_stage_seconds{stage}` (`claim`, `load_tests`, `run`, `persist`, `publish`), beside the existing `ac_compile_duration_seconds`.
 - **Lower latency per job** — a worker now fetches a job's tests from Redis while it claims the job in PostgreSQL, instead of one after the other.
 - **One Redis subscription per gateway** — SSE clients share a single pattern subscription instead of one subscription each. A client that falls behind is closed so it reconnects and replays from the event log; no event is dropped silently.
 - **Honest `Retry-After`** — when the queue is full, `429` carries the time the queue needs to fall under the admission limit at the measured completion rate (1 to 60 s), not a fixed 10.
-- **Leaner JVM** — `java` and `kotlin` start with the serial collector and shared class data, which also lowers the thread count of each run.
-- **Rust edition 2021** — `rust` compiles with `--edition=2021` instead of rustc's default 2015, so `try_into`, `TryFrom` and `FromIterator` work without imports. `compiler_flags: ["--edition=2018"]` still works: it replaces the default rather than adding a second `--edition`, which rustc rejects.
+- **Leaner JVM** — `java`, and `kotlin` in the Go engine, start with the serial collector and shared class data, which also lowers the thread count of each run.
+- **Rust edition 2021 (Go engine only)** — `rust` compiles with `--edition=2021` instead of rustc's default 2015, so `try_into`, `TryFrom` and `FromIterator` work without imports. `compiler_flags: ["--edition=2018"]` still works: it replaces the default rather than adding a second `--edition`, which rustc rejects.
 - Requests accept `time_limit_ms` and `memory_limit_kb`; runs also get a wall-clock limit (2x CPU + 1 s).
 - VERDICT results include the complete `stdout`/`stderr`; test data up to 8 MB, output up to 8 MB.
 - Job deadline grows to the worst case of its tests and limits instead of cutting off late tests.
@@ -105,7 +105,7 @@ The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL 
   and then reported no test results. Streams now skip only IDs already sent, and
   `Last-Event-ID` resumes from that event's place in the job's log.
   Applies to the Go and Rust gateways.
-- **Kotlin compile** — `kotlinc` ran past the sandbox process budget and failed
+- **Kotlin compile (Go engine only)** — `kotlinc` ran past the sandbox process budget and failed
   as output limit exceeded. It now runs with the same JVM flags as `javac` plus a
   512 MB heap cap, and
   a compile failure with empty stderr reports stdout or the sandbox error.
