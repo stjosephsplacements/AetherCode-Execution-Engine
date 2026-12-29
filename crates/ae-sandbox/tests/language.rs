@@ -234,9 +234,9 @@ fn run_cmd_does_not_alias_language_env() {
 fn validate_compiler_flags_cases() {
     let l = langs();
     let cases: Vec<(&str, Vec<String>, bool)> = vec![
-        ("cpp", s(&["-O3", "-std=c++20"]), false),
+        ("cpp", s(&["-O3", "-std=c++23"]), false),
         ("c", s(&["-O2", "-Wall"]), false),
-        ("c", s(&["-O3", "-std=c11", "-lm"]), false),
+        ("c", s(&["-O3", "-std=c23", "-lm"]), false),
         ("cpp", s(&["-funsafe-flag"]), true),
         ("python", s(&["-O3"]), true),
         ("cpp", s(&["-I/etc/shadow"]), true),
