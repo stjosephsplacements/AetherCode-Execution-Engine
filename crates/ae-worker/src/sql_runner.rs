@@ -482,7 +482,14 @@ async fn run_mysql_body(
         let setup_stmts = Parser::parse_sql(&MySqlDialect {}, &setup_sql)
             .map_err(|e| Error::Other(format!("mysql setup parse: {e}")))?;
         for stmt in setup_stmts {
-            if let Err(e) = mysql_within(pool, id, MYSQL_OUR_LIMIT, mysql_exec(conn, stmt.to_string())).await {
+            if let Err(e) = mysql_within(
+                pool,
+                id,
+                MYSQL_OUR_LIMIT,
+                mysql_exec(conn, stmt.to_string()),
+            )
+            .await
+            {
                 return Ok(SqlExecOutcome::RuntimeError(format!(
                     "test setup error: {e}"
                 )));
@@ -515,7 +522,9 @@ async fn run_mysql_body(
                     return Ok(SqlExecOutcome::RuntimeError(msg));
                 }
             }
-        } else if let Err(e) = mysql_within(pool, id, MYSQL_ANSWER_LIMIT, mysql_exec(conn, sql_str)).await {
+        } else if let Err(e) =
+            mysql_within(pool, id, MYSQL_ANSWER_LIMIT, mysql_exec(conn, sql_str)).await
+        {
             let msg = e.to_string();
             if msg.contains(MYSQL_STOPPED) {
                 return Ok(SqlExecOutcome::TimeLimitExceeded);
@@ -875,7 +884,11 @@ mod tests {
                 .contains("TimeLimitExceeded")
         );
         let slow_write = format!("UPDATE pay SET amount = ({slow})");
-        assert!(run(&slow_write, SqlMode::Dml).await.contains("TimeLimitExceeded"));
+        assert!(
+            run(&slow_write, SqlMode::Dml)
+                .await
+                .contains("TimeLimitExceeded")
+        );
         assert!(
             run("DELETE FROM pay", SqlMode::ReadOnly)
                 .await
