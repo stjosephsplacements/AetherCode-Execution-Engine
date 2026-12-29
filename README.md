@@ -570,7 +570,7 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 | `javascript` | Node.js 24 LTS | No | 2.0 s | 512 MB |
 | `sqlite` | SQLite 3.45 (`sqlite3 -batch`) | No | 2.0 s | 512 MB |
 | `postgres` | PostgreSQL (`@electric-sql/pglite` via `ae-pg-run`) | No | 5.0 s | 1 GB |
-| `mysql` | MariaDB / MySQL (`mariadbd` sandbox via `ae-mysql-run`) | No | 5.0 s | 1 GB |
+| `mysql` | MySQL 26.10 (own server, `deploy/k8s/exec-mysql.yaml`) | No | 5.0 s | 1 GB |
 | `bash` | Bash | No | 2.0 s | 256 MB |
 | `rust` | rustc 1.85 (`-O --edition=2021`) | Yes | 2.0 s | 512 MB |
 | `csharp` | Mono (`mcs`, `mono`) | Yes | 2.0 s | 512 MB (Min 128 MB) |
@@ -583,7 +583,7 @@ The bundled sandbox image (`docker/go-judge`) installs every language above exce
 
 - **Live k3s Verification (12/16 `accepted` out-of-the-box):** `c`, `cpp`, `java`, `go`, `python`, `javascript`, `sqlite`, `bash`, `rust`, `php`, `ruby`, and `kotlin` all pass end-to-end execution (`accepted`).
 - **`csharp` (`mcs`/`mono`):** `crates/ae-sandbox/src/languages.toml` sets `HOME=/tmp` so Mono's startup probe succeeds inside read-only/sandboxed environments (rebuild `engine-rs` to pick up if running an older image).
-- **`postgres`, `mysql`, `typescript`:** Require `ae-pg-run`, `ae-mysql-run` (`mariadbd`), and `bun` to be bundled in the `go-judge` sandbox image; otherwise `GET /api/v1/languages` safely reports `available: false`.
+- **`postgres`, `mysql`:** run on their own servers (`deploy/k8s/exec-postgres.yaml`, `deploy/k8s/exec-mysql.yaml`). **`typescript`** needs `bun` in the `go-judge` sandbox image; otherwise `GET /api/v1/languages` reports `available: false`.
 
 Compilation phase limits: C and C++ allow 10 s CPU and 256 MB RAM; Java allows 15 s CPU and 512 MB RAM; Go allows 30 s CPU and 1 GB RAM.
 

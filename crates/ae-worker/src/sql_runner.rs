@@ -14,7 +14,7 @@ use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 use sqlx::mysql::{MySqlPoolOptions, MySqlRow};
 use sqlx::postgres::{PgPoolOptions, PgRow, PgValueFormat};
-use sqlx::{Column, MySqlPool, PgPool, Row, TypeInfo, ValueRef};
+use sqlx::{Column, Connection, MySqlPool, PgPool, Row, TypeInfo, ValueRef};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -258,12 +258,12 @@ async fn pg_query(
     Ok(rows)
 }
 
+/// Sent as text: MySQL does not prepare every statement, USE among them.
 async fn mysql_exec(
     conn: &mut sqlx::MySqlConnection,
     sql: String,
 ) -> std::result::Result<(), sqlx::Error> {
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .persistent(false)
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .execute(conn)
         .await
         .map(|_| ())
@@ -398,14 +398,37 @@ async fn run_pg_body(
     Ok(format_pg_rows(&last_rows))
 }
 
-/// The number of "over max_statement_time"; MariaDB changes the words between versions.
-const MYSQL_TIME_LIMIT: &str = "1969 (70100)";
+/// What a statement stopped by KILL QUERY answers, in MySQL and MariaDB alike.
+const MYSQL_STOPPED: &str = "1317 (70100)";
+const MYSQL_WRITABLE: &str = "SET SESSION TRANSACTION READ WRITE";
+/// Our tables may be slow to build on a busy server; the candidate's own limit starts after them.
+const MYSQL_OUR_LIMIT: Duration = Duration::from_secs(10);
+const MYSQL_ANSWER_LIMIT: Duration = Duration::from_secs(2);
 
-/// The session as our own steps need it: writable, with time to build and drop the tables.
-const MYSQL_OURS: [&str; 2] = [
-    "SET SESSION TRANSACTION READ WRITE",
-    "SET SESSION max_statement_time = 10",
-];
+/// Waits for one statement of session `id` and stops it on the server when it takes too long. MySQL's own limit covers
+/// only SELECT.
+async fn mysql_within<T>(
+    pool: &MySqlPool,
+    id: u64,
+    limit: Duration,
+    work: impl Future<Output = sqlx::Result<T>>,
+) -> sqlx::Result<T> {
+    tokio::pin!(work);
+    let mut wait = limit;
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return done,
+            () = tokio::time::sleep(wait) => {}
+        }
+        // A connection of its own: the pool may be full of runs that wait for exactly this.
+        if let Ok(mut other) = sqlx::MySqlConnection::connect_with(&pool.connect_options()).await {
+            let _ = mysql_exec(&mut other, format!("KILL QUERY {id}")).await;
+            let _ = other.close().await;
+        }
+        wait = Duration::from_millis(500);
+    }
+}
 
 async fn run_one_mysql(
     pool: &'static MySqlPool,
@@ -423,27 +446,28 @@ async fn run_one_mysql(
         .await
         .map_err(|e| Error::Other(format!("mysql acquire: {e}")))?;
 
-    // The connection may come from an earlier run. The tables are ours and may be slow to build on a busy server; the
-    // candidate's own limit starts after them.
-    for step in MYSQL_OURS {
-        mysql_exec(&mut conn, step.to_owned())
-            .await
-            .map_err(|e| Error::Other(format!("mysql session: {e}")))?;
-    }
+    // The connection may come from an earlier run.
+    mysql_exec(&mut conn, MYSQL_WRITABLE.to_owned())
+        .await
+        .map_err(|e| Error::Other(format!("mysql session: {e}")))?;
+    let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| Error::Other(format!("mysql session: {e}")))?;
     let db = next_scope_name("sb");
     mysql_exec(&mut conn, format!("CREATE DATABASE `{db}`"))
         .await
         .map_err(|e| Error::Other(format!("mysql create db: {e}")))?;
 
-    let res = run_mysql_body(&mut conn, db.clone(), setup_sql, stmts, mode).await;
-    for step in MYSQL_OURS {
-        let _ = mysql_exec(&mut conn, step.to_owned()).await;
-    }
+    let res = run_mysql_body(pool, id, &mut conn, db.clone(), setup_sql, stmts, mode).await;
+    let _ = mysql_exec(&mut conn, MYSQL_WRITABLE.to_owned()).await;
     let _ = mysql_exec(&mut conn, format!("DROP DATABASE IF EXISTS `{db}`")).await;
     res
 }
 
 async fn run_mysql_body(
+    pool: &MySqlPool,
+    id: u64,
     conn: &mut sqlx::MySqlConnection,
     db: String,
     setup_sql: String,
@@ -458,7 +482,7 @@ async fn run_mysql_body(
         let setup_stmts = Parser::parse_sql(&MySqlDialect {}, &setup_sql)
             .map_err(|e| Error::Other(format!("mysql setup parse: {e}")))?;
         for stmt in setup_stmts {
-            if let Err(e) = mysql_exec(conn, stmt.to_string()).await {
+            if let Err(e) = mysql_within(pool, id, MYSQL_OUR_LIMIT, mysql_exec(conn, stmt.to_string())).await {
                 return Ok(SqlExecOutcome::RuntimeError(format!(
                     "test setup error: {e}"
                 )));
@@ -466,9 +490,6 @@ async fn run_mysql_body(
         }
     }
 
-    mysql_exec(conn, "SET SESSION max_statement_time = 2".to_owned())
-        .await
-        .map_err(|e| Error::Other(format!("mysql timeout setup: {e}")))?;
     if mode == SqlMode::ReadOnly {
         mysql_exec(conn, "SET SESSION TRANSACTION READ ONLY".to_owned())
             .await
@@ -480,7 +501,7 @@ async fn run_mysql_body(
     for (idx, (is_query, sql_str)) in stmts.into_iter().enumerate() {
         let is_last = idx + 1 == total;
         if is_last || is_query {
-            match mysql_fetch(conn, sql_str).await {
+            match mysql_within(pool, id, MYSQL_ANSWER_LIMIT, mysql_fetch(conn, sql_str)).await {
                 Ok(rows) => {
                     if is_last || !rows.is_empty() {
                         last_rows = rows;
@@ -488,15 +509,15 @@ async fn run_mysql_body(
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    if msg.contains(MYSQL_TIME_LIMIT) {
+                    if msg.contains(MYSQL_STOPPED) {
                         return Ok(SqlExecOutcome::TimeLimitExceeded);
                     }
                     return Ok(SqlExecOutcome::RuntimeError(msg));
                 }
             }
-        } else if let Err(e) = mysql_exec(conn, sql_str).await {
+        } else if let Err(e) = mysql_within(pool, id, MYSQL_ANSWER_LIMIT, mysql_exec(conn, sql_str)).await {
             let msg = e.to_string();
-            if msg.contains(MYSQL_TIME_LIMIT) {
+            if msg.contains(MYSQL_STOPPED) {
                 return Ok(SqlExecOutcome::TimeLimitExceeded);
             }
             return Ok(SqlExecOutcome::RuntimeError(msg));
@@ -795,10 +816,10 @@ mod tests {
 
     #[tokio::test]
     async fn mysql_prints_every_type_and_never_spoils_the_next_run() {
-        let node = GenericImage::new("mariadb", "13.1")
+        let node = GenericImage::new("mysql", "26.10")
             .with_exposed_port(3306.tcp())
             .with_wait_for(WaitFor::message_on_stderr("port: 3306"))
-            .with_env_var("MARIADB_ROOT_PASSWORD", "root")
+            .with_env_var("MYSQL_ROOT_PASSWORD", "root")
             .start()
             .await
             .unwrap();
@@ -853,6 +874,8 @@ mod tests {
                 .await
                 .contains("TimeLimitExceeded")
         );
+        let slow_write = format!("UPDATE pay SET amount = ({slow})");
+        assert!(run(&slow_write, SqlMode::Dml).await.contains("TimeLimitExceeded"));
         assert!(
             run("DELETE FROM pay", SqlMode::ReadOnly)
                 .await
