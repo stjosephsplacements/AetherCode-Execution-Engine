@@ -795,7 +795,7 @@ mod tests {
 
     #[tokio::test]
     async fn mysql_prints_every_type_and_never_spoils_the_next_run() {
-        let node = GenericImage::new("mariadb", "11")
+        let node = GenericImage::new("mariadb", "13.1")
             .with_exposed_port(3306.tcp())
             .with_wait_for(WaitFor::message_on_stderr("port: 3306"))
             .with_env_var("MARIADB_ROOT_PASSWORD", "root")

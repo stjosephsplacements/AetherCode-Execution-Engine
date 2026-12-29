@@ -372,7 +372,7 @@ Submit code for evaluation against test cases.
 | `interactor_code` | string | No | Interactor source code for bidirectional interactive problems (max 64 KB) |
 | `interactor_language` | string | No | Interactor language (defaults to `python`) |
 | `files` | object | No | Multi-file submission map `{"helper.h": "...", "sol.cpp": "..."}` (max 10 files, 128 KB total) |
-| `compiler_flags` | array | No | Whitelisted optimization/standard flags (`["-O3", "-std=c++20"]`) |
+| `compiler_flags` | array | No | Whitelisted optimization/standard flags (`["-O3", "-std=c++23"]`) |
 | `env` | array | No | `KEY=VALUE` env vars applied to every test's run (`["TZ=UTC", "LANG=en_US.UTF-8"]`). Max 32 vars, 4 KB per value, 8 KB total. Loader and runtime hooks (`LD_*`, `GLIBC_TUNABLES`, `JAVA_*`, `PYTHON*`, `NODE_*`, ...) and engine-set keys (`PATH`, `HOME`, ...) are rejected. Not applied to the compiler, checker, or interactor |
 | `callback_url` | string | No | Optional HTTP/HTTPS webhook URL for asynchronous completion callback |
 | `callback_secret` | string | No | Optional HMAC-SHA256 signature secret for webhook validation |
@@ -563,7 +563,7 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 | Language Identifier | Compiler / Runtime Environment | Compilation Step | Default CPU Limit | Default Memory Quota |
 |---|---|---|---|---|
 | `c` | GCC 13.3 (`-O2 -pipe -lm`) | Yes | 2.0 s | 512 MB |
-| `cpp` | G++ 16 (`-O2 -pipe -std=c++20`) | Yes | 2.0 s | 512 MB |
+| `cpp` | G++ 16 (`-O2 -pipe -std=c++23`) | Yes | 2.0 s | 512 MB |
 | `java` | OpenJDK 21 (TieredCompilation level 1) | Yes | 2.0 s | 512 MB (Min 256 MB) |
 | `go` | Go 1.22 (`go build -o main`) | Yes | 2.0 s | 512 MB |
 | `python` | CPython 3.12 | No | 2.0 s | 512 MB |

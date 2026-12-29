@@ -1,4 +1,4 @@
-# PostgreSQL 18 for the engine's postgres SQL runner. Runs as its own unprivileged user and creates the cluster itself: the image entrypoint hangs on shutdown of its temporary server on kernel 7.x.
+# PostgreSQL 19 for the engine's postgres SQL runner. Runs as its own unprivileged user and creates the cluster itself: the image entrypoint hangs on shutdown of its temporary server on kernel 7.x.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: exec-postgres, namespace: aethercode, labels: {app.kubernetes.io/name: exec-postgres, app.kubernetes.io/part-of: aethercode}}
@@ -11,7 +11,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
       containers:
       - name: postgres
-        image: postgres:18
+        image: postgres:19
         imagePullPolicy: IfNotPresent
         # The campus hosts' default AppArmor profile refuses signals between a pod's own processes. PostgreSQL wakes its
         # sessions with them, so under load every run hung on a lock. Seccomp and dropped capabilities stay on.
@@ -25,7 +25,7 @@ spec:
         args:
         - |
           set -e
-          D=/var/lib/postgresql/18/docker
+          D=/var/lib/postgresql/19/docker
           if [ ! -s "$D/PG_VERSION" ]; then
             echo "$POSTGRES_PASSWORD" > /tmp/pw
             # initdb looks its user up by name; this number is not in the image's /etc/passwd

@@ -20,7 +20,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
       containers:
       - name: mysql
-        image: mariadb:11
+        image: mariadb:13.1
         imagePullPolicy: IfNotPresent
         # The campus hosts' default AppArmor profile refuses signals between a pod's own processes. Seccomp stays on.
         securityContext:

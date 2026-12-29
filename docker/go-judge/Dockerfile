@@ -39,7 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libc6-dev binut
 # Precompiled <bits/stdc++.h>, which nearly every C++ answer includes: compiling it took over three seconds of every
 # submission. GCC uses it only for the same flags, so it must match compile_cmd in crates/ae-sandbox/src/languages.toml.
 RUN H=$(echo '#include <bits/stdc++.h>' | g++ -x c++ -M - | tr ' ' '\n' | grep 'bits/stdc++.h$') \
- && g++ -O2 -pipe -std=c++20 -x c++-header "$H" -o "$H.gch"
+ && g++ -O2 -pipe -std=c++23 -x c++-header "$H" -o "$H.gch"
 
 WORKDIR /opt
 # Pre-warm Go stdlib build cache so cold Go compiles skip rebuilding stdlib
