@@ -7,6 +7,12 @@ and uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Java programs with more than one class** — only `Main.class` was kept after compiling, so nested, anonymous and
+  helper classes failed with `NoClassDefFoundError`. All classes now go into one jar. The self-test program has a nested
+  class, and the compile cache no longer reuses a binary built by another command.
+
 ## [2.0.0] — 2026-12-29
 
 The engine is now written in Rust, and it runs SQL on real PostgreSQL and MySQL servers. The API of

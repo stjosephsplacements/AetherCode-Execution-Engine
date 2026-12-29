@@ -97,8 +97,13 @@ fn java_starts_lean_and_keeps_its_executables() {
         }
     }
     let javac = &l.get("java").unwrap().compile.as_ref().unwrap().args;
-    assert_eq!(javac[0], "/usr/bin/javac");
-    assert!(javac[1].starts_with("-J"));
+    assert!(javac[2].starts_with("/usr/bin/javac -J"));
+    // Helper classes are files of their own, so the cached binary is a jar of all of them.
+    assert!(javac[2].contains("--file=/w/main.jar -C /w/classes ."));
+    assert_eq!(
+        l.get("java").unwrap().placement.binary.as_deref(),
+        Some("/w/main.jar")
+    );
 }
 
 // --- env_test.go ---

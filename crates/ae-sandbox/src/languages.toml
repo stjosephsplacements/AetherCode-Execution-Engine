@@ -71,16 +71,19 @@ limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 64 }
 [languages.java]
 compiler = ["/usr/bin/javac", "--version"]
 parallelism = 4
-placement = { source = "/w/Main.java", binary = "/w/Main.class" }
+placement = { source = "/w/Main.java", binary = "/w/main.jar" }
 hello = '''
-public class Main { public static void main(String[] a) { System.out.println("hello"); } }
+public class Main { static class Word { String text = "hello"; } public static void main(String[] a) { System.out.println(new Word().text); } }
 '''
 [languages.java.compile_cmd]
-args = ["/usr/bin/javac", "-J-XX:TieredStopAtLevel=1", "-J-XX:+UseSerialGC", "-J-Xshare:auto", "-d", "/w", "/w/Main.java"]
+# Every class becomes its own file (Main$Inner.class, Main$1.class); the jar keeps them together as the one cached binary.
+# jar works in /w, not /tmp: moving a file between the two needs a system call the sandbox refuses.
+args = ["/bin/sh", "-c", """/usr/bin/javac -J-XX:TieredStopAtLevel=1 -J-XX:+UseSerialGC -J-Xshare:auto -d /w/classes "$@" /w/Main.java && \
+exec /usr/local/jdk/bin/jar -J-Djava.io.tmpdir=/w -J-XX:TieredStopAtLevel=1 -J-XX:+UseSerialGC -J-Xshare:auto --create --no-compress --file=/w/main.jar -C /w/classes .""", "javac"]
 env = ["PATH=/usr/bin:/bin", "JAVA_HOME=/usr/local/jdk"]
 limits = { cpu = 15_000_000_000, memory = 536_870_912, procs = 50 }
 [languages.java.execute_cmd]
-args = ["/usr/bin/java", "-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xshare:auto", "-cp", "/w", "Main"]
+args = ["/usr/bin/java", "-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xshare:auto", "-cp", "/w/main.jar", "Main"]
 env = ["PATH=/usr/bin:/bin", "JAVA_HOME=/usr/local/jdk"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50, min_memory = 268_435_456 }
 
