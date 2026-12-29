@@ -583,7 +583,7 @@ The bundled sandbox image (`docker/go-judge`) installs every language above exce
 
 - **Live k3s Verification (12/16 `accepted` out-of-the-box):** `c`, `cpp`, `java`, `go`, `python`, `javascript`, `sqlite`, `bash`, `rust`, `php`, `ruby`, and `kotlin` all pass end-to-end execution (`accepted`).
 - **`csharp` (`mcs`/`mono`):** `crates/ae-sandbox/src/languages.toml` sets `HOME=/tmp` so Mono's startup probe succeeds inside read-only/sandboxed environments (rebuild `engine-rs` to pick up if running an older image).
-- **`postgres`, `mysql`:** run on their own servers. Apply `deploy/k8s/exec-postgres.yaml` and `deploy/k8s/exec-mysql.yaml` yourself; the kustomization does not include them. **`typescript`** needs `bun` in the `go-judge` sandbox image; otherwise `GET /api/v1/languages` reports `available: false`.
+- **`postgres`, `mysql`:** run on their own servers. Apply `deploy/k8s/exec-postgres.yaml` and `deploy/k8s/exec-mysql.yaml` yourself; the kustomization does not include them. The Go engine does not use these servers: it needs `ae-pg-run` and `ae-mysql-run` in the sandbox image. **`typescript`** needs `bun` in the `go-judge` sandbox image; otherwise `GET /api/v1/languages` reports `available: false`.
 
 Compilation phase limits: C and C++ allow 10 s CPU and 256 MB RAM; Java allows 15 s CPU and 512 MB RAM; Go allows 30 s CPU and 1 GB RAM.
 
