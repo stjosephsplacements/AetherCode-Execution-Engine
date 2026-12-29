@@ -1,4 +1,4 @@
-# MariaDB 11 for the engine's mysql SQL runner. Its data lives in an emptyDir, so everything the runner needs is set up on
+# MariaDB 13.1 for the engine's mysql SQL runner. Its data lives in an emptyDir, so everything the runner needs is set up on
 # each start: a grant made by hand is lost with the pod, and every run then fails.
 apiVersion: v1
 kind: ConfigMap

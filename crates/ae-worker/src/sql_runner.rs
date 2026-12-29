@@ -653,7 +653,7 @@ mod tests {
     #[tokio::test]
     async fn every_type_prints_as_postgres_prints_it() {
         let node = Postgres::default()
-            .with_tag("18-alpine")
+            .with_tag("19-alpine")
             .start()
             .await
             .unwrap();
@@ -749,7 +749,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_run_never_spoils_the_next_and_many_run_at_once() {
         let node = Postgres::default()
-            .with_tag("18-alpine")
+            .with_tag("19-alpine")
             .start()
             .await
             .unwrap();
