@@ -5,6 +5,11 @@ engine_image=${1:?Pass the engine image tag}
 judge_image=${2:?Pass the judge image tag}
 concurrency=${3:-400}
 duration=${4:-180}
+# Seconds to hold Postgres down instead of restarting it, for the deliberate-loss run. Zero means
+# a restart, which is the incident the normal run tests. Non-zero keeps the database away past the
+# driver's window so submissions are lost on purpose and the classification query has something to
+# classify: a harness that has never seen a failure is a harness nobody should trust.
+postgres_down=${5:-0}
 # The limiter is raised for this run only, and only here: the default 30 a minute per key with a
 # burst of 10 would answer most of 400 concurrent callers itself and the run would measure the
 # limiter instead of the engine. The verdict run leaves it alone, so what ships is unchanged.
@@ -33,8 +38,15 @@ sleep $((duration / 6))
 echo "restarting go-judge" >&2
 docker restart "$fixture-judge" >/dev/null
 sleep $((duration / 6))
-echo "restarting postgres" >&2
-docker restart "$fixture-pg" >/dev/null
+if [[ $postgres_down -gt 0 ]]; then
+    echo "stopping postgres for ${postgres_down}s" >&2
+    docker stop "$fixture-pg" >/dev/null
+    sleep "$postgres_down"
+    docker start "$fixture-pg" >/dev/null
+else
+    echo "restarting postgres" >&2
+    docker restart "$fixture-pg" >/dev/null
+fi
 
 status=0
 wait $driver || status=$?
