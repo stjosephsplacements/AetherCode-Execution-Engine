@@ -99,8 +99,7 @@ const INSERT: &str = "INSERT INTO submissions (id, tenant_id, user_id, idempoten
 const INSERT_IDEMPOTENT: &str = "INSERT INTO submissions (id, tenant_id, user_id, idempotency_key, \
     language, source_code, status, principal_id, created_at, updated_at) \
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
-    ON CONFLICT (tenant_id, principal_id, idempotency_key) \
-    WHERE idempotency_key IS NOT NULL AND principal_id IS NOT NULL DO NOTHING RETURNING id::text";
+    ON CONFLICT DO NOTHING RETURNING id::text";
 
 const GET_SUBMISSION: &str = "SELECT id::text, tenant_id::text, user_id::text, idempotency_key, language, \
     source_code, status, verdict, compile_stderr, cpu_time_ns, memory_bytes, test_count, \
@@ -160,7 +159,16 @@ impl Db {
         s: &Submission,
         principal: Option<&str>,
     ) -> Result<(String, bool)> {
-        let inserted = sqlx::query_scalar(INSERT_IDEMPOTENT)
+        // The conflict target is deliberately unnamed. Migration 016 adds the principal index
+        // but keeps the older `(tenant, user_id, key)` one, because the Go engine is the rollback
+        // path and names it as its conflict target. A row written before 016, or by the Go engine,
+        // therefore holds this key with no principal, and naming one index would turn that
+        // collision into a unique violation. A violation is not recoverable here: it aborts the
+        // surrounding transaction, and `accept_with_dispatch_as` runs this insert inside one, so
+        // the lookup below would fail on an aborted transaction and the caller would get a 500.
+        // Matching every unique index keeps the insert silent, and the row it collided with is
+        // found by the lookup that follows.
+        let inserted: Option<String> = sqlx::query_scalar(INSERT_IDEMPOTENT)
             .bind(id(&s.id)?)
             .bind(id(&s.tenant_id)?)
             .bind(opt_id(s.user_id.as_deref())?)
@@ -170,15 +178,7 @@ impl Db {
             .bind(wire(s.status)?)
             .bind(principal)
             .fetch_optional(&mut *conn)
-            .await;
-        let inserted: Option<String> = match inserted {
-            Ok(v) => v,
-            // A row written before migration 016, or by the Go engine which has no principal,
-            // still occupies the old `(tenant, user_id, key)` index. `ON CONFLICT` names the new
-            // index, so that collision arrives as a unique violation instead of a dedupe hit.
-            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("23505") => None,
-            Err(e) => return Err(e.into()),
-        };
+            .await?;
         if let Some(new_id) = inserted {
             return Ok((new_id, true));
         }

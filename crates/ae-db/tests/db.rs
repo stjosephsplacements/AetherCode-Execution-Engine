@@ -478,6 +478,33 @@ async fn a_retry_dedupes_against_a_row_written_before_the_principal_existed() {
         id, old.id,
         "the retry gets the row that already holds the key"
     );
+
+    // The path the gateway actually takes runs the insert inside a transaction. A unique
+    // violation there would abort the transaction and the lookup that follows would fail, so a
+    // retry that works on its own is not enough: it has to work with the surrounding
+    // transaction still open.
+    let mut again = sub();
+    again.user_id = old.user_id.clone();
+    again.idempotency_key = old.idempotency_key.clone();
+    let principal = again.user_id.clone();
+    let (id, inserted) = e
+        .db
+        .accept_with_dispatch_as(
+            &again,
+            b"fixture",
+            None,
+            "fixture-token",
+            ae_db::Dispatch {
+                stream: "submit",
+                expires_at_ms: i64::MAX,
+                scheduled: None,
+            },
+            principal.as_deref(),
+        )
+        .await
+        .unwrap();
+    assert!(!inserted, "the transactional retry must dedupe too");
+    assert_eq!(id, old.id);
 }
 
 #[tokio::test]
