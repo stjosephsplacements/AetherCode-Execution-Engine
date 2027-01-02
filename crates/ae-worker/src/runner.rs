@@ -190,6 +190,22 @@ fn charge(s: &str, budget: &mut usize) -> (String, bool) {
 /// Output past the budget is cut, and a test whose output was cut is reported as
 /// `output_limit` with `output_truncated: true` rather than as a compared verdict: the
 /// caller grades from this text, so a silently shortened stdout would read as a wrong answer.
+/// The per-test verdicts as they are persisted: a test whose output had to be cut is
+/// `output_limit`, the same verdict the event and webhook carry.
+pub fn final_results(results: &[TestResult], event_results: &[Value]) -> Vec<TestResult> {
+    results
+        .iter()
+        .zip(event_results)
+        .map(|(r, e)| {
+            let mut r = r.clone();
+            if e.get("output_truncated").and_then(Value::as_bool) == Some(true) {
+                r.verdict = Verdict::OutputLimit;
+            }
+            r
+        })
+        .collect()
+}
+
 pub fn verdict_results_for(results: &[TestResult], mode: &str) -> Vec<Value> {
     let full = mode != "none" && mode != "preview";
     let mut budget = EVENT_OUTPUT_MAX_BYTES;

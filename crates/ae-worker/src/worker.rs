@@ -2,6 +2,7 @@
 
 use crate::cache::{CacheKey, CachedFile, CompileCache};
 use crate::checker::{Program, compile, file_name, prepare_program};
+use crate::runner::final_results;
 use crate::runner::{RunSpec, job_budget, job_cost, run_tests, verdict_results_for};
 use crate::scheduler::{Cost, Scheduler};
 use crate::webhook::{WebhookClient, WebhookPayload};
@@ -420,16 +421,11 @@ impl Worker {
                         .await;
                 }
                 Err(e) => {
-                    return self
-                        .fail(
-                            id,
-                            owner,
-                            lang_id,
-                            started,
-                            Verdict::InternalError,
-                            &e.to_string(),
-                        )
-                        .await;
+                    // A sandbox 5xx or transport error during compile is the same outage as
+                    // one during a run; it retries under the same budget instead of failing
+                    // a valid submission terminally. retry_or_fail records a terminal error
+                    // for anything that is not transient.
+                    return self.retry_or_fail(id, owner, lang_id, started, &e).await;
                 }
             }
             if !inner
@@ -582,14 +578,7 @@ impl Worker {
                         }
                         Err(e2) => {
                             return self
-                                .fail(
-                                    id,
-                                    owner,
-                                    lang_id,
-                                    started,
-                                    Verdict::InternalError,
-                                    &e2.to_string(),
-                                )
+                                .retry_or_fail(id, owner, lang_id, started, &e2)
                                 .await;
                         }
                     }
@@ -603,13 +592,17 @@ impl Worker {
         drop(binary);
 
         let results = &outcome.results;
+        let event_results = verdict_results_for(results, &set.output_mode);
+        // The event marks a test whose output had to be cut as `output_limit`. The stored
+        // rows and `tests_passed` have to say the same thing, or `GET /submissions/{id}`
+        // reports a test as accepted while the event and webhook call it truncated.
+        let results = &final_results(results, &event_results);
         let passed = results
             .iter()
             .filter(|r| r.verdict == Verdict::Accepted)
             .count();
         let cpu: i64 = results.iter().map(|r| r.cpu_time_ns).sum();
         let peak = results.iter().map(|r| r.memory_bytes).max().unwrap_or(0);
-        let event_results = verdict_results_for(results, &set.output_mode);
         // The event carries the output the caller grades from. When it had to be cut, the
         // record says so instead of storing a verdict that compared a shortened string.
         let truncated = event_results.iter().any(|e| {
