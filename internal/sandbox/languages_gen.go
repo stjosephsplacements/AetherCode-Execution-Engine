@@ -134,7 +134,7 @@ var Languages = map[string]LangConfig{
 		Compiled:   false,
 		ProbeArgs:  []string{"/usr/bin/node", "--version"},
 		SourcePath: "/w/main.ts",
-		RunArgs:    []string{"/usr/bin/node", "--no-warnings", "--experimental-transform-types", "/w/main.ts"},
+		RunArgs:    []string{"/usr/bin/node", "--no-warnings", "/w/main.ts"},
 		RunEnv:     []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
 		RunCPU:     2_000_000_000,
 		RunMem:     536_870_912,

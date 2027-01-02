@@ -348,8 +348,62 @@ impl Sandbox for FakeSandbox {
 /// Roles are cluster-global, not per database, so the scratch setup also drops the previous
 /// scratch databases and the fixture roles a test creates. That keeps the suite re-runnable
 /// against a long-lived server and stops scratch databases accumulating.
-async fn scratch_database(base: &str) -> String {
+/// The sweep below deletes every `ac_test_*` database on the server. Running it per test made
+/// each test drop the databases its siblings were still using, so a parallel run failed with
+/// "terminating connection due to administrator command". Sweep exactly once per test binary,
+/// before any test has created its scratch database.
+static SCRATCH_SWEPT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+async fn sweep_stale_scratch_state(base: &str) {
     use sqlx::{Connection, Row};
+    SCRATCH_SWEPT
+        .get_or_init(|| async {
+            let mut conn = sqlx::PgConnection::connect(base)
+                .await
+                .expect("connect to AC_TEST_DATABASE_URL");
+            let stale: Vec<String> =
+                // Only databases this connection owns: a stale scratch database left by a
+                // different user cannot be dropped here, and aborting the whole suite over one
+                // is worse than skipping it.
+                sqlx::query(
+                    "SELECT datname FROM pg_database \
+                     WHERE datname LIKE 'ac_test_%' \
+                       AND datdba = (SELECT oid FROM pg_roles WHERE rolname = current_user)",
+                )
+                    .fetch_all(&mut conn)
+                    .await
+                    .expect("list scratch databases")
+                    .iter()
+                    .map(|r| r.get::<String, _>(0))
+                    .collect();
+            for db in stale {
+                let drop = format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)");
+                sqlx::raw_sql(sqlx::AssertSqlSafe(drop.as_str()))
+                    .execute(&mut conn)
+                    .await
+                    .expect("drop stale scratch database");
+            }
+            // Roles are cluster-global. A role left behind by a different user cannot be
+            // dropped here, and that is the only failure worth tolerating: skip it and let the
+            // test's own CREATE ROLE report a genuine collision.
+            sqlx::raw_sql(
+                "DO $$ DECLARE r text; BEGIN \
+                   FOREACH r IN ARRAY ARRAY['gate','work','caller'] LOOP \
+                     BEGIN EXECUTE format('DROP ROLE IF EXISTS %I', r); \
+                     EXCEPTION WHEN insufficient_privilege THEN \
+                       RAISE NOTICE 'skipping role % (not administrable by this user)', r; \
+                     END; \
+                   END LOOP; END $$;",
+            )
+            .execute(&mut conn)
+            .await
+            .expect("drop stale fixture roles");
+        })
+        .await;
+}
+
+async fn scratch_database(base: &str) -> String {
+    use sqlx::Connection;
     let mut conn = sqlx::PgConnection::connect(base)
         .await
         .expect("connect to AC_TEST_DATABASE_URL");
@@ -358,11 +412,13 @@ async fn scratch_database(base: &str) -> String {
     // against a scratch server, so refuse to run against anything that does not look like
     // one. Without this, pointing AC_TEST_DATABASE_URL at a real server would delete
     // databases this suite never created.
+    // Strip the query first: a query value can itself contain a slash, so splitting on '/'
+    // before removing it would pick the wrong segment.
     let db_name = base
-        .rsplit('/')
+        .split('?')
         .next()
         .unwrap_or("")
-        .split('?')
+        .rsplit('/')
         .next()
         .unwrap_or("");
     assert!(
@@ -370,27 +426,7 @@ async fn scratch_database(base: &str) -> String {
         "AC_TEST_DATABASE_URL must point at a scratch database (name `postgres` or ending in `_test`), got `{db_name}`"
     );
 
-    let stale: Vec<String> =
-        sqlx::query("SELECT datname FROM pg_database WHERE datname LIKE 'ac_test_%'")
-            .fetch_all(&mut conn)
-            .await
-            .expect("list scratch databases")
-            .iter()
-            .map(|r| r.get::<String, _>(0))
-            .collect();
-    for db in stale {
-        let drop = format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(drop.as_str()))
-            .execute(&mut conn)
-            .await
-            .expect("drop stale scratch database");
-    }
-    sqlx::raw_sql(
-        "DROP ROLE IF EXISTS gate; DROP ROLE IF EXISTS work; DROP ROLE IF EXISTS caller;",
-    )
-    .execute(&mut conn)
-    .await
-    .expect("drop stale fixture roles");
+    sweep_stale_scratch_state(base).await;
 
     let name = format!("ac_test_{}", Uuid::new_v4().simple());
     let create = format!("CREATE DATABASE {name}");

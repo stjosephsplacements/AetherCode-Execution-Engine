@@ -570,11 +570,14 @@ async fn execute_traced(
             let Ok(chunk) = chunk else {
                 return Err(bad("invalid JSON"));
             };
-            if buf.len().saturating_add(chunk.len()) > MAX_BODY_SIZE {
+            let new_len = buf.len().saturating_add(chunk.len());
+            if new_len > MAX_BODY_SIZE {
                 return Err(bad("invalid JSON"));
             }
-            buf.extend_from_slice(&chunk);
-            let units = u32::try_from(buf.len().div_ceil(INGEST_BYTE_UNIT)).unwrap_or(u32::MAX);
+            // Take the budget for the bytes about to be copied, not for the bytes already
+            // copied. Charging after the extend let one oversized chunk allocate outside the
+            // ingest budget and only be accounted for once it was already resident.
+            let units = u32::try_from(new_len.div_ceil(INGEST_BYTE_UNIT)).unwrap_or(u32::MAX);
             if units > reserved {
                 let Ok(permit) = st
                     .ingest_bytes
@@ -586,6 +589,7 @@ async fn execute_traced(
                 _permits.push(permit);
                 reserved = units;
             }
+            buf.extend_from_slice(&chunk);
         }
         Ok(())
     };

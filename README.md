@@ -605,7 +605,7 @@ disagree.
 | `mysql` | 9.7 | `mysql:9.7` | No | 2.0 s | 256 MB | LTS; premier support to April 2031, extended support to April 2034 |
 | `postgres` | 19 | `postgres:19` | No | 2.0 s | 256 MB | Supported to November 2031 |
 | `python` | 3.15.3 | `python:3.15.3-slim-trixie` | No | 2.0 s | 512 MB | No LTS model; 3.15 supported to October 2031 |
-| `typescript` | 26.15.1 | `node:26.15.1-trixie-slim` | No | 2.0 s | 512 MB | Node 26 Active LTS; Node strips types itself, with transform enabled for enums and namespaces |
+| `typescript` | 26.15.1 | `node:26.15.1-trixie-slim` | No | 2.0 s | 512 MB | Node 26 Active LTS; Node strips types itself. Erasable syntax only: enum, namespace and parameter properties need a build step and are not supported |
 <!-- END GENERATED: languages -->
 
 At startup, and every five minutes, the engine checks that each language's compiler and runtime exist
