@@ -376,7 +376,7 @@ async fn interactive_verdict_distinguishes_judge_failure_from_rejection() {
             0,
             Verdict::InternalError,
         ),
-        (STATUS_ACCEPTED, STATUS_SIGNALLED, 9, Verdict::InternalError),
+        (STATUS_ACCEPTED, STATUS_SIGNALLED, 13, Verdict::WrongAnswer),
         (
             STATUS_ACCEPTED,
             STATUS_NONZERO_EXIT,

@@ -382,11 +382,14 @@ async fn run_interactive(
             }
             None => {
                 tr.stderr_preview = interactor.files.get("stderr").cloned().unwrap_or_default();
-                // The sandbox reports a non-zero exit, which is how an interactor
-                // rejects an answer, as its own status. Any other failure is the judge's.
+                // An interactor rejects an answer by exiting non-zero, which the sandbox
+                // reports as its own status. A signalled death is a rejection too: when the
+                // student exits without reading its input, the interactor is killed writing
+                // to the closed pipe (#198). Its own time or memory limit, or an internal
+                // error, is the judge failing rather than the student.
                 if matches!(
                     interactor.status.as_str(),
-                    STATUS_ACCEPTED | STATUS_NONZERO_EXIT
+                    STATUS_ACCEPTED | STATUS_NONZERO_EXIT | STATUS_SIGNALLED
                 ) {
                     Verdict::WrongAnswer
                 } else {

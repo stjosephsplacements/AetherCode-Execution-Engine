@@ -616,9 +616,13 @@ func (w *Worker) runTestsBatched(ctx context.Context, jobID string, lang sandbox
 					} else {
 						tr.StderrPreview = interactorRes.Files["stderr"]
 						switch interactorRes.Status {
-						case sandbox.StatusAccepted, sandbox.StatusNonzeroExit:
+						case sandbox.StatusAccepted, sandbox.StatusNonzeroExit, sandbox.StatusSignalled:
 							// A non-zero exit, which the sandbox reports as its own
-							// status, is how an interactor rejects an answer.
+							// status, is how an interactor rejects an answer. A signalled
+							// death is a rejection too: when the student exits without
+							// reading its input, the interactor is killed writing to the
+							// closed pipe (#198). Its own time or memory limit, or an
+							// internal error, is the judge failing rather than the student.
 							tr.Verdict = model.VerdictWrongAnswer
 						default:
 							tr.Verdict = model.VerdictInternalError
