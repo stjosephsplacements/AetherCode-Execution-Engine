@@ -16,7 +16,10 @@ use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 use sqlx::mysql::{MySqlConnectOptions, MySqlDatabaseError, MySqlPoolOptions, MySqlRow};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow, PgValueFormat};
-use sqlx::{Column, ConnectOptions, Connection, MySqlPool, PgPool, Row, TypeInfo, ValueRef};
+use sqlx::{
+    Column, ConnectOptions, Connection, MySqlConnection, MySqlPool, PgConnection, PgPool, Row,
+    TypeInfo, ValueRef,
+};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::time::Instant;
