@@ -722,8 +722,11 @@ async fn livez_readyz_and_metrics() {
         "ac_queue_depth",
         "ac_rate_limit_rejections_total",
         "ac_poison_messages_total",
-        "ac_stage_duration_seconds",
+        "ac_job_stage_seconds",
         "ac_queue_age_seconds",
+        // ac_queue_wait_seconds is deliberately not asserted here: it is a histogram with
+        // no observations in this test, and a histogram family with no series exports no
+        // `# TYPE` line. It is checked where it is observed instead.
         "ac_compile_cache_hits_total",
         "ac_compile_cache_l1_hits_total",
         "ac_compile_cache_l2_hits_total",
