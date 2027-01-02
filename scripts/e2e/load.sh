@@ -39,6 +39,9 @@ echo "restarting go-judge" >&2
 docker restart "$fixture-judge" >/dev/null
 sleep $((duration / 6))
 if [[ $postgres_down -gt 0 ]]; then
+    echo "=== DELIBERATE-LOSS RUN: this run is expected to fail. It holds Postgres down for" >&2
+    echo "=== ${postgres_down}s to leave submissions unfinished so the post-mortem query has" >&2
+    echo "=== something to classify. A red result here is the job working, not a regression." >&2
     echo "stopping postgres for ${postgres_down}s" >&2
     docker stop "$fixture-pg" >/dev/null
     sleep "$postgres_down"
