@@ -78,15 +78,15 @@ async fn open(url: &str, min: usize, max: usize) -> Result<PgPool> {
         .await
         && i64::try_from(max).unwrap_or(i64::MAX) >= i64::from(server_max)
     {
-            return Err(crate::Error::Value(format!(
-                "AC_DB_MAX_CONNS is {max} but the server's max_connections is {server_max}. This \
-                 process alone asks for more connections than the database will ever have, and a \
-                 deployment runs at least two processes that each open their own pool, so the \
-                 arithmetic is {max} x processes against {server_max}. The server refuses the \
-                 excess, callers see acquire timeouts, and accepted submissions are lost. Set \
-                 AC_DB_MAX_CONNS to at most {server_max} divided by the number of processes \
-                 sharing this database, or raise max_connections."
-            )));
+        return Err(crate::Error::Value(format!(
+            "AC_DB_MAX_CONNS is {max} but the server's max_connections is {server_max}. This \
+             process alone asks for more connections than the database will ever have, and a \
+             deployment runs at least two processes that each open their own pool, so the \
+             arithmetic is {max} x processes against {server_max}. The server refuses the \
+             excess, callers see acquire timeouts, and accepted submissions are lost. Set \
+             AC_DB_MAX_CONNS to at most {server_max} divided by the number of processes \
+             sharing this database, or raise max_connections."
+        )));
     }
     Ok(pool)
 }
