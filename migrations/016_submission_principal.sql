@@ -16,3 +16,13 @@ UPDATE submissions
 CREATE UNIQUE INDEX IF NOT EXISTS submissions_idempotency_principal
     ON submissions (tenant_id, principal_id, idempotency_key)
     WHERE idempotency_key IS NOT NULL AND principal_id IS NOT NULL;
+
+-- One definition of a duplicate. The old index is scoped by user_id, which no API-key
+-- caller has, and leaving it in place would let a future change work against the narrower
+-- index and half-succeed.
+--
+-- Deploy note: a pod running a build older than this migration uses the dropped index as its
+-- ON CONFLICT target and will fail idempotent inserts until it is replaced. Roll the fleet
+-- rather than adding one new pod at a time.
+DROP INDEX IF EXISTS idx_submissions_idempotency_v2;
+DROP INDEX IF EXISTS idx_submissions_idempotency;

@@ -144,6 +144,8 @@ impl Db {
     ///
     /// # Errors
     /// Fails on a malformed id or a database error.
+    /// Same caveat as [`Db::accept_with_dispatch`]: the principal comes from `user_id`, so an
+    /// API-key intake must go through [`Db::accept_with_dispatch_as`] instead.
     pub async fn insert_submission_idempotent(&self, s: &Submission) -> Result<(String, bool)> {
         let mut conn = self.pool.acquire().await?;
         let principal = principal_of(s);
@@ -237,6 +239,11 @@ impl Db {
 
     /// [`Db::accept_with_dispatch`] with the idempotency principal named by the caller, so an
     /// API-key request dedupes on the key rather than on a user it does not have.
+    ///
+    /// Any intake path that authenticates with an API key must call this variant: the plain
+    /// `accept_with_dispatch` derives the principal from `user_id` alone, which is NULL for
+    /// such a caller, so the row would get no principal and lose both the deduplication and
+    /// the key's read grant.
     ///
     /// # Errors
     /// See [`Db::accept_with_dispatch`].

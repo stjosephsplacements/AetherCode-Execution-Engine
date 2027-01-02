@@ -575,6 +575,8 @@ async fn refresh_loop(jwks: Weak<Jwks>, every: Duration) {
 pub struct AuthLayer {
     auth: Option<Arc<Authenticator>>,
     api_key: Option<Arc<str>>,
+    /// Stable name for the key, so rotating the key value does not change every principal.
+    api_key_id: Option<Arc<str>>,
     allow_unauthenticated_execution: bool,
 }
 
@@ -584,6 +586,7 @@ impl AuthLayer {
         Self {
             auth: Some(auth),
             api_key: None,
+            api_key_id: None,
             allow_unauthenticated_execution: false,
         }
     }
@@ -611,6 +614,11 @@ impl AuthLayer {
         if !keys_equal(given, key.as_bytes()) {
             return None;
         }
+        // A named key keeps one principal across rotations; the digest is the fallback so a
+        // deployment that never sets AC_API_KEY_ID behaves exactly as before.
+        if let Some(id) = self.api_key_id.as_deref() {
+            return Some(format!("key:{id}"));
+        }
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(given);
         let mut out = String::from("key:");
@@ -618,6 +626,14 @@ impl AuthLayer {
             out.push_str(&format!("{byte:02x}"));
         }
         Some(out)
+    }
+
+    /// Names the key so its principal survives a rotation. Without it the principal is the
+    /// key's digest, which changes with the value.
+    #[must_use]
+    pub fn with_api_key_id(mut self, id: &str) -> Self {
+        self.api_key_id = (!id.is_empty()).then(|| Arc::from(id));
+        self
     }
 
     /// True when the request carries the configured API key (constant time).
@@ -651,9 +667,11 @@ impl AuthLayer {
             return Ok(Self {
                 auth: None,
                 api_key: None,
+                api_key_id: None,
                 allow_unauthenticated_execution: cfg.allow_unauth,
             }
-            .with_api_key(&cfg.api_key));
+            .with_api_key(&cfg.api_key)
+            .with_api_key_id(&cfg.api_key_id));
         }
         if cfg.oidc_issuer.is_empty() {
             return Err(AuthError::Config(
@@ -688,6 +706,7 @@ impl AuthLayer {
         tracing::info!(issuer = %cfg.oidc_issuer, "auth enabled");
         Ok(Self::new(auth)
             .with_api_key(&cfg.api_key)
+            .with_api_key_id(&cfg.api_key_id)
             .with_anonymous_execution(cfg.allow_unauth))
     }
 }
