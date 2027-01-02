@@ -72,9 +72,10 @@ fi
 # container runs no workers, so unset means two on a four-core runner and the queue refuses
 # everything a 400-caller burst offers. A caller that wants the engine measured rather than the
 # admission cap sets this; the default stays the engine's own.
-if [[ -n ${AC_FIXTURE_ADMISSION_MAX_QUEUE_DEPTH:-} ]]; then
-    limit_env+=(-e "AC_ADMISSION_MAX_QUEUE_DEPTH=$AC_FIXTURE_ADMISSION_MAX_QUEUE_DEPTH")
-fi
+# The gateway role refuses to start without this since #223, and the fixture's gateway runs no
+# workers, so there is nothing to derive it from. A depth of 1000 is well past what either run
+# offers, so the guard is not what these runs measure.
+limit_env+=(-e "AC_ADMISSION_MAX_QUEUE_DEPTH=${AC_FIXTURE_ADMISSION_MAX_QUEUE_DEPTH:-1000}")
 docker run -d --name "$fixture-gateway" "${runtime[@]}" "${limit_env[@]}" \
     -e AC_DATABASE_URL="postgres://postgres:$db_password@$fixture-pg:5432/postgres" \
     -e AC_GATEWAY_ADDR=0.0.0.0:5100 -e AC_AUTH_ENABLED=false -e AC_API_KEY="$api_key" \
