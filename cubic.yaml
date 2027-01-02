@@ -61,7 +61,7 @@ reviews:
     files:
       - "**/*.md"
       - "docs/**"
-      - "markdowns/**"
+      - "docs/adr/**"
       - "**/Cargo.lock"
       - "**/go.sum"
       - "**/testdata/**"

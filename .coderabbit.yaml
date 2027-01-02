@@ -45,7 +45,7 @@ reviews:
     - "!**/testdata/**"
     - "!**/*.md"
     - "!docs/**"
-    - "!markdowns/**"
+    - "!docs/adr/**"
     - "!CHANGELOG.md"
     - "!**/*.svg"
     - "!**/node_modules/**"
