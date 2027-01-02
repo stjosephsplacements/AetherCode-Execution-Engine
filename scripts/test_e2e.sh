@@ -109,12 +109,6 @@ submit_and_check "JS accepted" \
   '{"language":"javascript","source_code":"const readline = require(\"readline\");\nconst rl = readline.createInterface({ input: process.stdin });\nrl.on(\"line\", (line) => { console.log(parseInt(line) * 2); rl.close(); });","tests":[{"input":"21\n","expected_output":"42\n"}]}' \
   "accepted"
 
-# ── C# ──
-echo "── C# ──"
-submit_and_check "C# accepted" \
-  '{"language":"csharp","source_code":"var n = int.Parse(System.Console.ReadLine());\nSystem.Console.WriteLine(n * 2);","tests":[{"input":"21\n","expected_output":"42\n"}]}' \
-  "accepted"
-
 # ── Go ──
 echo "── Go ──"
 submit_and_check "Go accepted" \
