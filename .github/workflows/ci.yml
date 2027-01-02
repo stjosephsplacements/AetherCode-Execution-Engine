@@ -77,11 +77,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # -race, not a plain run: the queue hub, the worker pool and the gateway share
+      # state across goroutines, and a plain run only finds that class of bug in
+      # production. The suite is small enough that the detector costs a couple of minutes.
       - name: Go build and tests
         run: |
           set -euo pipefail
           go build ./...
-          go test -count=1 ./...
+          go test -count=1 -race ./...
 
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -137,6 +140,11 @@ jobs:
           fi
 
       - name: cargo test (workspace, all targets)
+        # Frames, always. A panic that prints only its message costs an hour every time
+        # someone has to guess which of a dozen callers produced it; the stack is the
+        # difference between a diagnosis and a theory. Test step only, not the workflow.
+        env:
+          RUST_BACKTRACE: "1"
         run: |
           set -o pipefail
           cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/test.log

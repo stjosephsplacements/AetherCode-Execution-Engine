@@ -1,5 +1,5 @@
-# go-judge sandbox image: C and C++ (gcc 16), C# (.NET 10), Java (Temurin 25),
-# Go 1.27, Python 3.15 and JavaScript (Node 26). PostgreSQL and MySQL are not
+# go-judge sandbox image: C and C++ (gcc 16), Java (Temurin 25), Go 1.27,
+# Python 3.15 and JavaScript (Node 26). PostgreSQL and MySQL are not
 # here: the worker's SQL runner talks to the exec-postgres and exec-mysql
 # services under deploy/k8s.
 #
