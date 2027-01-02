@@ -19,7 +19,7 @@ GRANT INSERT (tenant_id, external_subject_id, email, display_name), UPDATE (emai
 GRANT INSERT, SELECT ON submissions TO aether_exec_gateway;
 GRANT UPDATE (stream_token_hash, status, verdict, updated_at) ON submissions TO aether_exec_gateway;
 GRANT INSERT ON execution_job_payloads TO aether_exec_gateway;
-GRANT SELECT (submission_id, stream, work_units, expires_at_ms) ON execution_job_payloads TO aether_exec_gateway;
+GRANT SELECT (submission_id, stream, expires_at_ms) ON execution_job_payloads TO aether_exec_gateway;
 GRANT SELECT ON submission_test_results TO aether_exec_gateway;
 
 GRANT SELECT, UPDATE, DELETE ON submissions TO aether_exec_worker;

@@ -294,11 +294,11 @@ async fn no_key_rejects_callback_secret_and_encrypted_value_still_errors() {
         callback_secret: "plain-secret".into(),
         ..set2()
     };
-    assert!(e
-        .q
-        .prepare_and_enqueue(&job("nokey"), &set, "ac:s")
-        .await
-        .is_err());
+    assert!(
+        e.q.prepare_and_enqueue(&job("nokey"), &set, "ac:s")
+            .await
+            .is_err()
+    );
     let _: () = e
         .rdb
         .hset("ac:tests:nokey", "callback_secret", "enc:\0AAAA")

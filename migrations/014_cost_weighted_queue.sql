@@ -2,6 +2,8 @@ ALTER TABLE execution_job_payloads
     ADD COLUMN work_units integer NOT NULL DEFAULT 0 CHECK (work_units >= 0),
     ADD COLUMN tier_weight integer NOT NULL DEFAULT 1 CHECK (tier_weight > 0);
 
+GRANT SELECT (work_units) ON execution_job_payloads TO aether_exec_gateway;
+
 CREATE INDEX execution_scheduled_tier ON execution_job_payloads (stream, submission_id)
     WHERE work_units > 0;
 

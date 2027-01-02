@@ -74,9 +74,7 @@ impl ExpiryStore for ae_db::Db {
             {
                 return Ok(true);
             }
-            Ok(self
-                .fail_expired_legacy(job_id, verdict, message)
-                .await?)
+            Ok(self.fail_expired_legacy(job_id, verdict, message).await?)
         })
     }
 }
