@@ -269,7 +269,15 @@ jobs:
       - name: Run mutants against ae-core
         run: |
           set -euo pipefail
-          cargo mutants -p ae-core --timeout 120 --no-shuffle --colors never -o mutants.out || true
+          # cargo-mutants: 0 = every mutant caught, 2 = some mutants survived (that
+          # is the number the score below exists to read), anything else is the tool
+          # itself failing. A bare `|| true` would score a crashed run as a clean one.
+          rc=0
+          cargo mutants -p ae-core --timeout 120 --no-shuffle --colors never -o mutants.out || rc=$?
+          if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 2 ]; then
+            echo "::error::cargo-mutants failed with status ${rc}"
+            exit 1
+          fi
           if [ ! -f mutants.out/outcomes.json ]; then
             echo "::error::cargo-mutants produced no outcomes.json"
             exit 1
@@ -289,10 +297,20 @@ jobs:
           score="$(awk -v c="${caught}" -v t="${total}" 'BEGIN { printf "%.4f", c / t }')"
           baseline="$(jq -r '.ae_core' .github/mutants-baseline.json)"
           echo "score=${score} baseline=${baseline}"
-          awk -v s="${score}" -v b="${baseline}" 'BEGIN { exit !(s + 0 < b + 0) }' && {
+          # 0.0 in the baseline file means no score has been recorded yet. Gate on
+          # nothing until one is, instead of comparing every run against zero and
+          # calling that a regression check.
+          if awk -v b="${baseline}" 'BEGIN { exit !(b + 0 == 0) }'; then
+            echo "::warning::no mutation baseline recorded yet; score ${score} is measured but not enforced"
+            exit 0
+          fi
+          # An `awk ... && { exit 1; }` chain fails the step on the passing path too:
+          # awk exits 1 when the score is fine, and that becomes the step's status.
+          if awk -v s="${score}" -v b="${baseline}" 'BEGIN { exit !(s + 0 < b + 0) }'; then
             echo "::error::mutation score ${score} dropped below the baseline ${baseline}"
             exit 1
-          }
+          fi
+          echo "mutation score ${score} is at or above the baseline ${baseline}"
 
       - name: Keep the report
         if: always()

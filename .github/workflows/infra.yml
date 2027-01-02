@@ -51,6 +51,11 @@ jobs:
     name: Manifests (kubeconform + kube-linter)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # The SARIF upload below needs this; the workflow-level grant is contents: read
+    # only, and job-level permissions do not inherit from a sibling job.
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,10 +64,30 @@ jobs:
       - name: Install kustomize and kubeconform
         run: |
           set -euo pipefail
-          curl -fsSL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.6.0/kustomize_v5.6.0_linux_amd64.tar.gz | tar xz
-          sudo mv kustomize /usr/local/bin/
-          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
-          sudo mv kubeconform /usr/local/bin/
+          kustomize_version=5.6.0
+          kustomize_base="https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${kustomize_version}"
+          kustomize_asset="kustomize_v${kustomize_version}_linux_amd64.tar.gz"
+          kubeconform_version=0.6.7
+          kubeconform_base="https://github.com/yannh/kubeconform/releases/download/v${kubeconform_version}"
+          kubeconform_asset="kubeconform-linux-amd64.tar.gz"
+
+          # Both archives are checked against the release's own checksums file
+          # before anything is unpacked or moved onto PATH.
+          curl -fsSL "${kustomize_base}/checksums.txt" -o /tmp/kustomize.checksums
+          curl -fsSL "${kustomize_base}/${kustomize_asset}" -o /tmp/kustomize.tar.gz
+          grep " ${kustomize_asset}$" /tmp/kustomize.checksums \
+            | sed "s| ${kustomize_asset}$| /tmp/kustomize.tar.gz|" \
+            | sha256sum -c -
+
+          curl -fsSL "${kubeconform_base}/CHECKSUMS" -o /tmp/kubeconform.checksums
+          curl -fsSL "${kubeconform_base}/${kubeconform_asset}" -o /tmp/kubeconform.tar.gz
+          grep " ${kubeconform_asset}$" /tmp/kubeconform.checksums \
+            | sed "s| ${kubeconform_asset}$| /tmp/kubeconform.tar.gz|" \
+            | sha256sum -c -
+
+          tar xzf /tmp/kustomize.tar.gz -C /tmp kustomize
+          tar xzf /tmp/kubeconform.tar.gz -C /tmp kubeconform
+          sudo install -m 0755 /tmp/kustomize /tmp/kubeconform /usr/local/bin/
 
       # kustomize build renders every overlay into a single directory, so the two
       # sets are compared against the same schemas instead of drifting quietly.
@@ -84,6 +109,9 @@ jobs:
           directory: /tmp/rendered
           format: sarif
           output-file: kube-linter.sarif
+          # Pinning the action does not pin the binary it downloads: the input
+          # defaults to `latest`, so the gate would change under us.
+          version: 0.8.3
 
       - name: Upload kube-linter SARIF
         if: always() && hashFiles('kube-linter.sarif') != ''

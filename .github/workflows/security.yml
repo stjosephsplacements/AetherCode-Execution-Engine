@@ -119,6 +119,13 @@ jobs:
     # truffleHog over the PR's own commits. Kept from secrets-scan.yml, which this
     # workflow replaces so that "secret scanning" is not a sixth workflow nobody
     # remembers to look at.
+    #
+    # Pull requests and pushes only: the scan needs a commit range, and a scheduled
+    # event carries neither `pull_request.base.sha` nor `event.before`, so `base`
+    # would resolve to an empty string and the scan would either fail or read the
+    # wrong range. Scheduled coverage of the whole repository is the platform's
+    # secret scanning, which runs on every push independently of this job.
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
