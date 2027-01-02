@@ -42,6 +42,11 @@ pub fn interactive_cmds(
         CmdFile::default(),
         CmdFile::collector("stderr", caps.stderr),
     ];
+    // And so nothing writes a `stdout` file: go-judge answers "File Error" when a `copyOut`
+    // entry does not exist after the program exits, and the student's stdout went down the
+    // pipe. Copying out `stdout` here fails every interactive test before the interactor's
+    // verdict is ever considered.
+    student.copy_out = vec!["stderr".into()];
 
     let il = &it.language;
     let mut args = il.run.args.clone();

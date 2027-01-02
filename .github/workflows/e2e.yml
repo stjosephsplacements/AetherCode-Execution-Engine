@@ -1,0 +1,44 @@
+name: End-to-end verdicts
+
+# The engine is the real image and the sandbox is the real go-judge: this checks what the
+# engine decides, not that it starts. `release.yml` runs the smoke check, which only submits
+# Python and asks for one verdict.
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Dockerfile.rs"
+      - "docker/go-judge/**"
+      - "migrations/**"
+      - "rust-toolchain.toml"
+      - "scripts/e2e/**"
+      - ".github/workflows/e2e.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the engine image
+        run: docker build -f Dockerfile.rs --build-arg COMMIT_SHA="$GITHUB_SHA" -t aethercode-exec:e2e .
+
+      - name: Build the judge image
+        run: docker build -t aethercode-go-judge:e2e docker/go-judge
+
+      - name: Run the verdict matrix
+        run: bash scripts/e2e/run.sh aethercode-exec:e2e aethercode-go-judge:e2e
