@@ -142,17 +142,23 @@ def platform_sequence():
     seen_raw = []
     with urlopen(Request(BASE + "/api/v1/stream?" + query, headers={"X-API-Key": KEY}),
                  timeout=TIMEOUT) as stream:
+        kind = ""
         for raw in stream:
-            if len(seen_raw) < 8:
-                seen_raw.append(raw.decode("utf-8", "replace").strip()[:200])
             line = raw.decode("utf-8", "replace").strip()
+            if len(seen_raw) < 8:
+                seen_raw.append(line[:200])
+            # Frames are `id: …`, `event: KIND`, `data: {json}`, blank line. Track the kind so a
+            # change in the JSON's own `type` field cannot make the verdict look absent.
+            if line.startswith("event:"):
+                kind = line[6:].strip()
+                continue
             if not line.startswith("data:"):
                 continue
             try:
                 event = json.loads(line[5:].strip())
             except ValueError:
                 continue
-            if event.get("type") == "verdict" or "verdict" in event:
+            if kind.upper() == "VERDICT" or event.get("type") == "verdict":
                 verdict_event = event
                 break
             if time.time() > deadline:
@@ -237,14 +243,15 @@ def main():
     for lang, source in TLE.items():
         check("time_limit", lang, source, "42", "time_limit", time_limit_ms=200)
 
-    # Memory limit: deliberately not asserted, and the reason is a finding rather than an
-    # omission. The sandbox enforces the cap as an address-space limit, so a program that asks
-    # for more than it has gets a failed allocation and exits on its own path: a 512 MB malloc
-    # under a 16 MB cap returns NULL, the program returns non-zero, and the verdict is
-    # wrong_answer (runtime_error for a language that raises). Nothing reaches the sandbox's
-    # own memory-kill status, so `memory_limit` is not reachable through the public API for
-    # these languages. Asserting it here would assert a verdict the engine cannot produce.
-    print("memory limit: not asserted (the sandbox refuses the allocation instead)", flush=True)
+    # Memory limit: not exercised here, and the reason is the environment rather than the
+    # engine. go-judge enforces `memoryLimit` with a cgroup memory limit when it can create one
+    # and falls back to an address-space rlimit when it cannot, and a CI runner typically
+    # cannot delegate cgroups. Under the fallback the process never exceeds the limit: a 512 MB
+    # malloc under a 16 MB cap returns NULL, the program exits non-zero, and the verdict is
+    # wrong_answer rather than memory_limit. The engine maps go-judge's own "Memory Limit
+    # Exceeded" status correctly (crates/ae-worker/src/runner.rs), so what is unproven is the
+    # environment, not the code. Issue #219 covers proving it on a host with delegation.
+    print("memory limit: not exercised in CI (the runner cannot create a memory cgroup)", flush=True)
 
     print("interactive", flush=True)
     interactor = ('import sys\n'
