@@ -62,6 +62,9 @@ pub struct Limiter {
     script: Arc<redis::Script>,
     per_minute: u32,
     burst: u32,
+    /// Key prefix, empty for the execution budget. A separate budget gets its own prefix so
+    /// one surface's traffic cannot spend the other's allowance.
+    namespace: &'static str,
 }
 
 impl Limiter {
@@ -73,12 +76,23 @@ impl Limiter {
             script: Arc::new(redis::Script::new(SCRIPT)),
             per_minute,
             burst,
+            namespace: "",
         }
+    }
+
+    /// Keeps this limiter's counters in their own key space. The read surface uses its own
+    /// prefix: sharing `ac:ratelimit:<user>` with `/execute` would let polling spend the
+    /// submission quota and submissions spend the read quota.
+    #[must_use]
+    pub fn with_namespace(mut self, namespace: &'static str) -> Self {
+        self.namespace = namespace;
+        self
     }
 
     /// Authenticated user, key `ac:ratelimit:<user>`.
     pub async fn check(&self, user: Uuid) -> Decision {
-        self.run(&format!("ac:ratelimit:{user}")).await
+        self.run(&format!("ac:ratelimit:{}{user}", self.namespace))
+            .await
     }
 
     /// Unauthenticated client IP, key `ac:ratelimit:ip:<ip>`; always allowed when
@@ -87,7 +101,8 @@ impl Limiter {
         if self.per_minute == 0 {
             return ALLOW;
         }
-        self.run(&format!("ac:ratelimit:ip:{ip}")).await
+        self.run(&format!("ac:ratelimit:{}ip:{ip}", self.namespace))
+            .await
     }
 
     async fn run(&self, key: &str) -> Decision {
@@ -254,6 +269,10 @@ pub const READ_PER_MINUTE: u32 = 600;
 /// Ten a second, which a polling client never approaches.
 pub const READ_BURST: u32 = 60;
 
+/// Key prefix for the read budget, so a caller polling verdicts does not spend the
+/// submission quota that `/execute` enforces.
+const READ_NAMESPACE: &str = "read:";
+
 /// Rate limit for the read and stream routes, keyed by user id or, for an unauthenticated
 /// caller, by client IP.
 #[derive(Clone)]
@@ -266,7 +285,7 @@ impl ReadLimitLayer {
     #[must_use]
     pub fn new(conn: ConnectionManager, trusted: Vec<IpNet>) -> Self {
         Self {
-            limiter: Limiter::new(conn, READ_PER_MINUTE, READ_BURST),
+            limiter: Limiter::new(conn, READ_PER_MINUTE, READ_BURST).with_namespace(READ_NAMESPACE),
             trusted: Arc::new(trusted),
         }
     }
