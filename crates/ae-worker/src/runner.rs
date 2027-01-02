@@ -14,8 +14,9 @@ use ae_db::truncate;
 use ae_queue::TestData;
 use ae_sandbox::{
     FileId, Language, OutputCaps, RunInput, RunLimits, RunResult, STATUS_ACCEPTED,
-    STATUS_MEMORY_LIMIT_EXCEEDED, STATUS_NONZERO_EXIT, STATUS_OUTPUT_LIMIT_EXCEEDED,
-    STATUS_SIGNALLED, STATUS_TIME_LIMIT_EXCEEDED, Sandbox, clock_limit, run_cmd,
+    STATUS_INTERNAL_ERROR, STATUS_MEMORY_LIMIT_EXCEEDED, STATUS_NONZERO_EXIT,
+    STATUS_OUTPUT_LIMIT_EXCEEDED, STATUS_SIGNALLED, STATUS_TIME_LIMIT_EXCEEDED, Sandbox,
+    clock_limit, run_cmd,
 };
 use futures_util::future::try_join_all;
 use serde_json::{Value, json};
@@ -377,6 +378,7 @@ async fn run_interactive(
         let mut tr = base_result(student, idx);
         tr.verdict = match status_verdict(&student.status) {
             Some(v) => v,
+            None if interactor.status == STATUS_INTERNAL_ERROR => Verdict::InternalError,
             None if interactor.status == STATUS_ACCEPTED && interactor.exit_status == 0 => {
                 Verdict::Accepted
             }

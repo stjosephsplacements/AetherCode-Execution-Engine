@@ -358,6 +358,55 @@ async fn interactive_job_runs_each_test_with_pipes() {
 }
 
 #[tokio::test]
+async fn interactive_verdict_distinguishes_judge_failure_from_rejection() {
+    use ae_sandbox::{STATUS_INTERNAL_ERROR, STATUS_NONZERO_EXIT, STATUS_TIME_LIMIT_EXCEEDED};
+
+    for (student, interactor, exit, expected) in [
+        (
+            STATUS_ACCEPTED,
+            STATUS_INTERNAL_ERROR,
+            0,
+            Verdict::InternalError,
+        ),
+        (
+            STATUS_ACCEPTED,
+            STATUS_NONZERO_EXIT,
+            1,
+            Verdict::WrongAnswer,
+        ),
+        (
+            STATUS_TIME_LIMIT_EXCEEDED,
+            STATUS_INTERNAL_ERROR,
+            0,
+            Verdict::TimeLimit,
+        ),
+    ] {
+        let h = Harness::new().await;
+        let j = id(1);
+        h.job_with(&j, "python", "print(42)", &[("10", "42")], |s| {
+            s.set.interactor_code = CPP.into();
+            s.set.interactor_language = "cpp".into();
+        });
+        h.sb.set_hook(move |cmd| {
+            let judge = cmd.copy_in.contains_key("/w/input.txt");
+            Some(RunResult {
+                status: if judge { interactor } else { student }.into(),
+                exit_status: if judge { exit } else { 0 },
+                ..RunResult::default()
+            })
+        });
+        h.worker().process(delivery(&j)).await.unwrap();
+        let row = h.store.row(&j);
+        assert_eq!(row.results[0].verdict, expected);
+        assert_eq!(row.verdict, Some(expected));
+        let event = &h.bus.events_of(&j, EventType::Verdict)[0];
+        let data = event.data.as_ref().unwrap();
+        assert_eq!(data["verdict"], serde_json::json!(expected));
+        assert_eq!(data["tests_passed"], 0);
+    }
+}
+
+#[tokio::test]
 async fn custom_checker_runs_after_an_accepted_output() {
     let h = Harness::new().await;
     let j = id(1);
