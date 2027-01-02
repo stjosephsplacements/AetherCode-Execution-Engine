@@ -43,6 +43,7 @@ counts = {}
 # apart from a 500 from the engine, and that is the difference between a limiter doing its job
 # and the engine dropping load under it.
 attempts = {}
+reasons = {}
 polls = {}
 retries = 0
 mismatched = []
@@ -61,17 +62,26 @@ def call(method, path, body=None, timeout=20):
             raw = response.read()
             return response.status, (json.loads(raw) if raw else {})
     except HTTPError as error:
-        return error.code, {}
+        # The body carries the reason: "rate limit exceeded" is the key limiter, "server is busy"
+        # is the ingest guard, and the admission cap has its own wording. Three different guards
+        # answer 429 before the engine runs, and which one refused is the difference between a
+        # limiter doing its job and the gateway refusing exam traffic it should have taken.
+        try:
+            return error.code, json.loads(error.read() or b"{}")
+        except (ValueError, OSError):
+            return error.code, {}
     except (URLError, TimeoutError, ConnectionError):
         return 0, {}
 
 
-def note_status(status):
+def note_status(status, reason=None):
     global retries
     with lock:
         attempts[status] = attempts.get(status, 0) + 1
         if status != 201:
             retries += 1
+            if reason:
+                reasons[reason] = reasons.get(reason, 0) + 1
 
 
 def note_poll(status):
@@ -86,7 +96,7 @@ def submit_with_retry(body, deadline):
     """A caller that sees a 5xx, a 429 or a dropped connection retries, as the platform does."""
     while time.time() < deadline:
         status, created = call("POST", "/api/v1/execute", body)
-        note_status(status)
+        note_status(status, created.get("error") if isinstance(created, dict) else None)
         if status == 201:
             return created
         if status == 429:
@@ -180,6 +190,7 @@ def main():
         "refused_by_the_limiter": attempts.get(429, 0),
         "no_answer": attempts.get(0, 0),
         "server_errors": {str(k): v for k, v in sorted(attempts.items()) if k >= 500},
+        "refusal_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
         "poll_status_counts": {str(k): v for k, v in sorted(polls.items())},
         "languages": sorted({case[0] for case in CASES}),
         "submitted": submitted,
