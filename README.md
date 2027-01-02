@@ -361,7 +361,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_RATE_LIMIT_BURST` | `10` | Maximum token burst capacity per user |
 | `AC_RATE_LIMIT_UNAUTH_PER_MINUTE` | `0` | Per-IP rate limit for unauthenticated callers (0 disables) |
 | `AC_RATE_LIMIT_UNAUTH_BURST` | `5` | Burst allowance for unauthenticated IP calls |
-| `AC_ADMISSION_MAX_QUEUE_DEPTH` | `0` (workers × 2) | Stream depth ceiling beyond which new jobs are rejected with 429. `0` means twice the effective worker count |
+| `AC_ADMISSION_MAX_QUEUE_DEPTH` | `0` (workers × 2), required for `--role gateway` | Stream depth ceiling beyond which new jobs are rejected with 429. It is a queue depth, not a concurrency limit: set it to at least the concurrent submissions expected at peak. `0` means twice the effective worker count, which is only meaningful when this process runs workers; a gateway that runs none refuses to start without it |
 | `AC_SUBMIT_WEIGHT` | `3` | Fair queuing weight of submit queue relative to run queue |
 | `AC_CORS_ALLOWED_ORIGINS` | *(Empty, disabled)* | Comma-delimited list of accepted browser origins |
 | `AC_STREAM_NAME` | `ac:submissions` | Legacy single-stream fallback key |
@@ -381,7 +381,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 - [ ] **Secret Authentication:** Change `AC_JUDGE_TOKEN` to a cryptographically secure random string.
 - [ ] **Identity Integration:** Activate `AC_AUTH_ENABLED=true` and configure matching `AC_OIDC_AUDIENCE` credentials.
 - [ ] **Worker Sizing:** Align `AC_WORKER_COUNT` with host CPU core density and go-judge container parallelism (for example, 64 workers on 64 physical cores).
-- [ ] **Queue Capacity:** Adjust `AC_ADMISSION_MAX_QUEUE_DEPTH` to `20000` or higher when handling high-concurrency contest events.
+- [ ] **Queue Capacity:** `AC_ADMISSION_MAX_QUEUE_DEPTH` is required on a gateway that runs no workers and should be at least the expected concurrent submissions at peak, `20000` or higher for high-concurrency contest events. Too small a depth answers students with 429 "server is busy" while the engine has capacity.
 - [ ] **Cross-Origin Protection:** Restrict `AC_CORS_ALLOWED_ORIGINS` strictly to authorized web app domains.
 
 ---
@@ -844,7 +844,7 @@ If queue wait dominates, add capacity; if `run` dominates, look at the language 
 
 **Output.** A job's full stdout and stderr go through Redis, the event log and every SSE client. Send `"output": "preview"` or `"none"` when only verdicts matter.
 
-**Overload.** `AC_ADMISSION_MAX_QUEUE_DEPTH` bounds how long a job can wait. A job admitted at the limit waits about depth ÷ completion rate, so lower the limit if that exceeds your verdict SLO. Rejected callers receive `Retry-After` computed from the measured completion rate.
+**Overload.** `AC_ADMISSION_MAX_QUEUE_DEPTH` bounds how long a job can wait. A job admitted at the limit waits about depth ÷ completion rate, so lower the limit if that exceeds your verdict SLO. Rejected callers receive `Retry-After` computed from the measured completion rate. The other direction matters more in an exam: a depth smaller than the burst sheds students who would have been served a few seconds later, and the answer they get is indistinguishable from an engine failure. A gateway that runs no workers has no way to derive the number from its own core count and refuses to start without it.
 
 ## Repository layout
 
