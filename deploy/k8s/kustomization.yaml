@@ -3,25 +3,35 @@ kind: Kustomization
 
 namespace: aethercode
 
+# This is the manifest a deploy applies: `kubectl apply -k deploy/k8s/`.
+# It renders the Rust engine (gateway and worker Deployments) plus the shared go-judge
+# sandbox they dispatch to. The retired Go engine's own objects live in
+# deploy/k8s-overlays/go-legacy/ so a rollback is still a kustomize apply, not a revert.
 resources:
   - namespace.yaml
-  - configmap.yaml
-  - deployment.yaml
+  - configmap.yaml            # aethercode-exec-config: shared settings, both engines read it
+  - configmap-rs.yaml         # aethercode-exec-rs-config: Rust-only settings
+  - gateway.yaml
+  - worker.yaml
   - service.yaml
   - hpa.yaml
   - pdb.yaml
   - go-judge-configmap.yaml
   - go-judge.yaml
   - networkpolicy.yaml
+  - migrate-networkpolicy.yaml
+
+# exec-postgres.yaml and exec-mysql.yaml are applied on their own; the SQL servers
+# outlive an engine deploy and are not part of this kustomization.
 
 # Secrets are never committed or generated here. Create `aethercode-exec-secrets`
 # out of band (see deploy/SECRETS.md). Local/dev may still use:
 #   kubectl -n aethercode create secret generic aethercode-exec-secrets --from-env-file=deploy/k8s/.env.secret
 
-# Override image tag for a specific release:
-#   kustomize edit set image ghcr.io/stjosephsplacements/aethercode-execution-engine=:v1.2.3
+# Override image tags for a specific release:
+#   kustomize edit set image ghcr.io/stjosephsplacements/aethercode-exec-rs=:v1.2.3
 images:
-  - name: ghcr.io/stjosephsplacements/aethercode-execution-engine
+  - name: ghcr.io/stjosephsplacements/aethercode-exec-rs
     newTag: SET_ME
   - name: ghcr.io/stjosephsplacements/aethercode-go-judge
     newTag: SET_ME

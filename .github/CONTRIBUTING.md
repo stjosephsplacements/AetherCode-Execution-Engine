@@ -140,7 +140,11 @@ git checkout -b hotfix/my-fix
   `AC_TEST_DATABASE_URL` and `AC_TEST_REDIS_ADDR` point the harnesses that honour
   them (ae-db, ae-engine, ae-gateway) at services you already run, which is what
   lets those suites run without Docker; several others still start testcontainers
-  unconditionally, so `cargo test --workspace` needs a daemon either way.
+  unconditionally, so `cargo test --workspace` needs a daemon either way. Every test
+  takes its own Redis database (1..=15, never 0), and the gateway harness only
+  flushes one when `AC_TEST_REDIS_DISPOSABLE` is set: without it the run will not
+  delete keys on a server it cannot prove it owns, so point `AC_TEST_REDIS_ADDR` at
+  a throwaway server and set that variable if you want a clean database per test.
 - **Never run real submissions in a test or in the sandbox from a test.** Expected
   outputs live in the worker, not in the sandbox environment.
 - Add tests for new behavior. `make e2e` exercises the full pipeline but requires

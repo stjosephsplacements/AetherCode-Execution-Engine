@@ -1,32 +1,49 @@
+# Prometheus is admitted on 6060 from namespaces labelled kubernetes.io/metadata.name=monitoring
+# AND pods labelled app.kubernetes.io/name=prometheus. Edit both selectors to match your
+# installation. Kubelet probes are not blocked by NetworkPolicy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: aethercode-exec-network-policy
+  name: aethercode-exec-rs-gateway-network-policy
   namespace: aethercode
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: aethercode-exec
+      app.kubernetes.io/name: aethercode-exec-rs
+      app.kubernetes.io/component: gateway
   policyTypes:
     - Ingress
     - Egress
   ingress:
-    # Allow traffic to gateway HTTP and metrics from inside cluster
+    # Gateway HTTP: same sources as the Go gateway policy
     - from: []
       ports:
         - protocol: TCP
           port: 5100
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
         - protocol: TCP
           port: 6060
   egress:
-    # Allow DNS
-    - to: []
+    # DNS only to the cluster resolver: `to: []` would allow port 53 to any address.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
       ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
           port: 53
-    # Allow go-judge sandbox
     - to:
         - podSelector:
             matchLabels:
@@ -34,7 +51,21 @@ spec:
       ports:
         - protocol: TCP
           port: 5050
-    # PostgreSQL — restrict to the database pod within the namespace
+    # The gateway checks SQL language availability against the execution databases.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exec-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exec-mysql
+      ports:
+        - protocol: TCP
+          port: 3306
     - to:
         - podSelector:
             matchLabels:
@@ -42,7 +73,6 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
-    # Redis — restrict to the Redis pod within the namespace
     - to:
         - podSelector:
             matchLabels:
@@ -50,9 +80,7 @@ spec:
       ports:
         - protocol: TCP
           port: 6379
-    # OIDC issuer (port 443) — restrict per-deployment to the IdP's CIDR range.
-    # Default: allow all 443 egress. Operators should replace 0.0.0.0/0 with the
-    # actual IdP IP range once known.
+    # OIDC issuer / OTLP over TLS; narrow to the IdP's CIDR as in the Go policy.
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -60,10 +88,93 @@ spec:
         - protocol: TCP
           port: 443
 ---
+# Workers take no client traffic: only Prometheus on 6060; egress to DNS, go-judge, Postgres, Redis.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: go-judge-network-policy
+  name: aethercode-exec-rs-worker-network-policy
+  namespace: aethercode
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: aethercode-exec-rs
+      app.kubernetes.io/component: worker
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 6060
+  egress:
+    # DNS only to the cluster resolver: `to: []` would allow port 53 to any address.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: go-judge
+      ports:
+        - protocol: TCP
+          port: 5050
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exec-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exec-mysql
+      ports:
+        - protocol: TCP
+          port: 3306
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+---
+# The sandbox: admits only the Rust engine, and may reach nothing but cluster DNS.
+#
+# The egress half is not optional. These pods run privileged and execute whatever a caller
+# submits, so a policy that lists Ingress alone leaves them free to open any outbound
+# connection the cluster network allows, including Redis, the database and cloud metadata.
+# The Go engine's policy in deploy/k8s-overlays/go-legacy/ carries the same restriction for
+# the rollback path, which is where this one went missing when the Rust engine became the
+# base: nothing renders that overlay on a normal deploy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: go-judge-allow-rust-engine
   namespace: aethercode
 spec:
   podSelector:
@@ -73,17 +184,21 @@ spec:
     - Ingress
     - Egress
   ingress:
-    # Only the execution engine can send sandbox jobs to go-judge
     - from:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: aethercode-exec
+              app.kubernetes.io/name: aethercode-exec-rs
       ports:
         - protocol: TCP
           port: 5050
   egress:
-    # go-judge sandboxed executions should NOT have unrestricted network access
-    - to: []
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
       ports:
         - protocol: UDP
           port: 53
