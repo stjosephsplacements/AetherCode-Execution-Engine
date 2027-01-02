@@ -837,6 +837,7 @@ mod api_key_tests {
         AuthLayer {
             auth: None,
             api_key: Some(Arc::from(key)),
+            api_key_id: None,
             allow_unauthenticated_execution: false,
         }
     }
@@ -845,6 +846,21 @@ mod api_key_tests {
         let mut h = HeaderMap::new();
         h.insert("x-api-key", HeaderValue::from_str(key).unwrap());
         layer.api_key_principal(&h)
+    }
+
+    #[test]
+    fn a_named_key_keeps_its_principal_across_a_rotation() {
+        let before = keyed("0123456789abcdef0123456789abcdef").with_api_key_id("platform-2027-01");
+        let after = keyed("ffffffffffffffffffffffffffffffff").with_api_key_id("platform-2027-01");
+        assert_eq!(
+            with_key(&before, "0123456789abcdef0123456789abcdef"),
+            with_key(&after, "ffffffffffffffffffffffffffffffff"),
+            "the same key id is the same principal after the value rotates"
+        );
+        assert_eq!(
+            with_key(&before, "0123456789abcdef0123456789abcdef").as_deref(),
+            Some("key:platform-2027-01")
+        );
     }
 
     #[test]
