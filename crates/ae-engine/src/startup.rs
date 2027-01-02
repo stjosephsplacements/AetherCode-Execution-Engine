@@ -326,11 +326,15 @@ pub async fn run(s: Settings) -> Result<(), String> {
     let debug = bind_debug(&cfg).await?;
     let stop = http_stop.clone().cancelled_owned();
     let debug_ready = ready.clone();
+    let debug_db = db.clone();
     let debug = tokio::spawn(async move {
-        axum::serve(debug, ae_gateway::metrics_router(debug_ready))
-            .with_graceful_shutdown(stop)
-            .await
-            .map_err(|e| format!("debug server: {e}"))
+        axum::serve(
+            debug,
+            ae_gateway::metrics_router_with_deps(debug_ready, debug_db),
+        )
+        .with_graceful_shutdown(stop)
+        .await
+        .map_err(|e| format!("debug server: {e}"))
     });
 
     // Public HTTP: up for probes now, ready only after pre-warm.

@@ -53,6 +53,7 @@ pub struct Metrics {
     pub poison_messages: IntCounter,
     pub dlq_poison_stream_depth: Gauge,
     pub stage_duration: HistogramVec,
+    pub queue_wait: HistogramVec,
     pub queue_age: GaugeVec,
     pub compile_cache_hits: IntCounter,
     pub compile_cache_l1_hits: IntCounter,
@@ -136,11 +137,19 @@ impl Metrics {
             ))?,
             stage_duration: HistogramVec::new(
                 hopts(
-                    "stage_duration_seconds",
+                    "job_stage_seconds",
                     "Time spent in each stage of processing a job.",
                     STAGE_BUCKETS,
                 ),
                 &["stage"],
+            )?,
+            queue_wait: HistogramVec::new(
+                hopts(
+                    "queue_wait_seconds",
+                    "Time between a submission being accepted and a worker claiming it.",
+                    JOB_BUCKETS,
+                ),
+                &["stream"],
             )?,
             queue_age: GaugeVec::new(
                 opts(
@@ -185,6 +194,7 @@ impl Metrics {
         r.register(Box::new(m.poison_messages.clone()))?;
         r.register(Box::new(m.dlq_poison_stream_depth.clone()))?;
         r.register(Box::new(m.stage_duration.clone()))?;
+        r.register(Box::new(m.queue_wait.clone()))?;
         r.register(Box::new(m.queue_age.clone()))?;
         r.register(Box::new(m.compile_cache_hits.clone()))?;
         r.register(Box::new(m.compile_cache_l1_hits.clone()))?;
@@ -237,6 +247,58 @@ pub fn verdict_label(v: Verdict) -> String {
 /// plus `/livez` (always 200) and `/readyz` (200 while `ready` is set, else 503), so
 /// worker-only pods, which serve no public HTTP, have probe endpoints. Nothing else.
 pub fn metrics_router(ready: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Router {
+    probe_router().route(
+        "/readyz",
+        get(move || {
+            let ready = ready.clone();
+            async move {
+                if ready.load(std::sync::atomic::Ordering::SeqCst) {
+                    (StatusCode::OK, "ok\n").into_response()
+                } else {
+                    (StatusCode::SERVICE_UNAVAILABLE, "not ready\n").into_response()
+                }
+            }
+        }),
+    )
+}
+
+/// [`metrics_router`] whose `/readyz` also requires PostgreSQL to answer, so a worker pod
+/// with an unreachable database leaves the deployment instead of reporting ready.
+///
+/// Redis is not part of it: with Redis down a worker still claims durable jobs from
+/// PostgreSQL, and gating on it would turn a Redis restart into a total outage.
+pub fn metrics_router_with_deps(
+    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    db: ae_db::Db,
+) -> Router {
+    probe_router().route(
+        "/readyz",
+        get(move || {
+            let (ready, db) = (ready.clone(), db.clone());
+            async move {
+                if !ready.load(std::sync::atomic::Ordering::SeqCst) {
+                    return (StatusCode::SERVICE_UNAVAILABLE, "not ready\n").into_response();
+                }
+                let ok = matches!(
+                    tokio::time::timeout(
+                        Duration::from_millis(1500),
+                        sqlx::query("SELECT 1").execute(db.pool()),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
+                if ok {
+                    (StatusCode::OK, "ok\n").into_response()
+                } else {
+                    (StatusCode::SERVICE_UNAVAILABLE, "database unavailable\n").into_response()
+                }
+            }
+        }),
+    )
+}
+
+/// `/metrics` and `/livez`, shared by both probe routers.
+fn probe_router() -> Router {
     Router::new()
         .route(
             "/metrics",
@@ -251,23 +313,14 @@ pub fn metrics_router(ready: std::sync::Arc<std::sync::atomic::AtomicBool>) -> R
             }),
         )
         .route("/livez", get(livez))
-        .route(
-            "/readyz",
-            get(move || async move {
-                if ready.load(std::sync::atomic::Ordering::SeqCst) {
-                    (StatusCode::OK, "ok\n").into_response()
-                } else {
-                    (StatusCode::SERVICE_UNAVAILABLE, "not ready\n").into_response()
-                }
-            }),
-        )
 }
 
 /// Records `ac_http_requests_total` and `ac_http_request_duration_seconds` with the route
-/// label from [`crate::middleware::normalize_path`] (Go's logging middleware).
+/// label from [`crate::middleware::route_label`], so the polling endpoint and the streaming
+/// routes are visible as themselves rather than as `other`.
 pub async fn record_http(req: Request, next: Next) -> Response {
     let method = method_label(req.method()).to_owned();
-    let path = crate::middleware::normalize_path(req.uri().path());
+    let path = crate::middleware::route_label(req.uri().path());
     let start = Instant::now();
     let resp = next.run(req).await;
     let m = metrics();
@@ -351,6 +404,12 @@ impl JobObserver for WorkerMetrics {
             .stage_duration
             .with_label_values(&[stage])
             .observe(elapsed.as_secs_f64());
+    }
+    fn queue_wait(&self, stream: &str, waited: Duration) {
+        metrics()
+            .queue_wait
+            .with_label_values(&[stream])
+            .observe(waited.as_secs_f64());
     }
 }
 

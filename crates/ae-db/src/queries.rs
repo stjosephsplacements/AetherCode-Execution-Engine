@@ -739,6 +739,27 @@ impl Db {
             .await
     }
 
+    /// Returns a running attempt to the queue after a transient failure, so the durable
+    /// dispatcher or the Redis reclaimer hands it to a worker again. False when the attempt is
+    /// no longer ours, is terminal, or has used its attempt budget.
+    ///
+    /// # Errors
+    /// Fails on an invalid ID or a database write error.
+    pub async fn release_execution(&self, sub_id: &str, owner: &str) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE submissions SET status = 'queued', execution_owner = NULL, \
+             execution_lease_until = NULL, updated_at = now() \
+             WHERE id = $1 AND execution_owner = $2 AND status IN ('running', 'compiling') \
+               AND execution_attempts < 5",
+        )
+        .bind(id(sub_id)?)
+        .bind(id(owner)?)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
+    }
+
     /// Records a failed execution, optionally restricted to its claim or the queued state.
     ///
     /// # Errors
