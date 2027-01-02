@@ -21,15 +21,19 @@ from urllib.request import Request, urlopen
 
 BASE = os.environ["AC_LOAD_URL"].rstrip("/")
 KEY = os.environ["AC_LOAD_KEY"]
-CONCURRENCY = int(os.environ.get("AC_LOAD_CONCURRENCY", "120"))
+CONCURRENCY = int(os.environ.get("AC_LOAD_CONCURRENCY", "400"))
 DURATION = float(os.environ.get("AC_LOAD_DURATION", "180"))
 SETTLE = float(os.environ.get("AC_LOAD_SETTLE", "240"))
 HEADERS = {"X-API-Key": KEY, "Content-Type": "application/json"}
 
 # Half the submissions are right and half are wrong, so a verdict that arrives is checkable.
+# C is in the mix on purpose: compilation has its own cache, its own queue and its own failure
+# modes, and a load test that only runs interpreted code never touches any of them.
 CASES = [
-    ('print(6 * 7)', "42", "accepted"),
-    ('print(6 * 7 + 1)', "42", "wrong_answer"),
+    ("python", 'print(6 * 7)', "42", "accepted"),
+    ("python", 'print(6 * 7 + 1)', "42", "wrong_answer"),
+    ("c", '#include <stdio.h>\nint main(void){printf("42\\n");return 0;}', "42", "accepted"),
+    ("c", '#include <stdio.h>\nint main(void){printf("41\\n");return 0;}', "42", "wrong_answer"),
 ]
 
 lock = threading.Lock()
@@ -72,9 +76,9 @@ def worker(index, deadline):
     global client_errors, submitted
     n = index
     while not stop.is_set() and time.time() < deadline:
-        source, expected, want = CASES[n % len(CASES)]
+        language, source, expected, want = CASES[n % len(CASES)]
         n += 1
-        body = {"language": "python", "source_code": source,
+        body = {"language": language, "source_code": source,
                 "tests": [{"input": "", "expected_output": expected}]}
         created = submit_with_retry(body, deadline)
         if created is None:
@@ -136,7 +140,8 @@ def main():
     drain(time.time() + SETTLE)
 
     summary = {
-        "concurrency": CONCURRENCY,
+        "concurrency_requested": CONCURRENCY,
+        "languages": sorted({case[0] for case in CASES}),
         "submitted": submitted,
         "verdicts": counts,
         "mismatched_count": len(mismatched),

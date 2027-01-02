@@ -3,7 +3,7 @@
 set -euo pipefail
 engine_image=${1:?Pass the engine image tag}
 judge_image=${2:?Pass the judge image tag}
-concurrency=${3:-120}
+concurrency=${3:-400}
 duration=${4:-180}
 # shellcheck source=scripts/e2e/fixture.sh
 . "$(dirname "$0")/fixture.sh"
@@ -16,9 +16,15 @@ export AC_LOAD_CONCURRENCY="$concurrency" AC_LOAD_DURATION="$duration"
 # are in flight when each service disappears.
 python3 scripts/e2e/load.py > load.out 2>&1 &
 driver=$!
-sleep $((duration / 3))
+# Three incidents, spaced so submissions are always in flight when one lands: the cache, then
+# the sandbox, then the database. The sandbox kill is the one that exercises tonight's change,
+# where a transient sandbox failure requeues the submission instead of failing it.
+sleep $((duration / 4))
 echo "restarting redis" >&2
 docker restart "$fixture-redis" >/dev/null
+sleep $((duration / 6))
+echo "restarting go-judge" >&2
+docker restart "$fixture-judge" >/dev/null
 sleep $((duration / 6))
 echo "restarting postgres" >&2
 docker restart "$fixture-pg" >/dev/null
