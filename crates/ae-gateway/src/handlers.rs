@@ -915,6 +915,15 @@ async fn execute_traced(
                 },
             );
         }
+        Err(ae_db::Error::IdempotencyConflict) => {
+            // The key is held by a row this caller cannot see: a submission written before the
+            // principal existed, or by the Go engine. Telling them "internal error" would send
+            // them looking for a bug during an exam.
+            return json_error(
+                StatusCode::CONFLICT,
+                "idempotency key already used by a submission this credential cannot read",
+            );
+        }
         Err(ae_db::Error::QueueCapacity) => {
             return Shed {
                 retry_after: Duration::from_secs(10),

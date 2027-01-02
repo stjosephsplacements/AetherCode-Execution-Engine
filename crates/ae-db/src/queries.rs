@@ -160,7 +160,7 @@ impl Db {
         s: &Submission,
         principal: Option<&str>,
     ) -> Result<(String, bool)> {
-        let inserted: Option<String> = sqlx::query_scalar(INSERT_IDEMPOTENT)
+        let inserted = sqlx::query_scalar(INSERT_IDEMPOTENT)
             .bind(id(&s.id)?)
             .bind(id(&s.tenant_id)?)
             .bind(opt_id(s.user_id.as_deref())?)
@@ -170,20 +170,35 @@ impl Db {
             .bind(wire(s.status)?)
             .bind(principal)
             .fetch_optional(&mut *conn)
-            .await?;
+            .await;
+        let inserted: Option<String> = match inserted {
+            Ok(v) => v,
+            // A row written before migration 016, or by the Go engine which has no principal,
+            // still occupies the old `(tenant, user_id, key)` index. `ON CONFLICT` names the new
+            // index, so that collision arrives as a unique violation instead of a dedupe hit.
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("23505") => None,
+            Err(e) => return Err(e.into()),
+        };
         if let Some(new_id) = inserted {
             return Ok((new_id, true));
         }
-        let existing: String = sqlx::query_scalar(
+        // Either the new scope already holds this key, or an older row holds it under the user
+        // scope. Both are the caller's own retry; a row this caller cannot see is a conflict,
+        // not an internal error.
+        let existing: Option<String> = sqlx::query_scalar(
             "SELECT id::text FROM submissions \
-             WHERE tenant_id = $1 AND principal_id = $2 AND idempotency_key = $3",
+             WHERE tenant_id = $1 AND idempotency_key = $3 \
+               AND (principal_id = $2 OR ($4::uuid IS NOT NULL AND user_id = $4))",
         )
         .bind(id(&s.tenant_id)?)
         .bind(principal)
         .bind(&s.idempotency_key)
-        .fetch_one(conn)
+        .bind(opt_id(s.user_id.as_deref())?)
+        .fetch_optional(conn)
         .await?;
-        Ok((existing, false))
+        existing
+            .map(|id| (id, false))
+            .ok_or(Error::IdempotencyConflict)
     }
 
     /// Commits the submission, executable input, and stream credential together.

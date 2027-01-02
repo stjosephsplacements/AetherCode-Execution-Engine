@@ -53,15 +53,16 @@ pub async fn stream(
     } else {
         let token = query.get("stream_token").map_or("", String::as_str);
         let principal = st.auth.api_key_principal(req.headers());
+        // Bounded like the identity lookup above: a stalled database must not hold a stream
+        // open, and a timeout counts as no match so the stream token still gets checked.
         let owned_by_key = match &principal {
             Some(p) => {
-                st.db
-                    .submission_principal(&job_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(p.as_str())
+                let found = tokio::time::timeout(
+                    LOOKUP_TIMEOUT,
+                    st.db.submission_principal(&job_id),
+                )
+                .await;
+                matches!(found, Ok(Ok(Some(ref stored))) if stored == p)
             }
             None => false,
         };
