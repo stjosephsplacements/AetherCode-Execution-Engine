@@ -916,8 +916,10 @@ async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
         .send()
         .await
         .unwrap();
-    assert_eq!(r.status(), 200);
-    let v: Value = r.json().await.unwrap();
+    let status = r.status();
+    let body = r.text().await.unwrap();
+    assert_eq!(status, 200, "reading with the key alone returned {status}: {body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["job_id"], id);
 
     // A deployment configures one key, so a different one is not a second principal: it is
