@@ -227,3 +227,21 @@ print("hello")
 args = ["/usr/bin/python3", "/w/main.py"]
 env = ["PATH=/usr/bin:/bin"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }
+
+[languages.typescript]
+name = "TypeScript"
+version = "26.15.1"
+support = "Node 26 Active LTS; Node strips types itself, with transform enabled for enums and namespaces"
+image_ref = "node:26.15.1-trixie-slim"
+image_file = "docker/go-judge/Dockerfile"
+compiler = ["/usr/bin/node", "--version"]
+parallelism = 8
+placement = { source = "/w/main.ts" }
+hello = '''
+const s: string = "hello";
+console.log(s);
+'''
+[languages.typescript.execute_cmd]
+args = ["/usr/bin/node", "--no-warnings", "--experimental-transform-types", "/w/main.ts"]
+env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
+limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }

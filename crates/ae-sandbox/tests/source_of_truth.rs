@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Seven submission languages and two SQL databases, nothing else.
-const PRODUCT: [&str; 9] = [
+const PRODUCT: [&str; 10] = [
     "c",
     "cpp",
     "csharp",
@@ -24,6 +24,7 @@ const PRODUCT: [&str; 9] = [
     "mysql",
     "postgres",
     "python",
+    "typescript",
 ];
 
 /// Base images that are not toolchains: the sandbox itself and its base.
