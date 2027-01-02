@@ -56,6 +56,7 @@ var deniedEnvKeys = map[string]bool{
 	"GOMEMLIMIT":     true,
 	"GOMAXPROCS":     true,
 	"GOTRACEBACK":    true,
+	"GOROOT":         true, // go toolchain root; no language sets it, so a caller must not either
 }
 
 // reservedEnvKeys are the keys the engine itself sets for any language

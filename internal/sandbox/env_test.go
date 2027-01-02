@@ -47,7 +47,7 @@ func TestValidateEnv(t *testing.T) {
 		"RUBYOPT", "RUBYLIB", "PHPRC", "PHP_INI_SCAN_DIR",
 		"BASH_ENV", "BASHOPTS", "ENV", "SHELLOPTS", "PS4",
 		"GODEBUG", "GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK",
-		"PATH", "HOME", "GOROOT", "KOTLIN_HOME",
+		"PATH", "HOME", "GOROOT", "GOCACHE",
 	} {
 		tests = append(tests, envCase{k, []string{k + "=/w/x"}, true})
 	}

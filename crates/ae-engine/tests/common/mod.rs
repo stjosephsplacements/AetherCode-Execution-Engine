@@ -61,14 +61,65 @@ where
 }
 
 pub struct Infra {
-    pub _pg: ContainerAsync<Postgres>,
-    pub _redis: ContainerAsync<Redis>,
+    pub _pg: Option<ContainerAsync<Postgres>>,
+    pub _redis: Option<ContainerAsync<Redis>>,
     pub db_url: String,
     pub redis_addr: String,
+    pub redis_db: usize,
+}
+
+/// Each `infra()` takes its own Redis logical database, so tests that share one external
+/// Redis cannot see each other's streams and keys.
+static REDIS_DB_NEXT: AtomicUsize = AtomicUsize::new(1);
+
+/// When `AC_TEST_DATABASE_URL` points at an already running PostgreSQL, give every test its
+/// own scratch database. Roles are cluster-global, so drop the previous scratch databases and
+/// the fixture roles a test creates; that also keeps the suite re-runnable against one server.
+async fn scratch_database(base: &str) -> String {
+    use sqlx::{Connection, Row};
+    let mut conn = sqlx::PgConnection::connect(base)
+        .await
+        .expect("connect to AC_TEST_DATABASE_URL");
+
+    let stale: Vec<String> =
+        sqlx::query("SELECT datname FROM pg_database WHERE datname LIKE 'ac_test_%'")
+            .fetch_all(&mut conn)
+            .await
+            .expect("list scratch databases")
+            .iter()
+            .map(|r| r.get::<String, _>(0))
+            .collect();
+    for db in stale {
+        let drop = format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(drop.as_str()))
+            .execute(&mut conn)
+            .await
+            .expect("drop stale scratch database");
+    }
+    sqlx::raw_sql(
+        "DROP ROLE IF EXISTS gate; DROP ROLE IF EXISTS work; DROP ROLE IF EXISTS caller;",
+    )
+    .execute(&mut conn)
+    .await
+    .expect("drop stale fixture roles");
+
+    let name = format!("ac_test_{}", uuid::Uuid::new_v4().simple());
+    let create = format!("CREATE DATABASE {name}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(create.as_str()))
+        .execute(&mut conn)
+        .await
+        .expect("create scratch database");
+    let split = base.rfind('?').unwrap_or(base.len());
+    let (head, tail) = base.split_at(split);
+    let idx = head.rfind('/').expect("database url needs a path");
+    format!("{}/{}{}", &head[..idx], name, tail)
 }
 
 pub async fn infra() -> Infra {
     let pg = async {
+        if let Ok(url) = std::env::var("AC_TEST_DATABASE_URL") {
+            return (None, scratch_database(&url).await);
+        }
         let c = Postgres::default()
             .with_user("aethercode")
             .with_password("aethercode")
@@ -79,25 +130,31 @@ pub async fn infra() -> Infra {
             .expect("start postgres:18 (is docker running?)");
         let port = c.get_host_port_ipv4(5432).await.unwrap();
         (
-            c,
+            Some(c),
             format!("postgres://aethercode:aethercode@127.0.0.1:{port}/aethercode_test"),
         )
     };
     let redis = async {
+        if let Ok(addr) = std::env::var("AC_TEST_REDIS_ADDR") {
+            return (None, addr);
+        }
         let c = Redis::default()
             .with_tag("7")
             .start()
             .await
             .expect("start redis:7");
         let port = c.get_host_port_ipv4(6379).await.unwrap();
-        (c, format!("127.0.0.1:{port}"))
+        (Some(c), format!("127.0.0.1:{port}"))
     };
     let ((pg, db_url), (rc, redis_addr)) = tokio::join!(pg, redis);
+    // 1..=15; Redis reserves 0 for the default database.
+    let redis_db = REDIS_DB_NEXT.fetch_add(1, Ordering::SeqCst) % 15 + 1;
     Infra {
         _pg: pg,
         _redis: rc,
         db_url,
         redis_addr,
+        redis_db,
     }
 }
 
@@ -106,12 +163,13 @@ impl Infra {
         ae_core::Config::from_map(&HashMap::from([
             ("AC_DATABASE_URL".to_owned(), self.db_url.clone()),
             ("AC_REDIS_ADDR".to_owned(), self.redis_addr.clone()),
+            ("AC_REDIS_DB".to_owned(), self.redis_db.to_string()),
         ]))
         .unwrap()
     }
 
     pub async fn redis(&self) -> redis::aio::ConnectionManager {
-        redis::Client::open(format!("redis://{}/", self.redis_addr))
+        redis::Client::open(format!("redis://{}/{}", self.redis_addr, self.redis_db))
             .unwrap()
             .get_connection_manager()
             .await
@@ -241,6 +299,7 @@ pub fn spawn_engine(infra: &Infra, o: &EngineOpts<'_>) -> Engine {
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("AC_DATABASE_URL", &infra.db_url)
         .env("AC_REDIS_ADDR", &infra.redis_addr)
+        .env("AC_REDIS_DB", infra.redis_db.to_string())
         .env("AC_JUDGE_URL", o.judge_url)
         .env("AC_GATEWAY_ADDR", format!("127.0.0.1:{port}"))
         .env("AC_DEBUG_PORT", debug_port.to_string())

@@ -10,6 +10,7 @@ package sandbox
 var Languages = map[string]LangConfig{
 	"c": {
 		Compiled:    true,
+		ProbeArgs:   []string{"/usr/bin/gcc", "--version"},
 		CompileArgs: []string{"/usr/bin/gcc", "-o", "/w/a.out", "/w/main.c", "-O2", "-pipe", "-lm"},
 		CompileEnv:  []string{"PATH=/usr/bin:/bin"},
 		CompileCPU:  10_000_000_000,
@@ -25,6 +26,7 @@ var Languages = map[string]LangConfig{
 	},
 	"cpp": {
 		Compiled:    true,
+		ProbeArgs:   []string{"/usr/bin/g++", "--version"},
 		CompileArgs: []string{"/usr/bin/g++", "-o", "/w/a.out", "/w/main.cpp", "-O2", "-pipe", "-std=c++23"},
 		CompileEnv:  []string{"PATH=/usr/bin:/bin"},
 		CompileCPU:  10_000_000_000,
@@ -40,6 +42,7 @@ var Languages = map[string]LangConfig{
 	},
 	"csharp": {
 		Compiled:    true,
+		ProbeArgs:   []string{"/usr/bin/dotnet", "--list-runtimes"},
 		CompileArgs: []string{"/usr/bin/dotnet", "/usr/local/dotnet/csc/csc.dll", "-nologo", "-nostdlib+", "@/usr/local/lib/csc.rsp", "-target:exe", "-out:/w/main.dll", "/w/Main.cs"},
 		CompileEnv:  []string{"PATH=/usr/bin:/bin", "HOME=/tmp", "DOTNET_ROOT=/usr/local/dotnet", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1", "DOTNET_EnableDiagnostics=0"},
 		CompileCPU:  20_000_000_000,
@@ -56,6 +59,7 @@ var Languages = map[string]LangConfig{
 	},
 	"go": {
 		Compiled:    true,
+		ProbeArgs:   []string{"/usr/bin/go", "version"},
 		CompileArgs: []string{"/usr/bin/go", "build", "-ldflags=-s -w", "-o", "/w/main", "/w/main.go"},
 		CompileEnv:  []string{"PATH=/usr/bin:/bin", "HOME=/tmp", "GOCACHE=/tmp/go-cache", "GOMAXPROCS=4"},
 		CompileCPU:  60_000_000_000,
@@ -71,6 +75,7 @@ var Languages = map[string]LangConfig{
 	},
 	"java": {
 		Compiled:    true,
+		ProbeArgs:   []string{"/usr/bin/javac", "--version"},
 		CompileArgs: []string{"/bin/sh", "-c", "/usr/bin/javac -J-XX:TieredStopAtLevel=1 -J-XX:+UseSerialGC -J-Xshare:auto -d /w/classes \"$@\" /w/Main.java && exec /usr/local/jdk/bin/jar -J-Djava.io.tmpdir=/w -J-XX:TieredStopAtLevel=1 -J-XX:+UseSerialGC -J-Xshare:auto --create --no-compress --file=/w/main.jar -C /w/classes .", "javac"},
 		CompileEnv:  []string{"PATH=/usr/bin:/bin", "JAVA_HOME=/usr/local/jdk"},
 		CompileCPU:  15_000_000_000,
@@ -87,6 +92,7 @@ var Languages = map[string]LangConfig{
 	},
 	"javascript": {
 		Compiled:   false,
+		ProbeArgs:  []string{"/usr/bin/node", "--version"},
 		SourcePath: "/w/main.js",
 		RunArgs:    []string{"/usr/bin/node", "/w/main.js"},
 		RunEnv:     []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
@@ -96,6 +102,7 @@ var Languages = map[string]LangConfig{
 	},
 	"mysql": {
 		Compiled:      false,
+		ProbeArgs:     []string{"/bin/true"},
 		RunArgs:       []string{"/bin/true"},
 		RunEnv:        []string{"PATH=/usr/bin:/bin"},
 		RunCPU:        2_000_000_000,
@@ -105,6 +112,7 @@ var Languages = map[string]LangConfig{
 	},
 	"postgres": {
 		Compiled:      false,
+		ProbeArgs:     []string{"/bin/true"},
 		RunArgs:       []string{"/bin/true"},
 		RunEnv:        []string{"PATH=/usr/bin:/bin"},
 		RunCPU:        2_000_000_000,
@@ -114,6 +122,7 @@ var Languages = map[string]LangConfig{
 	},
 	"python": {
 		Compiled:   false,
+		ProbeArgs:  []string{"/usr/bin/python3", "--version"},
 		SourcePath: "/w/main.py",
 		RunArgs:    []string{"/usr/bin/python3", "/w/main.py"},
 		RunEnv:     []string{"PATH=/usr/bin:/bin"},

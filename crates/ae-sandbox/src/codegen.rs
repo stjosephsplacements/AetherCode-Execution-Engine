@@ -96,7 +96,7 @@ pub fn go_table(langs: &Languages) -> String {
          // table and that one cannot disagree without the source-of-truth test failing.\n\n\
          package sandbox\n\n\
          // Languages is the table the Go engine executes, keyed by language id.\n\
-         var Languages = map[string]LangConfig{{\n",
+         var Languages = map[string]LangConfig{\n",
     );
     for (_, l) in langs.iter() {
         s.push_str(&format!("\t{}: {{\n", go_quote(&l.id)));
@@ -104,6 +104,9 @@ pub fn go_table(langs: &Languages) -> String {
             "Compiled",
             if l.is_compiled() { "true" } else { "false" }.to_owned(),
         )];
+        if !l.compiler.is_empty() {
+            fields.push(("ProbeArgs", go_strings(&l.compiler)));
+        }
         if let Some(c) = &l.compile {
             fields.push(("CompileArgs", go_strings(&c.args)));
             if !c.defaults.is_empty() {

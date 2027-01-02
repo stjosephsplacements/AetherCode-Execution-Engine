@@ -66,7 +66,11 @@ func ClockLimit(cpu uint64) uint64 {
 }
 
 type LangConfig struct {
-	Compiled    bool
+	Compiled bool
+	// ProbeArgs is the command the startup availability probe runs for this
+	// language. It is not always the compile command: java compiles through a
+	// shell wrapper, so probing CompileArgs[0] would test /bin/sh instead of javac.
+	ProbeArgs   []string
 	CompileArgs []string
 	// CompileDefaults are flags appended after CompileArgs unless a caller
 	// flag has the same name (the text before '='), which then replaces it.
