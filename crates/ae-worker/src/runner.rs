@@ -187,25 +187,9 @@ fn charge(s: &str, budget: &mut usize) -> (String, bool) {
 /// and what the platform relies on) carries the whole output plus 256-byte previews up to
 /// [`EVENT_OUTPUT_MAX_BYTES`], `preview` only the previews, `none` no output text at all.
 ///
-/// Output past the budget is cut, and a test whose output was cut is reported as
-/// `output_limit` with `output_truncated: true` rather than as a compared verdict: the
-/// caller grades from this text, so a silently shortened stdout would read as a wrong answer.
-/// The per-test verdicts as they are persisted: a test whose output had to be cut is
-/// `output_limit`, the same verdict the event and webhook carry.
-pub fn final_results(results: &[TestResult], event_results: &[Value]) -> Vec<TestResult> {
-    results
-        .iter()
-        .zip(event_results)
-        .map(|(r, e)| {
-            let mut r = r.clone();
-            if e.get("output_truncated").and_then(Value::as_bool) == Some(true) {
-                r.verdict = Verdict::OutputLimit;
-            }
-            r
-        })
-        .collect()
-}
-
+/// Output past the budget is cut and the entry is flagged `output_truncated: true`. The
+/// verdict stays the one the comparison produced: truncation is a property of what the event
+/// could carry, not of what was compared, so it is a separate fact, never a verdict.
 pub fn verdict_results_for(results: &[TestResult], mode: &str) -> Vec<Value> {
     let full = mode != "none" && mode != "preview";
     let mut budget = EVENT_OUTPUT_MAX_BYTES;
@@ -240,7 +224,6 @@ pub fn verdict_results_for(results: &[TestResult], mode: &str) -> Vec<Value> {
                     m.insert("stderr".into(), stderr.into());
                     if cut_out || cut_err {
                         m.insert("output_truncated".into(), true.into());
-                        m.insert("verdict".into(), json!(Verdict::OutputLimit));
                     }
                 }
             }
