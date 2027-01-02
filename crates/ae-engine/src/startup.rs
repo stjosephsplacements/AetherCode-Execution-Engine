@@ -204,6 +204,21 @@ pub async fn run(s: Settings) -> Result<(), String> {
         log_format = %cfg.log_format,
         "aethercode-exec starting"
     );
+    // Settings the Go engine has and this one does not use. Saying so once at boot beats an
+    // operator tuning one of them and seeing nothing happen.
+    for key in [
+        "AC_TEST_PARALLELISM",
+        "AC_REDIS_POOL_SIZE",
+        "AC_REDIS_MIN_IDLE_CONNS",
+    ] {
+        if std::env::var(key).is_ok_and(|v| !v.is_empty()) {
+            tracing::warn!(
+                setting = key,
+                "setting has no effect in the Rust engine; it is accepted for compatibility \
+                 with the Go engine's environment"
+            );
+        }
+    }
     // `token`: the signal; stops startup, readiness and consumption. `http_stop`: closes
     // the listeners, only after the workers have drained.
     let token = CancellationToken::new();

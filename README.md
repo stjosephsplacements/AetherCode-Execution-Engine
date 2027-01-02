@@ -342,11 +342,12 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_REDIS_PASSWORD` | _(empty)_ | Redis password, when the server requires one |
 | `AC_JUDGE_URL` | `http://127.0.0.1:5050` | go-judge sandbox REST API endpoint |
 | `AC_JUDGE_TOKEN` | *(Required)* | Secret bearer token authenticating requests to go-judge |
-| `AC_WORKER_COUNT` | `8` | Total concurrent worker execution goroutines |
+| `AC_WORKERS` | `0` (a quarter of the cores, minimum 1) | Concurrency budget per worker pod. The Rust engine reads this; `AC_WORKER_COUNT` is the Go engine's name for the same budget and is used as the fallback when this is unset |
+| `AC_WORKER_COUNT` | `8` | Total concurrent worker execution goroutines (Go engine). The Rust engine accepts it as the fallback for `AC_WORKERS` |
 | `AC_JOB_TIMEOUT` | `90s` | Maximum default execution budget per submission |
 | `AC_LOG_LEVEL` | `info` | Logging verbosity: `debug`, `info`, `warn`, `error` |
 | `AC_LOG_FORMAT` | `json` | Logging format: `json` (production), `text` (development), `gcp` (Google Cloud Logging keys `severity`/`message`), or `cloudwatch` (AWS keys `level`/`message`/`timestamp`) |
-| `AC_AUTH_ENABLED` | `false` | Enable Zitadel OIDC JWT token verification |
+| `AC_AUTH_ENABLED` | `true` | Enable Zitadel OIDC JWT token verification. With it on, the gateway refuses to start unless `AC_OIDC_ISSUER`, `AC_OIDC_JWKS_URL` and `AC_OIDC_AUDIENCE` are set; `AC_ALLOW_UNAUTH` does not bypass that. For an anonymous local run set this to `false` **and** either `AC_ALLOW_UNAUTH=true` or a 24+ character `AC_API_KEY`, which is what the disabled path requires |
 | `AC_DB_SEPARATE_ROLES` | `false` | Rust split deployments require the migration Job and restricted runtime logins when enabled |
 | `AC_FAIR_QUEUE_MAX_UNITS` | `0` | Rust per-tier outstanding work budget in estimated 100 ms CPU units. A zero value uses Redis dispatch |
 | `AC_OIDC_ISSUER` | `https://sso.example.com` | Expected OIDC identity issuer URL |
@@ -356,7 +357,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_RATE_LIMIT_BURST` | `10` | Maximum token burst capacity per user |
 | `AC_RATE_LIMIT_UNAUTH_PER_MINUTE` | `0` | Per-IP rate limit for unauthenticated callers (0 disables) |
 | `AC_RATE_LIMIT_UNAUTH_BURST` | `5` | Burst allowance for unauthenticated IP calls |
-| `AC_ADMISSION_MAX_QUEUE_DEPTH` | `5000` | Stream depth ceiling beyond which new jobs are rejected with 429 |
+| `AC_ADMISSION_MAX_QUEUE_DEPTH` | `0` (workers × 2) | Stream depth ceiling beyond which new jobs are rejected with 429. `0` means twice the effective worker count |
 | `AC_SUBMIT_WEIGHT` | `3` | Fair queuing weight of submit queue relative to run queue |
 | `AC_CORS_ALLOWED_ORIGINS` | *(Empty, disabled)* | Comma-delimited list of accepted browser origins |
 | `AC_STREAM_NAME` | `ac:submissions` | Legacy single-stream fallback key |
@@ -364,7 +365,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_RUN_STREAM` | `ac:submissions:run` | Redis stream key for run jobs |
 | `AC_CONSUMER_GROUP` | `workers` | Redis Stream consumer group name |
 | `AC_TEST_PARALLELISM` | `4` | Concurrency factor for batched test case runs |
-| `AC_COMPILE_CACHE_TTL` | `60s` | In-memory compilation artifact cache expiration |
+| `AC_COMPILE_CACHE_TTL` | `300s` | In-memory compilation artifact cache expiration |
 | `AC_BLOCK_READ_TIMEOUT` | `500ms` | Timeout for blocking reads on empty streams |
 | `AC_GOGC` | `200` | Garbage collection target percentage for Go runtime |
 | `AC_SANDBOX_STDOUT_MAX_BYTES` | `8388608` (8 MB) | Maximum standard output captured per test |

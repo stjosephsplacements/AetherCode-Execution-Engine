@@ -15,6 +15,8 @@ pub struct Config {
     pub redis_db: u32,
     pub judge_url: String,
     pub judge_token: String,
+    /// `AC_WORKER_COUNT`: the Go engine's name for the worker budget. Kept for the shared
+    /// configmap; `workers` is what the engine runs with.
     pub worker_count: usize,
     pub db_max_conns: usize,
     pub redis_pool: usize,
@@ -69,7 +71,8 @@ pub struct Config {
     /// AES-256-GCM key (64 hex chars) for webhook secrets.
     pub webhook_master_key: Option<Vec<u8>>,
 
-    /// `AC_WORKERS`: 0 means auto, see [`Config::effective_workers`].
+    /// `AC_WORKERS`, or the Go engine's `AC_WORKER_COUNT` as a fallback: 0 means auto, see
+    /// [`Config::effective_workers`].
     pub workers: usize,
     pub compile_cache_max_mb: u64,
     pub prewarm: usize,
@@ -95,6 +98,15 @@ impl Config {
 
     pub fn from_map(m: &HashMap<String, String>) -> Result<Self, ConfigError> {
         let s = |k: &'static str, d: &str| get(m, k).map_or_else(|| d.to_owned(), str::to_owned);
+        // `AC_WORKER_COUNT` is the Go engine's name for the same budget and the shared
+        // configmap still sets it. Presence decides, not value: an explicit `AC_WORKERS=0`
+        // means automatic sizing, and treating it as absent would let an inherited
+        // `AC_WORKER_COUNT` silently override that.
+        let workers = if m.contains_key("AC_WORKERS") {
+            num::<usize>(m, "AC_WORKERS", 0)?
+        } else {
+            num(m, "AC_WORKER_COUNT", 0)?
+        };
         let cfg = Self {
             gateway_addr: s("AC_GATEWAY_ADDR", "127.0.0.1:5100"),
             database_url: s(
@@ -160,7 +172,7 @@ impl Config {
 
             webhook_master_key: hex_key(m, "AC_WEBHOOK_MASTER_KEY", 32)?,
 
-            workers: num(m, "AC_WORKERS", 0)?,
+            workers,
             compile_cache_max_mb: num(m, "AC_COMPILE_CACHE_MAX_MB", 1024)?,
             prewarm: num(m, "AC_PREWARM", 16)?,
             role: s("AC_ROLE", "all"),
@@ -451,6 +463,24 @@ mod tests {
         assert!(Config::from_map(&map(&[("AC_WORKER_COUNT", "x")])).is_err());
         assert!(Config::from_map(&map(&[("AC_ALLOW_UNAUTH", "maybe")])).is_err());
         assert!(Config::from_map(&map(&[("AC_WEBHOOK_MASTER_KEY", "abcd")])).is_err());
+    }
+
+    #[test]
+    fn worker_count_is_the_legacy_alias_for_workers() {
+        let c = Config::from_map(&map(&[("AC_WORKER_COUNT", "12")])).unwrap();
+        assert_eq!(
+            c.workers, 12,
+            "the Go engine's variable still sets the budget"
+        );
+        let c = Config::from_map(&map(&[("AC_WORKER_COUNT", "12"), ("AC_WORKERS", "3")])).unwrap();
+        assert_eq!(c.workers, 3, "AC_WORKERS wins when both are set");
+        // An explicit zero means automatic sizing and must not be read as absent: a shared
+        // configmap sets AC_WORKER_COUNT, and inheriting it here would override the
+        // operator's deliberate auto.
+        let c = Config::from_map(&map(&[("AC_WORKER_COUNT", "16"), ("AC_WORKERS", "0")])).unwrap();
+        assert_eq!(c.workers, 0, "AC_WORKERS=0 keeps automatic sizing");
+        let cores = std::thread::available_parallelism().unwrap().get();
+        assert_eq!(c.effective_workers(), (cores / 4).max(1));
     }
 
     #[test]
