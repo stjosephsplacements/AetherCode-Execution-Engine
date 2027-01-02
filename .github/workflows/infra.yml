@@ -110,8 +110,9 @@ jobs:
           format: sarif
           output-file: kube-linter.sarif
           # Pinning the action does not pin the binary it downloads: the input
-          # defaults to `latest`, so the gate would change under us.
-          version: 0.8.3
+          # defaults to `latest`, so the gate would change under us. The tag carries a
+          # `v`; without it the action asks for /releases/tags/0.8.3 and gets a 404.
+          version: v0.8.3
 
       - name: Upload kube-linter SARIF
         if: always() && hashFiles('kube-linter.sarif') != ''
