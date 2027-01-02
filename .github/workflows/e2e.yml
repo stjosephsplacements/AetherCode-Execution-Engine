@@ -40,3 +40,22 @@ jobs:
 
       - name: Run the verdict matrix
         run: bash scripts/e2e/run.sh aethercode-exec:e2e aethercode-go-judge:e2e
+
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the engine image
+        run: docker build -f Dockerfile.rs --build-arg COMMIT_SHA="$GITHUB_SHA" -t aethercode-exec:e2e .
+
+      - name: Build the judge image
+        run: docker build -t aethercode-go-judge:e2e docker/go-judge
+
+      - name: Load at exam concurrency with redis and postgres restarted mid-run
+        run: bash scripts/e2e/load.sh aethercode-exec:e2e aethercode-go-judge:e2e 120 180
