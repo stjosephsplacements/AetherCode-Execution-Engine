@@ -5,6 +5,9 @@ metadata:
   namespace: aethercode
 spec:
   minAvailable: 1
+  # Evict unhealthy pods regardless of minAvailable, so a pod stuck in a bad state
+  # cannot block a node drain forever.
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels:
       app.kubernetes.io/name: aethercode-exec-rs
@@ -17,6 +20,9 @@ metadata:
   namespace: aethercode
 spec:
   minAvailable: 1
+  # Evict unhealthy pods regardless of minAvailable, so a pod stuck in a bad state
+  # cannot block a node drain forever.
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels:
       app.kubernetes.io/name: aethercode-exec-rs

@@ -86,7 +86,7 @@ jobs:
       - name: Migration chain applies to a fresh database, then re-applies cleanly
         run: |
           set -euo pipefail
-          expected="$(ls migrations/*.sql | wc -l)"
+          expected="$(find migrations -maxdepth 1 -name '*.sql' | wc -l)"
           echo "migrations on disk: ${expected}"
 
           psql_() {
