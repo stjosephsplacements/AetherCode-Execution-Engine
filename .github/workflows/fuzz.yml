@@ -53,20 +53,24 @@ jobs:
           FUZZTIME: ${{ github.event_name == 'pull_request' && '20s' || '90s' }}
         run: |
           set -euo pipefail
-          mapfile -t targets < <(grep -rhoE '^func (Fuzz[A-Za-z0-9_]+)' --include='*_test.go' . \
-            | awk '{print $2}' | sort -u)
-          if [ "${#targets[@]}" -eq 0 ]; then
+          # Pairs, not bare function names: two packages may define a fuzz target with the
+          # same name, and deduplicating on the name alone would quietly run one of them.
+          mapfile -t pairs < <(
+            grep -rlE '^func Fuzz[A-Za-z0-9_]+\(f \*testing\.F\)' --include='*_test.go' . \
+              | while read -r file; do
+                  pkg=$(dirname "$file")
+                  grep -oE '^func Fuzz[A-Za-z0-9_]+' "$file" \
+                    | awk -v pkg="$pkg" '{print pkg "|" $2}'
+                done | sort -u
+          )
+          if [ "${#pairs[@]}" -eq 0 ]; then
             echo "::error::no fuzz targets found; the discovery step is broken"
             exit 1
           fi
-          echo "targets: ${targets[*]}"
-          for target in "${targets[@]}"; do
-            file=$(grep -rlE "^func ${target}\(" --include='*_test.go' . | head -1)
-            if [ -z "$file" ]; then
-              echo "::error::${target} was discovered but its file was not found"
-              exit 1
-            fi
-            pkg=$(dirname "$file")
+          printf 'targets: %s\n' "${pairs[*]}"
+          for pair in "${pairs[@]}"; do
+            pkg=${pair%%|*}
+            target=${pair#*|}
             echo "::group::${target} (${pkg}, ${FUZZTIME})"
             go test -run '^$' -fuzz="^${target}\$" -fuzztime="${FUZZTIME}" "$pkg"
             echo "::endgroup::"
