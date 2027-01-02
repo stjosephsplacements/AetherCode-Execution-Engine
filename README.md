@@ -347,7 +347,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_JOB_TIMEOUT` | `90s` | Maximum default execution budget per submission |
 | `AC_LOG_LEVEL` | `info` | Logging verbosity: `debug`, `info`, `warn`, `error` |
 | `AC_LOG_FORMAT` | `json` | Logging format: `json` (production), `text` (development), `gcp` (Google Cloud Logging keys `severity`/`message`), or `cloudwatch` (AWS keys `level`/`message`/`timestamp`) |
-| `AC_AUTH_ENABLED` | `true` | Enable Zitadel OIDC JWT token verification. On by default, and with it on the process refuses to start unless `AC_OIDC_ISSUER`, `AC_OIDC_JWKS_URL` and `AC_OIDC_AUDIENCE` are set (or `AC_ALLOW_UNAUTH=true` for a local run), so set this to `false` explicitly for a dev instance |
+| `AC_AUTH_ENABLED` | `true` | Enable Zitadel OIDC JWT token verification. With it on, the gateway refuses to start unless `AC_OIDC_ISSUER`, `AC_OIDC_JWKS_URL` and `AC_OIDC_AUDIENCE` are set; `AC_ALLOW_UNAUTH` does not bypass that. For an anonymous local run set this to `false` **and** either `AC_ALLOW_UNAUTH=true` or a 24+ character `AC_API_KEY`, which is what the disabled path requires |
 | `AC_DB_SEPARATE_ROLES` | `false` | Rust split deployments require the migration Job and restricted runtime logins when enabled |
 | `AC_FAIR_QUEUE_MAX_UNITS` | `0` | Rust per-tier outstanding work budget in estimated 100 ms CPU units. A zero value uses Redis dispatch |
 | `AC_OIDC_ISSUER` | `https://sso.example.com` | Expected OIDC identity issuer URL |

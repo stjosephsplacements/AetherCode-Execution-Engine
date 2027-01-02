@@ -99,10 +99,13 @@ impl Config {
     pub fn from_map(m: &HashMap<String, String>) -> Result<Self, ConfigError> {
         let s = |k: &'static str, d: &str| get(m, k).map_or_else(|| d.to_owned(), str::to_owned);
         // `AC_WORKER_COUNT` is the Go engine's name for the same budget and the shared
-        // configmap still sets it; `AC_WORKERS` wins when both are present.
-        let workers = match num::<usize>(m, "AC_WORKERS", 0)? {
-            0 => num(m, "AC_WORKER_COUNT", 0)?,
-            n => n,
+        // configmap still sets it. Presence decides, not value: an explicit `AC_WORKERS=0`
+        // means automatic sizing, and treating it as absent would let an inherited
+        // `AC_WORKER_COUNT` silently override that.
+        let workers = if m.contains_key("AC_WORKERS") {
+            num::<usize>(m, "AC_WORKERS", 0)?
+        } else {
+            num(m, "AC_WORKER_COUNT", 0)?
         };
         let cfg = Self {
             gateway_addr: s("AC_GATEWAY_ADDR", "127.0.0.1:5100"),
@@ -471,6 +474,13 @@ mod tests {
         );
         let c = Config::from_map(&map(&[("AC_WORKER_COUNT", "12"), ("AC_WORKERS", "3")])).unwrap();
         assert_eq!(c.workers, 3, "AC_WORKERS wins when both are set");
+        // An explicit zero means automatic sizing and must not be read as absent: a shared
+        // configmap sets AC_WORKER_COUNT, and inheriting it here would override the
+        // operator's deliberate auto.
+        let c = Config::from_map(&map(&[("AC_WORKER_COUNT", "16"), ("AC_WORKERS", "0")])).unwrap();
+        assert_eq!(c.workers, 0, "AC_WORKERS=0 keeps automatic sizing");
+        let cores = std::thread::available_parallelism().unwrap().get();
+        assert_eq!(c.effective_workers(), (cores / 4).max(1));
     }
 
     #[test]
