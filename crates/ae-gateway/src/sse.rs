@@ -137,11 +137,8 @@ pub async fn stream(
         // open, and a timeout counts as no match so the stream token still gets checked.
         let owned_by_key = match &principal {
             Some(p) => {
-                let found = tokio::time::timeout(
-                    LOOKUP_TIMEOUT,
-                    st.db.submission_principal(&job_id),
-                )
-                .await;
+                let found =
+                    tokio::time::timeout(LOOKUP_TIMEOUT, st.db.submission_principal(&job_id)).await;
                 matches!(found, Ok(Ok(Some(ref stored))) if stored == p)
             }
             None => false,

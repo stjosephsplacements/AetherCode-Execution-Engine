@@ -474,7 +474,10 @@ async fn a_retry_dedupes_against_a_row_written_before_the_principal_existed() {
     retry.idempotency_key = old.idempotency_key.clone();
     let (id, inserted) = e.db.insert_submission_idempotent(&retry).await.unwrap();
     assert!(!inserted, "the retry must not create a second submission");
-    assert_eq!(id, old.id, "the retry gets the row that already holds the key");
+    assert_eq!(
+        id, old.id,
+        "the retry gets the row that already holds the key"
+    );
 }
 
 #[tokio::test]
