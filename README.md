@@ -555,7 +555,7 @@ data: {
 | `wrong_answer` | Execution finished within limits, but actual output did not match expected output. |
 | `time_limit` | Process exceeded allocated CPU duration limit or wall-clock watchdog ceiling. |
 | `memory_limit` | Process was terminated by cgroup memory quota enforcement. |
-| `output_limit` | Standard output generated exceeded 8 MB buffer threshold. |
+| `output_limit` | The program wrote more output than the sandbox captures; go-judge reports Output Limit Exceeded. Separate from the 8 MiB event budget: output past that budget is cut and the test carries `output_truncated`, while its verdict stays the one the comparison produced. |
 | `runtime_error` | Process exited with non-zero status code or received an unhandled POSIX signal. |
 | `compilation_error` | Compiler returned non-zero status. Diagnostic details provided in `compile_stderr`. |
 | `cancelled` | Submission was cancelled via HTTP DELETE request prior to execution completion. |
