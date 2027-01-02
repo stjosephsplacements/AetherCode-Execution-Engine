@@ -261,7 +261,7 @@ impl Worker {
         }
     }
 
-/// Processes one delivery and acks it once the outcome is recorded. On error
+    /// Processes one delivery and acks it once the outcome is recorded. On error
     /// the message is left pending for redelivery.
     ///
     /// Order: one database write (`finish_with_results` / `fail_submission`),
@@ -873,7 +873,8 @@ impl Worker {
         stderr: &str,
     ) -> Result<()> {
         let stderr = truncate(stderr, MAX_STDERR_BYTES);
-        if !retry_terminal_write(|| self.inner.store.fail_attempt(id, owner, verdict, stderr)).await?
+        if !retry_terminal_write(|| self.inner.store.fail_attempt(id, owner, verdict, stderr))
+            .await?
         {
             tracing::warn!(
                 job_id = id,
