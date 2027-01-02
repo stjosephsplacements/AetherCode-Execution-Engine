@@ -1,0 +1,36 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: aethercode-exec-migrate-
+  namespace: aethercode
+  labels:
+    app.kubernetes.io/name: aethercode-exec-migrate
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aethercode-exec-migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: migrate
+          image: ghcr.io/stjosephsplacements/aethercode-exec-rs:SET_ME
+          args: [--migrate-only]
+          env:
+            - name: AC_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-migrator, key: AC_DATABASE_URL}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}

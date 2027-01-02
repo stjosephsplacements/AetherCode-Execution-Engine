@@ -15,7 +15,7 @@ use std::time::Duration;
 const STARTUP: Duration = Duration::from_secs(60);
 
 #[tokio::test]
-async fn startup_purges_stale_entries_and_logs_count() {
+async fn gateway_startup_preserves_existing_stream_entries() {
     let infra = infra().await;
     let judge = FakeJudge::start(&[]).await;
     let mut r = infra.redis().await;
@@ -32,22 +32,112 @@ async fn startup_purges_stale_entries_and_logs_count() {
     let e = spawn_engine(
         &infra,
         &EngineOpts {
-            args: &["--role", "worker"],
+            args: &["--role", "gateway"],
             judge_url: &judge.url,
             env: &[],
         },
     );
-    assert!(
-        e.wait_log("purged 3 stale entries from queue", STARTUP)
-            .await,
-        "no purge log"
-    );
+    e.wait_ready().await;
     let len: u64 = redis::cmd("XLEN")
         .arg("ac:submissions:submit")
         .query_async(&mut r)
         .await
         .unwrap();
+    assert_eq!(len, 3);
+}
+
+#[tokio::test]
+async fn accepted_job_finishes_after_redis_projection_is_lost() {
+    let infra = infra().await;
+    let judge = FakeJudge::start(&[]).await;
+    let gateway = spawn_engine(
+        &infra,
+        &EngineOpts {
+            args: &["--role", "gateway"],
+            judge_url: &judge.url,
+            env: &[],
+        },
+    );
+    gateway.wait_ready().await;
+    let job = execute(&gateway.url, &run_body("normal")).await;
+    let id = job["job_id"].as_str().unwrap();
+    let token = job["stream_token"].as_str().unwrap();
+    let mut redis = infra.redis().await;
+    let _: usize = redis::cmd("DEL")
+        .arg("ac:submissions:run")
+        .arg(format!("ac:tests:{id}"))
+        .arg(format!("ac:events:{id}:log"))
+        .arg(format!("ac:stoken:{id}"))
+        .query_async(&mut redis)
+        .await
+        .unwrap();
+    assert_eq!(
+        gateway
+            .status(&format!("/api/v1/submissions/{id}?stream_token={token}"))
+            .await,
+        Some(200),
+    );
+
+    let db = ae_db::connect(&infra.config()).await.unwrap();
+    let worker = spawn_engine(
+        &infra,
+        &EngineOpts {
+            args: &["--role", "worker"],
+            judge_url: &judge.url,
+            env: &[],
+        },
+    );
+    assert!(worker.wait_log("engine ready", STARTUP).await);
+    assert!(
+        eventually(STARTUP, || async {
+            matches!(db.get_submission(id).await, Ok(Some(row))
+            if row.verdict == Some(ae_core::model::Verdict::Accepted))
+        })
+        .await
+    );
+    assert!(db.execution_payload(id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn fair_queue_is_drained_by_a_separate_worker_without_redis_job_messages() {
+    let infra = infra().await;
+    let judge = FakeJudge::start(&[]).await;
+    let settings = [("AC_FAIR_QUEUE_MAX_UNITS", "1000")];
+    let gateway = spawn_engine(
+        &infra,
+        &EngineOpts {
+            args: &["--role", "gateway"],
+            judge_url: &judge.url,
+            env: &settings,
+        },
+    );
+    gateway.wait_ready().await;
+    let job = execute(&gateway.url, &run_body("normal")).await;
+    let id = job["job_id"].as_str().unwrap();
+    let mut redis = infra.redis().await;
+    let len: usize = redis::cmd("XLEN")
+        .arg("ac:submissions:run")
+        .query_async(&mut redis)
+        .await
+        .unwrap();
     assert_eq!(len, 0);
+    let db = ae_db::connect(&infra.config()).await.unwrap();
+    let worker = spawn_engine(
+        &infra,
+        &EngineOpts {
+            args: &["--role", "worker"],
+            judge_url: &judge.url,
+            env: &settings,
+        },
+    );
+    assert!(worker.wait_log("engine ready", STARTUP).await);
+    assert!(
+        eventually(STARTUP, || async {
+            matches!(db.get_submission(id).await, Ok(Some(row))
+            if row.verdict == Some(ae_core::model::Verdict::Accepted))
+        })
+        .await
+    );
 }
 
 #[tokio::test]

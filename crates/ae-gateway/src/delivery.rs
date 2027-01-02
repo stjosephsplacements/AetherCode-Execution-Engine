@@ -5,7 +5,9 @@
 //! The job's event log is the only order there is, and an event is a repeat only when its
 //! exact ID has been seen.
 
-use ae_core::eventlog::Event;
+use crate::handlers::AppState;
+use crate::sse::LOOKUP_TIMEOUT;
+use ae_core::eventlog::{Event, EventType};
 use std::collections::HashSet;
 
 /// The event IDs one stream client already has.
@@ -39,10 +41,48 @@ impl Delivered {
     }
 }
 
+pub(crate) async fn terminal_event(
+    st: &AppState,
+    job_id: &str,
+    seen: &mut Delivered,
+) -> Option<Event> {
+    let q = &st.queue;
+    let latest = tokio::time::timeout(LOOKUP_TIMEOUT, q.replay(job_id))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    if let Some(ev) = latest.iter().find(|e| e.is_terminal()) {
+        // `None` when the client already has it.
+        return seen.admit(&ev.id).then(|| ev.clone());
+    }
+    if let Ok(Ok(Some(sub))) =
+        tokio::time::timeout(LOOKUP_TIMEOUT, st.db.get_submission(job_id)).await
+        && matches!(
+            sub.status,
+            ae_core::model::Status::Completed | ae_core::model::Status::Failed
+        )
+    {
+        let verdict = sub
+            .verdict
+            .map(crate::metrics::verdict_label)
+            .unwrap_or_default();
+        return Some(Event::new(
+            job_id,
+            EventType::Verdict,
+            Some(serde_json::json!({
+                "verdict": verdict,
+                "tests_passed": sub.tests_passed,
+                "test_count": sub.test_count,
+            })),
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ae_core::eventlog::EventType;
 
     fn log(ids: &[&str]) -> Vec<Event> {
         ids.iter()

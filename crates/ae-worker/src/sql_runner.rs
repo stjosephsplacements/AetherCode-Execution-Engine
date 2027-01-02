@@ -2,60 +2,84 @@
 
 use crate::runner::Outcome;
 use crate::sql_policy::SqlMode;
+use crate::sql_scope::{CLEANUP_LIMIT, MySqlScope, PgScope, reap_mysql, reap_postgres};
 use crate::{Bus, Error, Result};
 use ae_core::eventlog::{Event, EventType};
 use ae_core::judge::judge_output;
 use ae_core::model::{Checker, TestResult, Verdict};
 use ae_db::truncate;
 use ae_queue::TestData;
+use futures_util::{Stream, TryStreamExt};
 use serde_json::json;
 use sqlparser::ast::{SetExpr, Statement};
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
-use sqlx::mysql::{MySqlDatabaseError, MySqlPoolOptions, MySqlRow};
-use sqlx::postgres::{PgPoolOptions, PgRow, PgValueFormat};
-use sqlx::{Column, Connection, MySqlPool, PgPool, Row, TypeInfo, ValueRef};
+use sqlx::mysql::{MySqlConnectOptions, MySqlDatabaseError, MySqlPoolOptions, MySqlRow};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow, PgValueFormat};
+use sqlx::{Column, ConnectOptions, Connection, MySqlPool, PgPool, Row, TypeInfo, ValueRef};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::time::Instant;
 
 const MAX_SQL_ROWS: usize = 10_000;
 const MAX_SQL_OUTPUT_BYTES: usize = 1_048_576;
-const DEFAULT_PG_URL: &str =
-    "postgres://sandbox_admin:sandbox_admin_pass_2026@exec-postgres:5432/sandbox";
-const DEFAULT_MYSQL_URL: &str =
-    "mysql://sandbox_runner:sandbox_runner_pass_2026@exec-mysql:3306/sandbox";
+// A scope holds a provisioning connection and a query connection. At the
+// overlay's 20-worker ceiling this reserves at most 160 sessions per SQL server.
+const SQL_SCOPES_PER_WORKER: u32 = 4;
 
 static PG_POOL: OnceLock<std::result::Result<PgPool, String>> = OnceLock::new();
 static MYSQL_POOL: OnceLock<std::result::Result<MySqlPool, String>> = OnceLock::new();
 
-/// Unique among all workers: they share one server, and in a container each of them is process 1.
-fn next_scope_name(prefix: &str) -> String {
-    format!("{prefix}_{}", ae_core::requestid::new_request_id())
-}
-
 fn pg_pool() -> std::result::Result<&'static PgPool, Error> {
     let res = PG_POOL.get_or_init(|| {
-        let url = std::env::var("EXEC_POSTGRES_URL").unwrap_or_else(|_| DEFAULT_PG_URL.to_owned());
-        PgPoolOptions::new()
-            .max_connections(16)
+        let url = std::env::var("EXEC_POSTGRES_URL")
+            .map_err(|_| "EXEC_POSTGRES_URL is not configured".to_owned())?;
+        let options: PgConnectOptions = url
+            .parse()
+            .map_err(|_| "invalid PostgreSQL execution database configuration".to_owned())?;
+        Ok(PgPoolOptions::new()
+            .max_connections(SQL_SCOPES_PER_WORKER)
             .acquire_timeout(Duration::from_secs(5))
-            .connect_lazy(&url)
-            .map_err(|e| format!("postgres sandbox pool: {e}"))
+            .connect_lazy_with(options.disable_statement_logging()))
     });
     res.as_ref().map_err(|e| Error::Other(e.clone()))
 }
 
 fn mysql_pool() -> std::result::Result<&'static MySqlPool, Error> {
     let res = MYSQL_POOL.get_or_init(|| {
-        let url = std::env::var("EXEC_MYSQL_URL").unwrap_or_else(|_| DEFAULT_MYSQL_URL.to_owned());
-        MySqlPoolOptions::new()
-            .max_connections(16)
+        let url = std::env::var("EXEC_MYSQL_URL")
+            .map_err(|_| "EXEC_MYSQL_URL is not configured".to_owned())?;
+        let options: MySqlConnectOptions = url
+            .parse()
+            .map_err(|_| "invalid MySQL execution database configuration".to_owned())?;
+        Ok(MySqlPoolOptions::new()
+            .max_connections(SQL_SCOPES_PER_WORKER)
             .acquire_timeout(Duration::from_secs(5))
-            .connect_lazy(&url)
-            .map_err(|e| format!("mysql sandbox pool: {e}"))
+            .connect_lazy_with(options.disable_statement_logging()))
     });
     res.as_ref().map_err(|e| Error::Other(e.clone()))
+}
+
+pub async fn probe_sql_execution(registry: &ae_sandbox::Registry) {
+    let postgres = async {
+        match pg_pool() {
+            Ok(pool) => sqlx::query("SELECT 1").execute(pool).await.is_ok(),
+            Err(_) => false,
+        }
+    };
+    let mysql = async {
+        match mysql_pool() {
+            Ok(pool) => sqlx::query("SELECT 1").execute(pool).await.is_ok(),
+            Err(_) => false,
+        }
+    };
+    let timeout = Duration::from_secs(3);
+    let (pg, my) = tokio::join!(
+        tokio::time::timeout(timeout, postgres),
+        tokio::time::timeout(timeout, mysql),
+    );
+    registry.set_external_availability("postgres", matches!(pg, Ok(true)));
+    registry.set_external_availability("mysql", matches!(my, Ok(true)));
 }
 
 #[derive(Debug)]
@@ -147,66 +171,43 @@ fn format_mysql_value(row: &MySqlRow, idx: usize) -> String {
     }
 }
 
-fn format_pg_rows(rows: &[PgRow]) -> SqlExecOutcome {
-    if rows.is_empty() {
-        return SqlExecOutcome::Output(String::new());
-    }
-    if rows.len() > MAX_SQL_ROWS {
-        return SqlExecOutcome::OutputLimitExceeded;
-    }
+// Keep at most one decoded row and the bounded result buffer in memory.
+async fn format_rows<R: Row>(
+    mut rows: impl Stream<Item = std::result::Result<R, sqlx::Error>> + Unpin,
+    format_value: impl Fn(&R, usize) -> String,
+) -> std::result::Result<SqlExecOutcome, sqlx::Error> {
     let mut out = String::new();
-    let cols = rows[0].columns();
-    for (i, col) in cols.iter().enumerate() {
-        if i > 0 {
-            out.push('\t');
+    let mut count = 0;
+    while let Some(row) = rows.try_next().await? {
+        count += 1;
+        if count > MAX_SQL_ROWS {
+            return Ok(SqlExecOutcome::OutputLimitExceeded);
         }
-        out.push_str(col.name());
-    }
-    out.push('\n');
-    for row in rows {
-        for i in 0..cols.len() {
+        if count == 1 {
+            for (i, col) in row.columns().iter().enumerate() {
+                if i > 0 {
+                    out.push('\t');
+                }
+                if col.name().len() >= MAX_SQL_OUTPUT_BYTES.saturating_sub(out.len()) {
+                    return Ok(SqlExecOutcome::OutputLimitExceeded);
+                }
+                out.push_str(col.name());
+            }
+            out.push('\n');
+        }
+        for i in 0..row.columns().len() {
             if i > 0 {
                 out.push('\t');
             }
-            out.push_str(&format_pg_value(row, i));
-        }
-        out.push('\n');
-        if out.len() > MAX_SQL_OUTPUT_BYTES {
-            return SqlExecOutcome::OutputLimitExceeded;
-        }
-    }
-    SqlExecOutcome::Output(out)
-}
-
-fn format_mysql_rows(rows: &[MySqlRow]) -> SqlExecOutcome {
-    if rows.is_empty() {
-        return SqlExecOutcome::Output(String::new());
-    }
-    if rows.len() > MAX_SQL_ROWS {
-        return SqlExecOutcome::OutputLimitExceeded;
-    }
-    let mut out = String::new();
-    let cols = rows[0].columns();
-    for (i, col) in cols.iter().enumerate() {
-        if i > 0 {
-            out.push('\t');
-        }
-        out.push_str(col.name());
-    }
-    out.push('\n');
-    for row in rows {
-        for i in 0..cols.len() {
-            if i > 0 {
-                out.push('\t');
+            let value = format_value(&row, i);
+            if value.len() >= MAX_SQL_OUTPUT_BYTES.saturating_sub(out.len()) {
+                return Ok(SqlExecOutcome::OutputLimitExceeded);
             }
-            out.push_str(&format_mysql_value(row, i));
+            out.push_str(&value);
         }
         out.push('\n');
-        if out.len() > MAX_SQL_OUTPUT_BYTES {
-            return SqlExecOutcome::OutputLimitExceeded;
-        }
     }
-    SqlExecOutcome::Output(out)
+    Ok(SqlExecOutcome::Output(out))
 }
 
 async fn pg_exec(
@@ -232,8 +233,12 @@ async fn pg_raw_exec(
 async fn pg_fetch(
     conn: &mut sqlx::PgConnection,
     sql: String,
-) -> std::result::Result<Vec<PgRow>, sqlx::Error> {
-    sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(conn).await
+) -> std::result::Result<SqlExecOutcome, sqlx::Error> {
+    format_rows(
+        sqlx::query(sqlx::AssertSqlSafe(sql)).fetch(conn),
+        format_pg_value,
+    )
+    .await
 }
 
 /// Runs one query and returns its rows as PostgreSQL's own text, so every type (NUMERIC, DATE, arrays) prints as it does in
@@ -242,17 +247,17 @@ async fn pg_fetch(
 async fn pg_query(
     conn: &mut sqlx::PgConnection,
     sql: &str,
-) -> std::result::Result<Vec<PgRow>, sqlx::Error> {
+) -> std::result::Result<SqlExecOutcome, sqlx::Error> {
     pg_exec(
         conn,
         format!("DECLARE ac_result NO SCROLL CURSOR FOR {sql}"),
     )
     .await?;
-    let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "FETCH FORWARD {} FROM ac_result",
-        MAX_SQL_ROWS + 1
-    )))
-    .fetch_all(&mut *conn)
+    let fetch = format!("FETCH FORWARD {} FROM ac_result", MAX_SQL_ROWS + 1);
+    let rows = format_rows(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(fetch)).fetch(&mut *conn),
+        format_pg_value,
+    )
     .await?;
     pg_exec(conn, "CLOSE ac_result".to_owned()).await?;
     Ok(rows)
@@ -272,10 +277,12 @@ async fn mysql_exec(
 async fn mysql_fetch(
     conn: &mut sqlx::MySqlConnection,
     sql: String,
-) -> std::result::Result<Vec<MySqlRow>, sqlx::Error> {
-    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-        .fetch_all(conn)
-        .await
+) -> std::result::Result<SqlExecOutcome, sqlx::Error> {
+    format_rows(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).fetch(conn),
+        format_mysql_value,
+    )
+    .await
 }
 
 /// A WITH that inserts, updates or deletes cannot be a cursor's query. DML mode only; read-only questions refuse it earlier.
@@ -299,37 +306,64 @@ async fn run_one_postgres(
     setup_sql: String,
     student_sql: String,
     mode: SqlMode,
+    statement_limit: Duration,
 ) -> Result<SqlExecOutcome> {
     let stmts: Vec<(bool, String)> = Parser::parse_sql(&PostgreSqlDialect {}, &student_sql)
         .map_err(|e| Error::Other(format!("sql parse: {e}")))?
         .into_iter()
         .map(|s| (matches!(s, Statement::Query(_)), s.to_string()))
         .collect();
-    // The pool knows this transaction, so it is rolled back on every way out. A connection handed back inside a failed one
-    // would fail each later run that got it.
-    let mut tx = pool
-        .begin()
+    let (scope, mut query) = tokio::time::timeout(MYSQL_OUR_LIMIT, PgScope::start(pool))
         .await
-        .map_err(|e| Error::Other(format!("postgres begin: {e}")))?;
-    let outcome = run_pg_body(&mut tx, setup_sql, stmts, mode).await;
-    let _ = tx.rollback().await;
+        .map_err(|_| Error::Other("PostgreSQL scope setup timed out".to_owned()))?
+        .map_err(|error| {
+            let sqlstate = error
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code);
+            Error::Other(format!(
+                "could not provision PostgreSQL execution scope (SQLSTATE {})",
+                sqlstate.as_deref().unwrap_or("unavailable")
+            ))
+        })?;
+    let outcome = {
+        let mut tx = query
+            .begin()
+            .await
+            .map_err(|e| Error::Other(format!("postgres begin: {e}")))?;
+        let outcome = run_pg_body(
+            &mut tx,
+            scope.schema(),
+            setup_sql,
+            stmts,
+            mode,
+            statement_limit,
+        )
+        .await;
+        let _ = tx.rollback().await;
+        outcome
+    };
+    drop(query);
+    if !matches!(
+        tokio::time::timeout(CLEANUP_LIMIT, scope.finish()).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("PostgreSQL scope deferred to cleanup worker");
+    }
     outcome
 }
 
 async fn run_pg_body(
     conn: &mut sqlx::PgConnection,
+    schema: &str,
     setup_sql: String,
     stmts: Vec<(bool, String)>,
     mode: SqlMode,
+    statement_limit: Duration,
 ) -> Result<SqlExecOutcome> {
-    let schema = next_scope_name("sb");
     // The tables are ours and may be slow to build on a busy server; the candidate's own limit starts after them.
     pg_exec(conn, "SET LOCAL statement_timeout = '10s'".to_owned())
         .await
         .map_err(|e| Error::Other(format!("postgres setup timeout: {e}")))?;
-    pg_exec(conn, format!("CREATE SCHEMA \"{schema}\""))
-        .await
-        .map_err(|e| Error::Other(format!("postgres create schema: {e}")))?;
     pg_exec(conn, format!("SET LOCAL search_path TO \"{schema}\""))
         .await
         .map_err(|e| Error::Other(format!("postgres search_path: {e}")))?;
@@ -342,9 +376,15 @@ async fn run_pg_body(
         )));
     }
 
-    pg_exec(conn, "SET LOCAL statement_timeout = '2000ms'".to_owned())
-        .await
-        .map_err(|e| Error::Other(format!("postgres timeout setup: {e}")))?;
+    pg_exec(
+        conn,
+        format!(
+            "SET LOCAL statement_timeout = '{}ms'",
+            statement_limit.as_millis().max(1)
+        ),
+    )
+    .await
+    .map_err(|e| Error::Other(format!("postgres timeout setup: {e}")))?;
     pg_exec(conn, "SET LOCAL lock_timeout = '1000ms'".to_owned())
         .await
         .map_err(|e| Error::Other(format!("postgres lock_timeout setup: {e}")))?;
@@ -360,7 +400,7 @@ async fn run_pg_body(
         .await
         .map_err(|e| Error::Other(format!("postgres cursor setup: {e}")))?;
 
-    let mut last_rows: Vec<PgRow> = Vec::new();
+    let mut last_output = String::new();
     let total = stmts.len();
     for (idx, (is_query, sql_str)) in stmts.into_iter().enumerate() {
         let is_last = idx + 1 == total;
@@ -371,11 +411,12 @@ async fn run_pg_body(
                 pg_fetch(conn, sql_str).await
             };
             match fetched {
-                Ok(rows) => {
-                    if is_last || !rows.is_empty() {
-                        last_rows = rows;
+                Ok(SqlExecOutcome::Output(output)) => {
+                    if is_last || !output.is_empty() {
+                        last_output = output;
                     }
                 }
+                Ok(limit) => return Ok(limit),
                 Err(e) => {
                     let msg = e.to_string();
                     if msg.contains("statement timeout")
@@ -395,19 +436,52 @@ async fn run_pg_body(
         }
     }
 
-    Ok(format_pg_rows(&last_rows))
+    Ok(SqlExecOutcome::Output(last_output))
 }
 
 /// "Query execution was interrupted", in MySQL and MariaDB alike.
 const MYSQL_INTERRUPTED: u16 = 1317;
-const MYSQL_WRITABLE: &str = "SET SESSION TRANSACTION READ WRITE";
 /// Our tables may be slow to build on a busy server; the candidate's own limit starts after them.
 const MYSQL_OUR_LIMIT: Duration = Duration::from_secs(10);
-const MYSQL_ANSWER_LIMIT: Duration = Duration::from_secs(2);
-const MYSQL_CLEAN_TRIES: u32 = 5;
+const SQL_ANSWER_LIMIT: Duration = Duration::from_secs(2);
 
-/// None when the statement ran over its limit. MySQL's own limit covers only SELECT, and the session cannot be used
-/// again afterwards: `mysql_discard` ends it.
+pub(crate) fn sql_statement_limit(requested_ns: u64) -> Duration {
+    if requested_ns == 0 {
+        SQL_ANSWER_LIMIT
+    } else {
+        SQL_ANSWER_LIMIT.min(Duration::from_nanos(requested_ns))
+    }
+}
+
+/// Reclaims SQL scopes whose provisioning session disconnected.
+pub async fn reap_sql_scopes() {
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let postgres = async {
+            if let Ok(pool) = pg_pool() {
+                reconcile_scopes("PostgreSQL", reap_postgres(pool)).await;
+            }
+        };
+        let mysql = async {
+            if let Ok(pool) = mysql_pool() {
+                reconcile_scopes("MySQL", reap_mysql(pool)).await;
+            }
+        };
+        tokio::join!(postgres, mysql);
+    }
+}
+
+async fn reconcile_scopes(backend: &str, work: impl Future<Output = sqlx::Result<()>>) {
+    match tokio::time::timeout(CLEANUP_LIMIT, work).await {
+        Ok(Ok(())) => (),
+        Ok(Err(error)) => tracing::warn!(backend, %error, "SQL scope reconciliation failed"),
+        Err(_) => tracing::warn!(backend, "SQL scope reconciliation timed out"),
+    }
+}
+
+/// Returns None when the statement exceeded its deadline.
 async fn mysql_within<T>(
     limit: Duration,
     work: impl Future<Output = sqlx::Result<T>>,
@@ -425,83 +499,46 @@ fn mysql_interrupted(e: &sqlx::Error) -> bool {
         .is_some_and(|e| e.number() == MYSQL_INTERRUPTED)
 }
 
-/// Ends session `id` on the server and drops its database, on a connection of its own: the pool may be full.
-async fn mysql_discard(pool: &MySqlPool, id: u64, db: &str) {
-    for _ in 0..MYSQL_CLEAN_TRIES {
-        let done = tokio::time::timeout(MYSQL_ANSWER_LIMIT, async {
-            let mut other = sqlx::MySqlConnection::connect_with(&pool.connect_options()).await?;
-            // It answers with an error when the session is already gone.
-            let _ = mysql_exec(&mut other, format!("KILL CONNECTION {id}")).await;
-            mysql_exec(&mut other, format!("DROP DATABASE IF EXISTS `{db}`")).await?;
-            other.close().await
-        })
-        .await;
-        if matches!(done, Ok(Ok(()))) {
-            return;
-        }
-    }
-    tracing::warn!(db, "a MySQL run left its database behind");
-}
-
 async fn run_one_mysql(
     pool: &'static MySqlPool,
     setup_sql: String,
     student_sql: String,
     mode: SqlMode,
+    statement_limit: Duration,
 ) -> Result<SqlExecOutcome> {
     let stmts: Vec<(bool, String)> = Parser::parse_sql(&MySqlDialect {}, &student_sql)
         .map_err(|e| Error::Other(format!("sql parse: {e}")))?
         .into_iter()
         .map(|s| (matches!(s, Statement::Query(_)), s.to_string()))
         .collect();
-    let mut conn = pool
-        .acquire()
+    let (scope, mut query) = tokio::time::timeout(MYSQL_OUR_LIMIT, MySqlScope::start(pool))
         .await
-        .map_err(|e| Error::Other(format!("mysql acquire: {e}")))?;
-
-    // The connection may come from an earlier run.
-    mysql_exec(&mut conn, MYSQL_WRITABLE.to_owned())
-        .await
-        .map_err(|e| Error::Other(format!("mysql session: {e}")))?;
-    let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|e| Error::Other(format!("mysql session: {e}")))?;
-    let db = next_scope_name("sb");
-    mysql_exec(&mut conn, format!("CREATE DATABASE `{db}`"))
-        .await
-        .map_err(|e| Error::Other(format!("mysql create db: {e}")))?;
-
-    let mut stopped = false;
-    let res = run_mysql_body(&mut conn, db.clone(), setup_sql, stmts, mode, &mut stopped).await;
-    let clean = !stopped
-        && matches!(
-            mysql_within(MYSQL_OUR_LIMIT, async {
-                mysql_exec(&mut conn, MYSQL_WRITABLE.to_owned()).await?;
-                mysql_exec(&mut conn, format!("DROP DATABASE IF EXISTS `{db}`")).await
-            })
-            .await,
-            Ok(Some(_))
-        );
-    if !clean {
-        drop(conn.detach());
-        mysql_discard(pool, id, &db).await;
+        .map_err(|_| Error::Other("MySQL scope setup timed out".to_owned()))?
+        .map_err(|_| Error::Other("could not provision MySQL execution scope".to_owned()))?;
+    let outcome = run_mysql_body(&mut query, setup_sql, stmts, mode, statement_limit).await;
+    drop(query);
+    if !matches!(
+        tokio::time::timeout(CLEANUP_LIMIT, scope.finish()).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("MySQL scope deferred to cleanup worker");
     }
-    res
+    outcome
 }
 
 async fn run_mysql_body(
     conn: &mut sqlx::MySqlConnection,
-    db: String,
     setup_sql: String,
     stmts: Vec<(bool, String)>,
     mode: SqlMode,
-    stopped: &mut bool,
+    statement_limit: Duration,
 ) -> Result<SqlExecOutcome> {
-    mysql_exec(conn, format!("USE `{db}`"))
-        .await
-        .map_err(|e| Error::Other(format!("mysql use db: {e}")))?;
-
+    mysql_exec(
+        conn,
+        "SET SESSION innodb_lock_wait_timeout = 1, lock_wait_timeout = 1".to_owned(),
+    )
+    .await
+    .map_err(|e| Error::Other(format!("mysql lock timeout: {e}")))?;
     if !setup_sql.trim().is_empty() {
         let setup_stmts = Parser::parse_sql(&MySqlDialect {}, &setup_sql)
             .map_err(|e| Error::Other(format!("mysql setup parse: {e}")))?;
@@ -509,10 +546,7 @@ async fn run_mysql_body(
             let problem =
                 match mysql_within(MYSQL_OUR_LIMIT, mysql_exec(conn, stmt.to_string())).await {
                     Ok(Some(_)) => continue,
-                    Ok(None) => {
-                        *stopped = true;
-                        "it took too long".to_owned()
-                    }
+                    Ok(None) => "it took too long".to_owned(),
                     Err(e) => e.to_string(),
                 };
             return Ok(SqlExecOutcome::RuntimeError(format!(
@@ -527,7 +561,7 @@ async fn run_mysql_body(
             .map_err(|e| Error::Other(format!("mysql read only: {e}")))?;
     }
 
-    let mut last_rows: Vec<MySqlRow> = Vec::new();
+    let mut last_output = String::new();
     let total = stmts.len();
     for (idx, (is_query, sql_str)) in stmts.into_iter().enumerate() {
         let is_last = idx + 1 == total;
@@ -535,24 +569,26 @@ async fn run_mysql_body(
             if is_last || is_query {
                 mysql_fetch(conn, sql_str).await
             } else {
-                mysql_exec(conn, sql_str).await.map(|_| Vec::new())
+                mysql_exec(conn, sql_str)
+                    .await
+                    .map(|()| SqlExecOutcome::Output(String::new()))
             }
         };
-        match mysql_within(MYSQL_ANSWER_LIMIT, run).await {
-            Ok(Some(rows)) => {
-                if is_last || !rows.is_empty() {
-                    last_rows = rows;
+        match mysql_within(statement_limit, run).await {
+            Ok(Some(SqlExecOutcome::Output(output))) => {
+                if is_last || !output.is_empty() {
+                    last_output = output;
                 }
             }
+            Ok(Some(limit)) => return Ok(limit),
             Ok(None) => {
-                *stopped = true;
                 return Ok(SqlExecOutcome::TimeLimitExceeded);
             }
             Err(e) => return Ok(SqlExecOutcome::RuntimeError(e.to_string())),
         }
     }
 
-    Ok(format_mysql_rows(&last_rows))
+    Ok(SqlExecOutcome::Output(last_output))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -564,27 +600,7 @@ pub(crate) async fn run_sql_tests(
     mode: SqlMode,
     tests: Vec<TestData>,
     checker: Checker,
-    deadline: Instant,
-) -> Result<Outcome> {
-    let handle = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
-        handle.block_on(run_sql_tests_inner(
-            bus, job_id, lang_id, source, mode, tests, checker, deadline,
-        ))
-    })
-    .await
-    .map_err(|e| Error::Other(format!("sql runner join: {e}")))?
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_sql_tests_inner(
-    bus: std::sync::Arc<dyn Bus>,
-    job_id: String,
-    lang_id: String,
-    source: String,
-    mode: SqlMode,
-    tests: Vec<TestData>,
-    checker: Checker,
+    statement_limit: Duration,
     deadline: Instant,
 ) -> Result<Outcome> {
     let mut results = Vec::with_capacity(tests.len());
@@ -595,17 +611,22 @@ async fn run_sql_tests_inner(
             return Err(Error::Other("sql job deadline exceeded".into()));
         }
         let started = Instant::now();
-        let exec = match lang_id.as_str() {
-            "postgres" => {
-                let pool = pg_pool()?;
-                run_one_postgres(pool, test.input.clone(), source.clone(), mode).await?
+        let query = async {
+            match lang_id.as_str() {
+                "postgres" => {
+                    let pool = pg_pool()?;
+                    run_one_postgres(pool, test.input, source.clone(), mode, statement_limit).await
+                }
+                "mysql" => {
+                    let pool = mysql_pool()?;
+                    run_one_mysql(pool, test.input, source.clone(), mode, statement_limit).await
+                }
+                other => Err(Error::Other(format!("unsupported sql dialect: {other}"))),
             }
-            "mysql" => {
-                let pool = mysql_pool()?;
-                run_one_mysql(pool, test.input.clone(), source.clone(), mode).await?
-            }
-            other => return Err(Error::Other(format!("unsupported sql dialect: {other}"))),
         };
+        let exec = tokio::time::timeout_at(deadline, query)
+            .await
+            .map_err(|_| Error::Other("sql job deadline exceeded".into()))??;
         let elapsed_ns = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
 
         let (verdict, actual_output, error_msg, sandbox_status) = match exec {
@@ -633,7 +654,7 @@ async fn run_sql_tests_inner(
             SqlExecOutcome::TimeLimitExceeded => (
                 Verdict::TimeLimit,
                 String::new(),
-                "SQL query exceeded 2s timeout".to_owned(),
+                format!("SQL statement exceeded {} ms", statement_limit.as_millis()),
                 "Time Limit Exceeded".to_owned(),
             ),
         };
@@ -690,9 +711,15 @@ mod tests {
         INSERT INTO pay VALUES ('Asha', 10.50, '2026-01-02'), ('Ravi', 20.25, '2026-01-03'), ('Mina', NULL, NULL);";
 
     async fn run(pool: &'static PgPool, sql: &str, mode: SqlMode) -> String {
-        match run_one_postgres(pool, SETUP.to_owned(), sql.to_owned(), mode)
-            .await
-            .unwrap()
+        match run_one_postgres(
+            pool,
+            SETUP.to_owned(),
+            sql.to_owned(),
+            mode,
+            SQL_ANSWER_LIMIT,
+        )
+        .await
+        .unwrap()
         {
             SqlExecOutcome::Output(out) => out,
             other => format!("{other:?}"),
@@ -709,6 +736,8 @@ mod tests {
         let port = node.get_host_port_ipv4(5432).await.unwrap();
         let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
         let pool: &'static PgPool = Box::leak(Box::new(PgPool::connect(&url).await.unwrap()));
+        sqlx::raw_sql("CREATE ROLE sandbox_sql_connect NOLOGIN; GRANT CONNECT ON DATABASE postgres TO sandbox_sql_connect")
+            .execute(pool).await.unwrap();
 
         for (sql, cell) in [
             ("SELECT avg(amount) AS v FROM pay", "15.3750000000000000"),
@@ -816,7 +845,7 @@ mod tests {
         // One connection, and a step of ours that fails: the run after it must get a clean connection.
         let admin = pool(16);
         let setup = |sql: &'static str| sqlx::raw_sql(sql).execute(admin);
-        setup("CREATE ROLE guest LOGIN PASSWORD 'guest'")
+        setup("CREATE ROLE guest LOGIN PASSWORD 'guest'; CREATE ROLE sandbox_sql_connect NOLOGIN; GRANT CONNECT ON DATABASE postgres TO sandbox_sql_connect")
             .await
             .unwrap();
         let guest: &'static PgPool = Box::leak(Box::new(
@@ -826,13 +855,56 @@ mod tests {
                 .unwrap(),
         ));
         let count = "SELECT count(*) AS v FROM pay";
-        let refused =
-            run_one_postgres(guest, SETUP.to_owned(), count.to_owned(), SqlMode::ReadOnly);
+        let refused = run_one_postgres(
+            guest,
+            SETUP.to_owned(),
+            count.to_owned(),
+            SqlMode::ReadOnly,
+            SQL_ANSWER_LIMIT,
+        );
         assert!(refused.await.is_err());
-        setup("GRANT CREATE ON DATABASE postgres TO guest")
+        setup("ALTER ROLE guest CREATEROLE; GRANT CREATE ON DATABASE postgres TO guest; GRANT sandbox_sql_connect TO guest WITH ADMIN TRUE")
             .await
             .unwrap();
         assert_eq!(run(guest, count, SqlMode::ReadOnly).await, "v\n3\n");
+
+        let (scope_a, mut a) = PgScope::start(guest).await.unwrap();
+        let (scope_b, b) = PgScope::start(admin).await.unwrap();
+        let own: bool = sqlx::query_scalar("SELECT has_schema_privilege($1, 'CREATE')")
+            .bind(scope_a.schema())
+            .fetch_one(&mut a)
+            .await
+            .unwrap();
+        let sibling: bool = sqlx::query_scalar("SELECT has_schema_privilege($1, 'USAGE')")
+            .bind(scope_b.schema())
+            .fetch_one(&mut a)
+            .await
+            .unwrap();
+        assert!(own);
+        assert!(!sibling);
+        let abandoned = scope_a.schema().to_owned();
+        drop(a);
+        drop(scope_a);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                reap_postgres(guest).await.unwrap();
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)",
+                )
+                .bind(&abandoned)
+                .fetch_one(guest)
+                .await
+                .unwrap();
+                if !exists {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("abandoned PostgreSQL scope is reclaimed");
+        drop(b);
+        scope_b.finish().await.unwrap();
 
         let runs: Vec<_> = (0..60)
             .map(|_| tokio::spawn(run(admin, count, SqlMode::ReadOnly)))
@@ -847,12 +919,6 @@ mod tests {
         let forever = std::future::pending::<sqlx::Result<()>>();
         let done = mysql_within(Duration::from_millis(10), forever).await;
         assert!(matches!(done, Ok(None)));
-        let nobody = MySqlPoolOptions::new()
-            .connect_lazy("mysql://runner@127.0.0.1:1")
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(20), mysql_discard(&nobody, 1, "sb_x"))
-            .await
-            .expect("must not wait forever");
     }
 
     #[tokio::test]
@@ -871,7 +937,8 @@ mod tests {
             .unwrap();
         for sql in [
             "CREATE USER runner IDENTIFIED BY 'runner'",
-            "GRANT ALL PRIVILEGES ON `sb\\_%`.* TO runner",
+            "GRANT CREATE USER, PROCESS, CONNECTION_ADMIN ON *.* TO runner",
+            "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW, CREATE TEMPORARY TABLES ON `sb\\_%`.* TO runner WITH GRANT OPTION",
         ] {
             sqlx::raw_sql(sql).execute(&root).await.unwrap();
         }
@@ -881,10 +948,96 @@ mod tests {
                 .connect_lazy(&format!("mysql://runner:runner@127.0.0.1:{port}"))
                 .unwrap(),
         ));
+        let (scope_a, mut a) = MySqlScope::start(pool).await.unwrap();
+        let (scope_b, mut b) = MySqlScope::start(pool).await.unwrap();
+        let sibling: String = sqlx::query_scalar("SELECT DATABASE()")
+            .fetch_one(&mut b)
+            .await
+            .unwrap();
+        let visible: Vec<String> = sqlx::query_scalar("SHOW DATABASES")
+            .fetch_all(&mut a)
+            .await
+            .unwrap();
+        assert!(!visible.contains(&sibling));
+        let a_user: String = sqlx::query_scalar("SELECT SUBSTRING_INDEX(CURRENT_USER(), '@', 1)")
+            .fetch_one(&mut a)
+            .await
+            .unwrap();
+        drop(a);
+        drop(scope_a);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                reap_mysql(pool).await.unwrap();
+                let found: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM mysql.user WHERE User = ?")
+                        .bind(&a_user)
+                        .fetch_one(&root)
+                        .await
+                        .unwrap();
+                if found == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("abandoned MySQL login is removed");
+        drop(b);
+        scope_b.finish().await.unwrap();
+        let active = format!(
+            "{}{}",
+            crate::sql_scope::LEGACY_MYSQL_PREFIX,
+            ae_core::requestid::new_request_id()
+        );
+        let orphan = format!(
+            "{}{}",
+            crate::sql_scope::LEGACY_MYSQL_PREFIX,
+            ae_core::requestid::new_request_id()
+        );
+        let mut owner = sqlx::MySqlConnection::connect_with(&pool.connect_options())
+            .await
+            .unwrap();
+        assert!(
+            crate::sql_scope::mysql_claim(&mut owner, &active)
+                .await
+                .unwrap()
+        );
+        mysql_exec(&mut owner, format!("CREATE DATABASE `{active}`"))
+            .await
+            .unwrap();
+        mysql_exec(&mut owner, format!("CREATE DATABASE `{orphan}`"))
+            .await
+            .unwrap();
+        let exists = |name: String| async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?",
+            )
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+                == 1
+        };
+        reap_mysql(pool).await.unwrap();
+        assert!(exists(active.clone()).await);
+        assert!(!exists(orphan).await);
+        // Drop the socket without COM_QUIT, as happens when the worker is killed.
+        drop(owner);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                reap_mysql(pool).await.unwrap();
+                if !exists(active.clone()).await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("abandoned MySQL scope is reclaimed after disconnect");
         let run = |sql: &str, mode| {
             let sql = sql.to_owned();
             async move {
-                match run_one_mysql(pool, SETUP.to_owned(), sql, mode)
+                match run_one_mysql(pool, SETUP.to_owned(), sql, mode, SQL_ANSWER_LIMIT)
                     .await
                     .unwrap()
                 {

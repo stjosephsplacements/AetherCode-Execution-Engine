@@ -2,10 +2,10 @@
 //! subscribe semantics; each message is JSON matching the SSE `data:` payload.
 
 use crate::auth::Identity;
-use crate::delivery::Delivered;
+use crate::delivery::{Delivered, terminal_event};
 use crate::handlers::{AppState, verify_token};
 use crate::sse::{LOOKUP_TIMEOUT, SSE_HEARTBEAT, SSE_MAX_LIFETIME, plain_error};
-use ae_core::eventlog::{Event, EventType};
+use ae_core::eventlog::Event;
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -41,16 +41,18 @@ pub async fn stream(
         .to_owned();
 
     if let Some(Extension(id)) = identity {
-        let sub = tokio::time::timeout(LOOKUP_TIMEOUT, st.db.get_submission(&job_id)).await;
-        let owner = matches!(&sub, Ok(Ok(Some(s)))
-            if s.tenant_id == id.tenant_id.to_string()
-                && s.user_id.as_deref() == Some(id.user_id.to_string().as_str()));
-        if !owner {
+        let owner = tokio::time::timeout(
+            LOOKUP_TIMEOUT,
+            st.db
+                .get_owned_submission(&job_id, id.tenant_id, id.user_id),
+        )
+        .await;
+        if !matches!(owner, Ok(Ok(Some(_)))) {
             return plain_error(StatusCode::NOT_FOUND, r#"{"error":"not found"}"#);
         }
     } else {
         let token = query.get("stream_token").map_or("", String::as_str);
-        if !verify_token(&st.queue, &job_id, token).await {
+        if !verify_token(&st, &job_id, token).await {
             return plain_error(
                 StatusCode::UNAUTHORIZED,
                 r#"{"error":"invalid or missing stream_token"}"#,
@@ -111,7 +113,7 @@ async fn run_socket(socket: WebSocket, st: AppState, job_id: String, last_event_
     loop {
         tokio::select! {
             () = &mut deadline => {
-                if let Some(ev) = deadline_event(&st, &job_id, &mut seen).await {
+                if let Some(ev) = terminal_event(&st, &job_id, &mut seen).await {
                     let _ = send_event(&mut sink, &ev).await;
                 }
                 break;
@@ -153,51 +155,4 @@ async fn send_event(
     let payload = ev.to_json();
     let text = String::from_utf8(payload).map_err(|_| ())?;
     sink.send(Message::Text(text.into())).await.map_err(|_| ())
-}
-
-async fn deadline_event(st: &AppState, job_id: &str, seen: &mut Delivered) -> Option<Event> {
-    let q = &st.queue;
-    let latest = tokio::time::timeout(LOOKUP_TIMEOUT, q.replay(job_id))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
-    if let Some(ev) = latest.iter().find(|e| e.is_terminal()) {
-        // `None` when the client already has it.
-        return seen.admit(&ev.id).then(|| ev.clone());
-    }
-    if let Ok(Ok(Some(sub))) =
-        tokio::time::timeout(LOOKUP_TIMEOUT, st.db.get_submission(job_id)).await
-        && matches!(
-            sub.status,
-            ae_core::model::Status::Completed | ae_core::model::Status::Failed
-        )
-    {
-        let verdict = sub
-            .verdict
-            .map(crate::metrics::verdict_label)
-            .unwrap_or_default();
-        return Some(Event::new(
-            job_id,
-            EventType::Verdict,
-            Some(serde_json::json!({
-                "verdict": verdict,
-                "tests_passed": sub.tests_passed,
-                "test_count": sub.test_count,
-            })),
-        ));
-    }
-    let ev = Event::new(
-        job_id,
-        EventType::Verdict,
-        Some(serde_json::json!({
-            "verdict": "internal_error",
-            "error": "no verdict within timeout",
-        })),
-    );
-    match tokio::time::timeout(LOOKUP_TIMEOUT, q.publish(&ev)).await {
-        Ok(Ok(())) => {}
-        _ => tracing::warn!(job_id, "ws: failed to persist timeout event"),
-    }
-    Some(ev)
 }

@@ -33,6 +33,72 @@ pub struct WebhookPayload {
     pub results: Vec<serde_json::Value>,
 }
 
+/// Publishes committed verdicts and sends callbacks in a supervised worker loop.
+pub async fn dispatch_terminal_deliveries(db: ae_db::Db, queue: ae_queue::Queue) {
+    let client = WebhookClient::new();
+    loop {
+        match db.claim_terminal_delivery().await {
+            Ok(Some(ae_db::TerminalDelivery {
+                event,
+                publish,
+                callback,
+            })) => {
+                if publish
+                    && matches!(
+                        tokio::time::timeout(TIMEOUT, queue.publish(&event)).await,
+                        Ok(Ok(()))
+                    )
+                    && let Err(error) = db.mark_terminal_published(&event.job_id).await
+                {
+                    tracing::warn!(job_id = %event.job_id, %error, "could not record terminal event publication");
+                }
+                if let Some(callback) = callback {
+                    let delivered = match queue.decode_callback(&callback) {
+                        Ok((url, secret)) => {
+                            client
+                                .dispatch(&url, &secret, &payload_from_event(&event))
+                                .await
+                        }
+                        Err(error) => {
+                            tracing::warn!(job_id = %event.job_id, %error, "could not load callback credential");
+                            false
+                        }
+                    };
+                    if let Err(error) = db.record_callback_attempt(&event.job_id, delivered).await {
+                        tracing::warn!(job_id = %event.job_id, %error, "could not record callback outcome");
+                    }
+                }
+            }
+            Ok(None) => tokio::time::sleep(Duration::from_secs(1)).await,
+            Err(error) => {
+                tracing::warn!(%error, "could not reserve terminal delivery");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    }
+}
+
+fn payload_from_event(event: &ae_core::eventlog::Event) -> WebhookPayload {
+    let data = event.data.as_ref().unwrap_or(&serde_json::Value::Null);
+    let integer = |field| data[field].as_i64().unwrap_or_default();
+    WebhookPayload {
+        submission_id: event.job_id.clone(),
+        verdict: data["verdict"]
+            .as_str()
+            .unwrap_or("internal_error")
+            .to_owned(),
+        tests_passed: integer("tests_passed"),
+        test_count: integer("test_count"),
+        cpu_time_ns: integer("cpu_time_ns"),
+        memory_bytes: integer("memory_bytes"),
+        run_time_ns: integer("run_time_ns"),
+        timestamp: chrono::DateTime::from_timestamp_millis(event.timestamp)
+            .unwrap_or_default()
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+        results: data["results"].as_array().cloned().unwrap_or_default(),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
     #[error("webhook: target address is in a blocked IP range (SSRF protection)")]

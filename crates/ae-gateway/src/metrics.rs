@@ -356,15 +356,36 @@ impl JobObserver for WorkerMetrics {
 
 /// One reading of `ac_queue_depth`, `ac_queue_age_seconds`, `ac_poison_messages_total`
 /// and `ac_dlq_poison_stream_depth` (the poison counter follows the queue's dead-letter count).
-pub async fn sample_queues(queue: &Queue) {
+pub async fn sample_queues(queue: &Queue, database: Option<&ae_db::Db>) {
     let m = metrics();
     for s in queue.streams() {
+        let scheduled = if let Some(db) = database {
+            match tokio::time::timeout(Duration::from_secs(2), db.scheduled_metrics(s)).await {
+                Ok(Ok(sample)) => Some(sample),
+                _ => None,
+            }
+        } else {
+            Some((0, 0.0))
+        };
         if let Ok(d) = queue.depth(s).await {
             #[allow(clippy::cast_precision_loss)]
-            m.queue_depth.with_label_values(&[s]).set(d as f64);
+            m.queue_depth
+                .with_label_values(&[s])
+                .set(d as f64 + scheduled.map_or(0, |(count, _)| count) as f64);
+        } else if let Some((count, _)) = scheduled.filter(|_| database.is_some()) {
+            #[allow(clippy::cast_precision_loss)]
+            m.queue_depth.with_label_values(&[s]).set(count as f64);
+        } else {
+            let _ = m.queue_depth.remove_label_values(&[s]);
         }
         if let Ok(age) = queue.oldest_age(s).await {
-            m.queue_age.with_label_values(&[s]).set(age.as_secs_f64());
+            m.queue_age
+                .with_label_values(&[s])
+                .set(age.as_secs_f64().max(scheduled.map_or(0.0, |(_, age)| age)));
+        } else if let Some((_, age)) = scheduled.filter(|_| database.is_some()) {
+            m.queue_age.with_label_values(&[s]).set(age);
+        } else {
+            let _ = m.queue_age.remove_label_values(&[s]);
         }
     }
     let poisoned = queue.poisoned();
@@ -379,12 +400,16 @@ pub async fn sample_queues(queue: &Queue) {
 }
 
 /// Samples the queues now and then every `every` (Go: `scrapeQueueDepth`, 15 s).
-pub fn spawn_queue_sampler(queue: Queue, every: Duration) -> tokio::task::JoinHandle<()> {
+pub fn spawn_queue_sampler(
+    queue: Queue,
+    database: Option<ae_db::Db>,
+    every: Duration,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(every);
         loop {
             tick.tick().await;
-            sample_queues(&queue).await;
+            sample_queues(&queue, database.as_ref()).await;
         }
     })
 }

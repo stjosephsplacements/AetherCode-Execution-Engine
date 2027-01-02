@@ -435,7 +435,11 @@ pub async fn stack(opts: StackOpts) -> Stack {
             Arc::new(db.clone()),
         )
         .await;
-        (AuthLayer::new(a), Some(key), Some(jwks))
+        (
+            AuthLayer::new(a).with_anonymous_execution(true),
+            Some(key),
+            Some(jwks),
+        )
     } else {
         let mut c = cfg.clone();
         c.auth_enabled = false;

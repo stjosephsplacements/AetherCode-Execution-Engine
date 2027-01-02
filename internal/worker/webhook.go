@@ -112,9 +112,9 @@ func newWebhookClient() *http.Client {
 // dispatchWebhook delivers an HTTP POST notification to callbackURL with HMAC-SHA256 signature.
 // client may be nil, in which case a new SSRF-safe client is used. Pass a non-nil
 // client only in tests that need to reach loopback servers.
-func dispatchWebhook(ctx context.Context, callbackURL, secret string, payload WebhookPayload, log *slog.Logger, client *http.Client) {
+func dispatchWebhook(ctx context.Context, callbackURL, secret string, payload WebhookPayload, log *slog.Logger, client *http.Client) bool {
 	if callbackURL == "" {
-		return
+		return false
 	}
 
 	body, err := json.Marshal(payload)
@@ -122,7 +122,7 @@ func dispatchWebhook(ctx context.Context, callbackURL, secret string, payload We
 		if log != nil {
 			log.Warn("failed to marshal webhook payload", "err", err)
 		}
-		return
+		return false
 	}
 
 	if client == nil {
@@ -134,9 +134,9 @@ func dispatchWebhook(ctx context.Context, callbackURL, secret string, payload We
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, callbackURL, bytes.NewReader(body))
 		if err != nil {
 			if log != nil {
-				log.Warn("failed to build webhook request", "err", err)
+				log.Warn("failed to build webhook request")
 			}
-			return
+			return false
 		}
 
 		req.Header.Set("Content-Type", "application/json")
@@ -154,21 +154,22 @@ func dispatchWebhook(ctx context.Context, callbackURL, secret string, payload We
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				if log != nil {
-					log.Info("webhook delivered successfully", "url", callbackURL, "status", resp.StatusCode)
+					log.Info("webhook delivered successfully", "status", resp.StatusCode)
 				}
-				return
+				return true
 			}
 			if log != nil {
 				log.Warn("webhook returned non-2xx status", "attempt", attempt, "status", resp.StatusCode)
 			}
 		} else if log != nil {
-			log.Warn("webhook attempt failed", "attempt", attempt, "err", err)
+			log.Warn("webhook attempt failed", "attempt", attempt)
 		}
 
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+	return false
 }

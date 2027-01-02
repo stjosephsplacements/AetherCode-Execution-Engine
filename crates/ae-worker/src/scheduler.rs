@@ -29,6 +29,7 @@ impl Cost {
 struct Waiter {
     cost: Cost,
     tx: oneshot::Sender<Permit>,
+    bypassed: bool,
 }
 
 struct State {
@@ -71,17 +72,31 @@ impl Drop for Permit {
     }
 }
 
-/// Admits waiters from the front of the queue while they fit.
+/// Allows one fitting waiter past a blocked head, then reserves capacity for the head.
 fn grant(shared: &Arc<Shared>, st: &mut State) {
     while let Some(front) = st.waiters.front() {
         if front.tx.is_closed() {
             st.waiters.pop_front();
             continue;
         }
-        if !front.cost.fits(st.free) {
+        let index = if front.cost.fits(st.free) {
+            0
+        } else if front.bypassed {
             return;
-        }
-        let Some(w) = st.waiters.pop_front() else {
+        } else {
+            let Some(index) = st
+                .waiters
+                .iter()
+                .position(|w| !w.tx.is_closed() && w.cost.fits(st.free))
+            else {
+                return;
+            };
+            if let Some(front) = st.waiters.front_mut() {
+                front.bypassed = true;
+            }
+            index
+        };
+        let Some(w) = st.waiters.remove(index) else {
             return;
         };
         st.free.cpu_millis -= w.cost.cpu_millis;
@@ -145,8 +160,8 @@ impl Scheduler {
         self.shared.lock().free
     }
 
-    /// Waits until `cost` fits and every earlier waiter has been admitted. A
-    /// cost larger than the whole budget is clamped to it, so the job runs alone.
+    /// Waits for capacity in arrival order with a bounded bypass for smaller work.
+    /// A cost larger than the whole budget is clamped to it, so the job runs alone.
     pub async fn acquire(&self, cost: Cost) -> Permit {
         let cost = cost.min(self.shared.budget);
         let rx = {
@@ -160,7 +175,12 @@ impl Scheduler {
                 };
             }
             let (tx, rx) = oneshot::channel();
-            st.waiters.push_back(Waiter { cost, tx });
+            st.waiters.push_back(Waiter {
+                cost,
+                tx,
+                bypassed: false,
+            });
+            grant(&self.shared, &mut st);
             rx
         };
         let mut waiting = Waiting {

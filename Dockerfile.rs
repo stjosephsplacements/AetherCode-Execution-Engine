@@ -30,7 +30,7 @@ RUN cargo build --release --locked -p ae-engine --bin engine \
     && cp target/release/engine /engine
 
 # ---- Runtime: distroless (glibc + CA certs, no shell, no curl), non-root ----
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 ARG COMMIT_SHA=dev
 LABEL org.opencontainers.image.title="aethercode-exec-rs" \
       org.opencontainers.image.source="https://github.com/stjosephsplacements/AetherCode-Execution-Engine" \

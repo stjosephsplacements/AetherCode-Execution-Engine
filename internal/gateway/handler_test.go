@@ -394,7 +394,7 @@ func TestHandleGetSubmission_NotFound(t *testing.T) {
 	judgeSrv := fakeJudgeServer(t, "1.13.0")
 	judge := sandbox.NewClient(judgeSrv.URL, "test-token")
 	_, rdb := newTestRedis(t)
-	pool := newUnreachablePGPool(t)
+	pool := newFakePGPool(t)
 
 	submitStream := queue.NewStream(rdb, "ac:submissions:submit", "workers")
 	runStream := queue.NewStream(rdb, "ac:submissions:run", "workers")

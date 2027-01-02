@@ -31,16 +31,27 @@ impl Queue {
     /// # Errors
     /// Fails on a Redis error.
     pub async fn enqueue(&self, stream: &str, job_id: &str) -> Result<()> {
-        let _: String = redis::cmd("XADD")
-            .arg(stream)
+        self.notify(stream, job_id, None).await
+    }
+
+    pub(crate) async fn notify(
+        &self,
+        stream: &str,
+        job_id: &str,
+        expires_at: Option<i64>,
+    ) -> Result<()> {
+        let mut cmd = redis::cmd("XADD");
+        cmd.arg(stream)
             .arg("MAXLEN")
             .arg("~")
             .arg(STREAM_MAXLEN)
             .arg("*")
             .arg("submission_id")
-            .arg(job_id)
-            .query_async(&mut self.conn.clone())
-            .await?;
+            .arg(job_id);
+        if let Some(expires_at) = expires_at {
+            cmd.arg("expires_at").arg(expires_at);
+        }
+        let _: String = cmd.query_async(&mut self.conn.clone()).await?;
         Ok(())
     }
 
