@@ -361,7 +361,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_RATE_LIMIT_BURST` | `10` | Maximum token burst capacity per user |
 | `AC_RATE_LIMIT_UNAUTH_PER_MINUTE` | `0` | Per-IP rate limit for unauthenticated callers (0 disables) |
 | `AC_RATE_LIMIT_UNAUTH_BURST` | `5` | Burst allowance for unauthenticated IP calls |
-| `AC_ADMISSION_MAX_QUEUE_DEPTH` | `0` (workers × 2) | Stream depth ceiling beyond which new jobs are rejected with 429. `0` means twice the effective worker count |
+| `AC_ADMISSION_MAX_QUEUE_DEPTH` | `0` (workers × 2), required for `--role gateway` | Stream depth ceiling beyond which new jobs are rejected with 429. It is a queue depth, not a concurrency limit: set it to at least the concurrent submissions expected at peak. `0` means twice the effective worker count, which is only meaningful when this process runs workers; a gateway that runs none refuses to start without it |
 | `AC_SUBMIT_WEIGHT` | `3` | Fair queuing weight of submit queue relative to run queue |
 | `AC_CORS_ALLOWED_ORIGINS` | *(Empty, disabled)* | Comma-delimited list of accepted browser origins |
 | `AC_STREAM_NAME` | `ac:submissions` | Legacy single-stream fallback key |
@@ -381,7 +381,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 - [ ] **Secret Authentication:** Change `AC_JUDGE_TOKEN` to a cryptographically secure random string.
 - [ ] **Identity Integration:** Activate `AC_AUTH_ENABLED=true` and configure matching `AC_OIDC_AUDIENCE` credentials.
 - [ ] **Worker Sizing:** Align `AC_WORKER_COUNT` with host CPU core density and go-judge container parallelism (for example, 64 workers on 64 physical cores).
-- [ ] **Queue Capacity:** Adjust `AC_ADMISSION_MAX_QUEUE_DEPTH` to `20000` or higher when handling high-concurrency contest events.
+- [ ] **Queue Capacity:** `AC_ADMISSION_MAX_QUEUE_DEPTH` is required on a gateway that runs no workers and should be at least the expected concurrent submissions at peak, `20000` or higher for high-concurrency contest events. Too small a depth answers students with 429 "server is busy" while the engine has capacity.
 - [ ] **Cross-Origin Protection:** Restrict `AC_CORS_ALLOWED_ORIGINS` strictly to authorized web app domains.
 
 ---
@@ -838,13 +838,13 @@ If queue wait dominates, add capacity; if `run` dominates, look at the language 
 - On a multi-socket host, run one engine plus one go-judge per NUMA node (for example `numactl --cpunodebind=0 --membind=0` for each pair, each with its own listen address and `-parallelism` set to that node's physical cores) rather than one pair on one node. The published benchmark used a single node of a 256-thread host.
 - Raise go-judge's `-pre-fork` toward its parallelism so a burst does not wait for sandbox creation.
 
-**Pools.** The database pool defaults to 128 connections (`AC_DB_MAX_CONNS`) and the Redis pool to 256 (`AC_REDIS_POOL_SIZE`, with `AC_REDIS_MIN_IDLE_CONNS` kept open). Ingest can use up to 512 database connections at once, so under heavy submission traffic raise `AC_DB_MAX_CONNS` (and PostgreSQL's `max_connections`) first; watch `ac_job_stage_seconds{stage="claim"}` and `{stage="persist"}`.
+**Pools.** The database pool defaults to 32 connections (`AC_DB_MAX_CONNS`) and the Redis pool to 256 (`AC_REDIS_POOL_SIZE`, with `AC_REDIS_MIN_IDLE_CONNS` kept open). Ingest can use up to 512 database connections at once, so under heavy submission traffic raise `AC_DB_MAX_CONNS` (and PostgreSQL's `max_connections`) first; watch `ac_job_stage_seconds{stage="claim"}` and `{stage="persist"}`. The engine refuses to start when `AC_DB_MAX_CONNS` is not smaller than the server's `max_connections`, because every process opens its own pool and a pool larger than the database allows loses accepted submissions rather than serving them.
 
 **Compiles.** Jobs with the same source, language, files and flags that arrive together share one compile (the rest wait for it), and later ones hit the compile cache (`AC_COMPILE_CACHE_TTL`). A caller that submits one job per test of the same program therefore compiles once, but a single job with all the tests is cheaper still: one queue entry, one event stream and one compile.
 
 **Output.** A job's full stdout and stderr go through Redis, the event log and every SSE client. Send `"output": "preview"` or `"none"` when only verdicts matter.
 
-**Overload.** `AC_ADMISSION_MAX_QUEUE_DEPTH` bounds how long a job can wait. A job admitted at the limit waits about depth ÷ completion rate, so lower the limit if that exceeds your verdict SLO. Rejected callers receive `Retry-After` computed from the measured completion rate.
+**Overload.** `AC_ADMISSION_MAX_QUEUE_DEPTH` bounds how long a job can wait. A job admitted at the limit waits about depth ÷ completion rate, so lower the limit if that exceeds your verdict SLO. Rejected callers receive `Retry-After` computed from the measured completion rate. The other direction matters more in an exam: a depth smaller than the burst sheds students who would have been served a few seconds later, and the answer they get is indistinguishable from an engine failure. A gateway that runs no workers has no way to derive the number from its own core count and refuses to start without it.
 
 ## Repository layout
 

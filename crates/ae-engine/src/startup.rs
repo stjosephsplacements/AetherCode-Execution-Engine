@@ -189,6 +189,27 @@ async fn or_stop<T>(token: &CancellationToken, fut: impl Future<Output = T>) -> 
     }
 }
 
+/// A gateway that runs no workers cannot derive a queue depth from its own core count.
+///
+/// `AC_ADMISSION_MAX_QUEUE_DEPTH` unset means `effective_workers() * 2`, and a gateway-only
+/// process has no workers, so the derivation is about the wrong machine: on a four-core gateway
+/// in front of a thirty-two worker fleet it admits two queued jobs and answers "server is busy"
+/// to everyone else, which during an exam sheds the assessment and looks like a slow judge.
+/// Guessing there is worse than not starting, so the gateway role requires the number.
+fn check_admission_depth(role: crate::Role, cfg: &Config) -> Result<(), String> {
+    if role == crate::Role::Gateway && cfg.admission_max_queue_depth == 0 {
+        return Err(
+            "AC_ADMISSION_MAX_QUEUE_DEPTH must be set when the gateway runs without workers: \
+             unset means twice the local worker count, and a gateway has none, so the queue \
+             depth would be derived from its own core count rather than the fleet. Set it to at \
+             least the concurrent submissions expected at peak (the shipped manifest uses 10000). \
+             It is a queue depth, not a concurrency limit."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 /// Runs the engine until shutdown. `Err` is fatal (non-zero exit).
 ///
 /// A signal during startup stops it at the current step and exits 0: nothing has been
@@ -209,6 +230,7 @@ pub async fn run(s: Settings) -> Result<(), String> {
         log_format = %cfg.log_format,
         "aethercode-exec starting"
     );
+    check_admission_depth(role, &cfg)?;
     if cfg.judge_token.trim().len() < MIN_JUDGE_TOKEN {
         return Err(format!(
             "AC_JUDGE_TOKEN must be at least {MIN_JUDGE_TOKEN} characters: go-judge is \
@@ -550,6 +572,27 @@ async fn finished(slot: &mut Option<JoinHandle<Result<(), String>>>) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_gateway_without_workers_must_be_given_a_queue_depth() {
+        let m: HashMap<String, String> = HashMap::new();
+        let cfg = Config::from_map(&m).unwrap();
+        let err = check_admission_depth(crate::Role::Gateway, &cfg).unwrap_err();
+        assert!(
+            err.contains("AC_ADMISSION_MAX_QUEUE_DEPTH"),
+            "the error has to name the setting: {err}"
+        );
+        // The single-process role does run workers, so deriving the depth from them is a
+        // statement about this process and stays allowed.
+        assert!(check_admission_depth(crate::Role::All, &cfg).is_ok());
+        let m: HashMap<String, String> = [(
+            "AC_ADMISSION_MAX_QUEUE_DEPTH".to_owned(),
+            "10000".to_owned(),
+        )]
+        .into();
+        let cfg = Config::from_map(&m).unwrap();
+        assert!(check_admission_depth(crate::Role::Gateway, &cfg).is_ok());
+    }
 
     #[test]
     fn judge_timeout_follows_job_timeout_above_the_floor() {

@@ -96,6 +96,15 @@ impl AppState {
             cfg.max_queue_depth(),
             Arc::new(Drain::new()),
         ));
+        // The cap that sheds "queue is full" is derived from the gateway's own worker count,
+        // which is a guess whenever workers run in other containers. Say the number out loud at
+        // startup, so an operator can see it rather than infer it from 429s under load.
+        tracing::info!(
+            admission_queue_depth = cfg.max_queue_depth(),
+            admission_queue_depth_configured = cfg.admission_max_queue_depth,
+            workers = cfg.effective_workers(),
+            "admission configured"
+        );
         Self {
             db,
             queue,
