@@ -205,8 +205,15 @@ def platform_sequence():
     else:
         status, _ = call("GET", f"/api/v1/submissions/{first['job_id']}?"
                                 + urlencode({"stream_token": first["stream_token"]}))
+        # And that the token is what grants it: with the key but a wrong token, the read has to
+        # be refused. Without this the check above would pass on the key alone and would not
+        # notice a token that had stopped working.
+        refused, _ = call("GET", f"/api/v1/submissions/{first['job_id']}?"
+                                 + urlencode({"stream_token": "0" * len(first["stream_token"])}))
         if status != 200:
             failures.append(f"platform/dedupe: the first stream token stopped working ({status})")
+        elif refused == 200:
+            failures.append("platform/dedupe: a wrong stream token was accepted")
         else:
             print("  ok   platform/dedupe: same job id, first token still valid", flush=True)
 
