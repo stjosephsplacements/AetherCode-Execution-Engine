@@ -289,10 +289,28 @@ pub struct ReadLimit<S> {
     cfg: ReadLimitLayer,
 }
 
-/// Paths this layer governs: the API surface a caller can poll, not the probes and not
-/// `/execute`, which does its own check once it knows the priority stream.
+/// Paths this layer governs: the enumerable reads, where hammering costs real work.
+///
+/// Three things are deliberately exempt, and the reason matters more than the list:
+/// the SSE stream, the websocket stream and the reads for a single submission. The
+/// platform authenticates with one API key and submits on behalf of every student in an
+/// exam, so one principal opening hundreds of verdict streams at once is the production
+/// shape, not abuse. It is also not polling: the client opens one stream per job and
+/// waits. Limiting those would throttle a live assessment at the worst possible moment.
+/// What stays limited is the surface a caller can enumerate without bound: the submission
+/// list, search, languages and the rest of `/api/v1`.
 fn limited(path: &str) -> bool {
-    path.starts_with("/api/v1/") && path != "/api/v1/execute" && path != "/api/v1/health"
+    if !path.starts_with("/api/v1/") || path == "/api/v1/execute" || path == "/api/v1/health" {
+        return false;
+    }
+    if matches!(path, "/api/v1/stream" | "/api/v1/ws") {
+        return false;
+    }
+    // /api/v1/submissions/<id> and anything under it: one submission's own reads.
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let single_submission =
+        segments.len() >= 4 && segments[2] == "submissions" && !segments[3].is_empty();
+    !single_submission
 }
 
 impl<S> Service<Request> for ReadLimit<S>
