@@ -38,6 +38,11 @@ CASES = [
 
 lock = threading.Lock()
 counts = {}
+# Every attempt's status, so a rejected submission says what rejected it. Without this the
+# only number for a rejected attempt is "client error", which cannot tell a 429 the caller
+# should back off from a 500 the engine has to answer for.
+attempts = {}
+retries = 0
 mismatched = []
 lost = []
 client_errors = 0
@@ -59,12 +64,25 @@ def call(method, path, body=None, timeout=20):
         return 0, {}
 
 
+def note_status(status):
+    global retries
+    with lock:
+        attempts[status] = attempts.get(status, 0) + 1
+        if status != 201:
+            retries += 1
+
+
 def submit_with_retry(body, deadline):
-    """A caller that sees a 5xx or a dropped connection retries, as the platform does."""
+    """A caller that sees a 5xx, a 429 or a dropped connection retries, as the platform does."""
     while time.time() < deadline:
         status, created = call("POST", "/api/v1/execute", body)
+        note_status(status)
         if status == 201:
             return created
+        if status == 429:
+            # Backing off is what the platform does with a 429, and what the limiter is for.
+            time.sleep(1.0)
+            continue
         if status in (0, 502, 503, 504):
             time.sleep(0.25)
             continue
@@ -141,6 +159,9 @@ def main():
 
     summary = {
         "concurrency_requested": CONCURRENCY,
+        "submit_attempts": sum(attempts.values()),
+        "submit_status_counts": {str(k): v for k, v in sorted(attempts.items())},
+        "submit_retries": retries,
         "languages": sorted({case[0] for case in CASES}),
         "submitted": submitted,
         "verdicts": counts,
@@ -151,6 +172,8 @@ def main():
         "client_errors": client_errors,
     }
     print(json.dumps(summary, indent=2), flush=True)
+    if submitted == 0:
+        raise SystemExit("no submission was accepted")
     if lost or mismatched:
         raise SystemExit(1)
 
