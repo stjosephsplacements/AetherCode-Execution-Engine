@@ -399,6 +399,21 @@ impl Db {
         Ok(())
     }
 
+    /// Callbacks the dispatcher gave up on in the last hour: the credential was discarded
+    /// after the retry limit, so the verdict exists and the caller was never told.
+    ///
+    /// # Errors
+    /// Fails on a database read error.
+    pub async fn dropped_callbacks(&self) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM execution_terminal_deliveries \
+             WHERE callback IS NULL AND callback_attempts >= 8 \
+               AND next_attempt_at > now() - interval '1 hour'",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Records a callback result and discards the credential after success or the retry limit.
     ///
     /// # Errors
