@@ -443,7 +443,7 @@ impl Worker {
         }
         self.publish(id, EventType::Running, None).await;
 
-        let is_sql_dialect = matches!(lang.id.as_str(), "postgres" | "mysql" | "sqlite");
+        let is_sql_dialect = matches!(lang.id.as_str(), "postgres" | "mysql");
         if is_sql_dialect {
             let mode = crate::sql_policy::SqlMode::from_compiler_flags(&set.compiler_flags);
             if let Err(reason) = crate::sql_policy::validate_sql(&lang.id, &sub.source_code, mode) {

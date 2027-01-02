@@ -386,7 +386,7 @@ Submit code for evaluation against test cases.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `language` | string | Yes | Supported language key: `c`, `cpp`, `java`, `go`, `python`, `javascript`, `sqlite`, etc. |
+| `language` | string | Yes | Supported language key: one of the nine in [Supported Languages and Runtime Limits](#supported-languages-and-runtime-limits). |
 | `source_code` | string | Yes | Primary source text up to 64 KB |
 | `tests` | array | Yes | Array of 1 to 100 test objects |
 | `tests[].input` | string | Yes | Test standard input (max 8 MB per test) |
@@ -408,7 +408,7 @@ Submit code for evaluation against test cases.
 | `output` | string | No | How much output each test's result carries: `full` (default; stdout and stderr in full plus 256-byte previews), `preview` (previews only) or `none` |
 | `stack_limit_kb` | integer | No | Per-test stack size limit in kilobytes (1024 to 1048576) |
 | `max_processes` | integer | No | Per-test process/thread limit (1 to 512); the language default otherwise |
-| `args` | array | No | Command-line arguments passed to the program on every test, as separate argv entries, never through a shell (max 16, 4 KB in total; not for `sqlite`) |
+| `args` | array | No | Command-line arguments passed to the program on every test, as separate argv entries, never through a shell (max 16, 4 KB in total; not for `postgres` or `mysql`) |
 | `idempotency_key` | string | No | Client key; duplicate submissions return the original job identifier |
 
 **Successful Response (`201 Created`):**
@@ -586,34 +586,37 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 
 ## Supported Languages and Runtime Limits
 
-The Rust engine, which releases publish, runs `c`, `cpp`, `java`, `go`, `python`, `javascript`, `typescript`, `sqlite`, `postgres` and `mysql`. The others below are in the Go engine only.
+Seven submission languages and two SQL databases. `crates/ae-sandbox/src/languages.toml` is the only
+file that names a language or pins a version: the OpenAPI `Language` enum, the table below and the Go
+engine's table are generated from it with `cargo run -p ae-sandbox --bin gen-languages`, and
+`crates/ae-sandbox/tests/source_of_truth.rs` fails if the table, the sandbox image and the enum ever
+disagree.
 
-| Language Identifier | Compiler / Runtime Environment | Compilation Step | Default CPU Limit | Default Memory Quota |
-|---|---|---|---|---|
-| `c` | GCC 13.3 (`-O2 -pipe -lm`) | Yes | 2.0 s | 512 MB |
-| `cpp` | G++ 16 (`-O2 -pipe -std=c++23`) | Yes | 2.0 s | 512 MB |
-| `java` | OpenJDK 21 (TieredCompilation level 1) | Yes | 2.0 s | 512 MB (Min 256 MB) |
-| `go` | Go 1.22 (`go build -o main`) | Yes | 2.0 s | 512 MB |
-| `python` | CPython 3.12 | No | 2.0 s | 512 MB |
-| `javascript` | Node.js 24 LTS | No | 2.0 s | 512 MB |
-| `sqlite` | SQLite 3.45 (`sqlite3 -batch`) | No | 2.0 s | 512 MB |
-| `postgres` | PostgreSQL 19 (dedicated SQL execution database) | No | 5.0 s | 1 GB |
-| `mysql` | MySQL 26.10 (own server, `deploy/k8s/exec-mysql.yaml`) | No | 5.0 s | 1 GB |
-| `bash` | Bash | No | 2.0 s | 256 MB |
-| `rust` | rustc 1.85 (`-O --edition=2021`) | Yes | 2.0 s | 512 MB |
-| `csharp` | Mono (`mcs`, `mono`) | Yes | 2.0 s | 512 MB (Min 128 MB) |
-| `php` | PHP CLI | No | 2.0 s | 512 MB |
-| `ruby` | Ruby | No | 2.0 s | 512 MB |
-| `kotlin` | `kotlinc` and OpenJDK 21 | Yes | 2.0 s | 512 MB (Min 256 MB) |
-| `typescript` | Bun | No | 2.0 s | 512 MB |
+<!-- BEGIN GENERATED: languages -->
+<!-- from crates/ae-sandbox/src/languages.toml, cargo run -p ae-sandbox --bin gen-languages; do not edit -->
+| Language | Version | Runtime image | Compiled | Default CPU | Default memory | Support |
+|---|---|---|---|---|---|---|
+| `c` | C23 (ISO/IEC 9899:2024) | `gcc:16` | Yes | 2.0 s | 512 MB | No LTS model |
+| `cpp` | C++23 (ISO/IEC 14882:2024) | `gcc:16` | Yes | 2.0 s | 512 MB | No LTS model |
+| `csharp` | .NET 10 (C# 14) | `mcr.microsoft.com/dotnet/sdk:10.0` | Yes | 2.0 s | 512 MB (min 256 MB) | .NET 10 LTS; supported until November 2028 |
+| `go` | 1.27.5 | `golang:1.27.5-trixie` | Yes | 2.0 s | 512 MB | No LTS model |
+| `java` | JDK 25 (Java SE 25) | `eclipse-temurin:25-jdk` | Yes | 2.0 s | 512 MB (min 256 MB) | LTS; Oracle release announcement of 16 September 2025 |
+| `javascript` | 26.15.1 | `node:26.15.1-trixie-slim` | No | 2.0 s | 512 MB | Node 26 Active LTS; supported to April 2029 |
+| `mysql` | 9.7 | `mysql:9.7` | No | 2.0 s | 256 MB | LTS; premier support to April 2031, extended support to April 2034 |
+| `postgres` | 19 | `postgres:19` | No | 2.0 s | 256 MB | Supported to November 2031 |
+| `python` | 3.15.3 | `python:3.15.3-slim-trixie` | No | 2.0 s | 512 MB | No LTS model; 3.15 supported to October 2031 |
+<!-- END GENERATED: languages -->
 
-The bundled sandbox image (`docker/go-judge`) installs every language above except `typescript` (Bun has no Debian package). Kotlin ships as a pinned JetBrains `kotlinc` (`KOTLIN_VERSION` in the Dockerfile). At startup, and every five minutes, the engine checks that each language's compiler and runtime exist in the sandbox: `GET /api/v1/languages` reports `available`, and `POST /api/v1/execute` answers `400` for a language that is not installed.
+At startup, and every five minutes, the engine checks that each language's compiler and runtime exist
+in the sandbox: `GET /api/v1/languages` reports `available`, and `POST /api/v1/execute` answers `400`
+for a language that is not installed.
 
-- **Live k3s Verification (12/16 `accepted` out-of-the-box):** `c`, `cpp`, `java`, `go`, `python`, `javascript`, `sqlite`, `bash`, `rust`, `php`, `ruby`, and `kotlin` all pass end-to-end execution (`accepted`).
-- **`csharp` (`mcs`/`mono`):** `crates/ae-sandbox/src/languages.toml` sets `HOME=/tmp` so Mono's startup probe succeeds inside read-only/sandboxed environments (rebuild `engine-rs` to pick up if running an older image).
-- **`postgres`, `mysql`:** run on their own servers. Apply `deploy/k8s/exec-postgres.yaml` and `deploy/k8s/exec-mysql.yaml` yourself; the kustomization does not include them. The Go engine does not use these servers: it needs `ae-pg-run` and `ae-mysql-run` in the sandbox image. **`typescript`** needs `bun` in the `go-judge` sandbox image; otherwise `GET /api/v1/languages` reports `available: false`.
+`postgres` and `mysql` do not run in the sandbox image. Their SQL runs on their own servers: apply
+`deploy/k8s/exec-postgres.yaml` and `deploy/k8s/exec-mysql.yaml` yourself; the kustomization does not
+include them.
 
-Compilation phase limits: C and C++ allow 10 s CPU and 256 MB RAM; Java allows 15 s CPU and 512 MB RAM; Go allows 30 s CPU and 1 GB RAM.
+Compilation phase limits: C and C++ allow 10 s CPU and 256 MB RAM; Java allows 15 s CPU and 512 MB
+RAM; C# allows 20 s CPU and 1 GB RAM; Go allows 60 s CPU and 2 GB RAM.
 
 ---
 

@@ -93,7 +93,9 @@ async fn health_reports_checks_versions_workers_and_queues() {
 #[tokio::test]
 async fn health_is_unhealthy_503_when_database_down() {
     let st = stack(StackOpts::default()).await;
-    st.pg.stop().await.unwrap();
+    if let Some(pg) = &st.pg {
+        pg.stop().await.unwrap();
+    }
     let start = std::time::Instant::now();
     let r = http()
         .get(format!("{}/api/v1/health", st.url))
@@ -797,4 +799,56 @@ async fn unknown_methods_are_labelled_other() {
     let text = String::from_utf8(ae_gateway::metrics::metrics().render()).unwrap();
     assert!(!text.contains("BREW"), "raw method leaked into labels");
     assert!(text.contains(r#"method="other""#));
+}
+
+#[tokio::test]
+async fn a_job_waits_the_queue_wait_timeout_before_it_expires() {
+    let st = stack(StackOpts::default()).await;
+    let resp = post_execute(&st, &run_body("1\n", "exact"), None).await;
+    assert_eq!(resp.status(), 201);
+    let job_id = resp.json::<Value>().await.unwrap()["job_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let expires: i64 = sqlx::query_scalar(
+        "SELECT expires_at_ms FROM execution_job_payloads WHERE submission_id = $1::uuid",
+    )
+    .bind(&job_id)
+    .fetch_one(st.db.pool())
+    .await
+    .unwrap();
+    let wait_ms = expires - common::now() * 1000;
+    assert!(
+        (29 * 60 * 1000..=30 * 60 * 1000 + 5_000).contains(&wait_ms),
+        "expires_at must be the 30m queue-wait timeout, not the 90s execution budget: {wait_ms}ms"
+    );
+}
+
+#[tokio::test]
+async fn stalled_chunked_uploads_do_not_hold_the_ingest_byte_budget() {
+    use std::io::Write;
+    let st = stack(StackOpts::default()).await;
+    let addr = st.url.trim_start_matches("http://").to_owned();
+    // Four chunked uploads that send one chunk and then stall. Without a Content-Length the
+    // gateway cannot know how large they will be.
+    let mut stalled = Vec::new();
+    for _ in 0..4 {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        s.write_all(
+            b"POST /api/v1/execute HTTP/1.1\r\nHost: localhost\r\n\
+              Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n\
+              b\r\n{\"language\"\r\n",
+        )
+        .unwrap();
+        s.flush().unwrap();
+        stalled.push(s);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let resp = post_execute(&st, &run_body("1\n", "exact"), None).await;
+    let status = resp.status().as_u16();
+    drop(stalled);
+    assert_eq!(
+        status, 201,
+        "a normal submit must not be refused while chunked uploads stall"
+    );
 }

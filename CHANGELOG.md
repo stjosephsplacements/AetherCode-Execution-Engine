@@ -7,6 +7,26 @@ and uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **One language list** — seven submission languages (C, C++, C#, Java, Python, JavaScript, Go) and two
+  SQL databases (MySQL, PostgreSQL), down from ten in the Rust table and sixteen in the Go table.
+  `crates/ae-sandbox/src/languages.toml` is now the only file that names a language or pins a version;
+  the OpenAPI `Language` enum, the `listLanguages` example, the README table and the Go engine's table
+  are generated from it, and `crates/ae-sandbox/tests/source_of_truth.rs` fails if the table, the
+  sandbox image and the enum disagree.
+- **Sandbox image** — adds .NET 10 LTS (C#, compiled by Roslyn's csc against the reference pack, so
+  nothing is restored at run time), moves Java from Temurin 27 (not an LTS) to Temurin 25 LTS, and
+  drops Bun and SQLite.
+- **Pins** — C23 (ISO/IEC 9899:2024) and C++23 (ISO/IEC 14882:2024) on gcc 16, .NET 10 LTS, JDK 25 LTS,
+  Python 3.15.3, Node 26 Active LTS, Go 1.27.5, PostgreSQL 19, MySQL 9.7 LTS.
+
+### Removed
+
+- **`bash`, `rust`, `php`, `ruby`, `kotlin`, `typescript` and `sqlite`** — no longer accepted by either
+  engine. `POST /api/v1/execute` answers 400 `unsupported language` for them; the Go engine's
+  `ae-pg-run`/`ae-mysql-run` hooks go with its table. `GET /api/v1/languages` no longer lists them.
+
 ### Fixed
 
 - **Java programs with more than one class** — only `Main.class` was kept after compiling, so nested, anonymous and

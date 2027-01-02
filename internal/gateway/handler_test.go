@@ -656,9 +656,9 @@ func TestHandleExecute_RejectsInvalidRunControls(t *testing.T) {
 		{"unknown output mode",
 			`{"language":"c","source_code":"int main(){}","output":"everything","tests":[{"input":"","expected_output":""}]}`,
 			"output must be one of: full, preview, none"},
-		{"args for sqlite",
-			`{"language":"sqlite","source_code":"select 1;","args":["x"],"tests":[{"input":"","expected_output":"1"}]}`,
-			"args are not supported for sqlite"},
+		{"args for a SQL language",
+			`{"language":"mysql","source_code":"select 1;","args":["x"],"tests":[{"input":"","expected_output":"1"}]}`,
+			"args are not supported for mysql"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

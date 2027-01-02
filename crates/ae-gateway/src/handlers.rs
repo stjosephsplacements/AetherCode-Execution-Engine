@@ -21,13 +21,14 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 use redis::aio::ConnectionManager;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const MAX_SOURCE_SIZE: usize = 64 * 1024;
 pub const MAX_TESTS: usize = 100;
@@ -64,8 +65,9 @@ pub struct AppState {
     pub started: Instant,
     /// `workers.configured` in the health response.
     pub worker_count: usize,
-    /// Jobs expire `job_timeout` after enqueue (`expires_at` on the stream entry).
-    pub job_timeout: Duration,
+    /// Jobs expire `queue_wait_timeout` after enqueue (`expires_at` on the stream entry):
+    /// the time they may spend waiting for a worker, not the per-attempt execution budget.
+    pub queue_wait_timeout: Duration,
     fair_queue_max_units: u32,
     submit_weight: u32,
     bulk_weight: u32,
@@ -103,7 +105,7 @@ impl AppState {
             ready: Arc::new(AtomicBool::new(false)),
             started: Instant::now(),
             worker_count: cfg.effective_workers(),
-            job_timeout: cfg.job_timeout,
+            queue_wait_timeout: cfg.queue_wait_timeout,
             fair_queue_max_units: cfg.fair_queue_max_units,
             submit_weight: cfg.submit_weight,
             bulk_weight: cfg.bulk_weight,
@@ -306,6 +308,60 @@ mod traceparent_tests {
     }
 }
 
+#[cfg(test)]
+mod nul_tests {
+    use super::{ExecuteRequest, TestInput, nul_field};
+    use std::collections::BTreeMap;
+
+    fn source(code: &str) -> ExecuteRequest {
+        ExecuteRequest {
+            source_code: code.to_owned(),
+            ..ExecuteRequest::default()
+        }
+    }
+
+    #[test]
+    fn names_the_field_that_carries_a_nul_byte() {
+        assert_eq!(nul_field(&source("print(1)")), None);
+        assert_eq!(
+            nul_field(&source("print(\u{0})")).as_deref(),
+            Some("source_code")
+        );
+
+        let mut r = source("print(1)");
+        r.tests = vec![
+            TestInput {
+                input: "1\n".to_owned(),
+                ..TestInput::default()
+            },
+            TestInput {
+                expected_output: "2\u{0}".to_owned(),
+                ..TestInput::default()
+            },
+        ];
+        assert_eq!(nul_field(&r).as_deref(), Some("tests[1].expected_output"));
+
+        let mut r = source("print(1)");
+        r.tests = vec![TestInput {
+            input: "1\u{0}".to_owned(),
+            ..TestInput::default()
+        }];
+        assert_eq!(nul_field(&r).as_deref(), Some("tests[0].input"));
+
+        let mut r = source("print(1)");
+        r.checker_code = "\u{0}".to_owned();
+        assert_eq!(nul_field(&r).as_deref(), Some("checker_code"));
+
+        let mut r = source("print(1)");
+        r.interactor_code = "\u{0}".to_owned();
+        assert_eq!(nul_field(&r).as_deref(), Some("interactor_code"));
+
+        let mut r = source("print(1)");
+        r.files = BTreeMap::from([("in.txt".to_owned(), "a\u{0}b".to_owned())]);
+        assert_eq!(nul_field(&r).as_deref(), Some("files[in.txt]"));
+    }
+}
+
 fn valid_checker(s: &str) -> bool {
     matches!(s, "" | "exact" | "token" | "float" | "custom")
 }
@@ -316,6 +372,33 @@ fn valid_output(s: &str) -> bool {
 
 fn valid_priority(s: &str) -> bool {
     matches!(s, "" | "run" | "submit" | "bulk")
+}
+
+/// The request field holding a U+0000 byte, if any. PostgreSQL `text` rejects that byte
+/// (SQLSTATE 22021), so a request carrying one could never be stored or judged.
+fn nul_field(req: &ExecuteRequest) -> Option<String> {
+    let nul = |s: &str| s.contains('\0');
+    if nul(&req.source_code) {
+        return Some("source_code".to_owned());
+    }
+    for (i, t) in req.tests.iter().enumerate() {
+        if nul(&t.input) {
+            return Some(format!("tests[{i}].input"));
+        }
+        if nul(&t.expected_output) {
+            return Some(format!("tests[{i}].expected_output"));
+        }
+    }
+    if nul(&req.checker_code) {
+        return Some("checker_code".to_owned());
+    }
+    if nul(&req.interactor_code) {
+        return Some("interactor_code".to_owned());
+    }
+    req.files
+        .iter()
+        .find(|(_, contents)| nul(contents))
+        .map(|(name, _)| format!("files[{name}]"))
 }
 
 /// Go's `url.ParseRequestURI` followed by the http(s) scheme check: the scheme is
@@ -470,28 +553,46 @@ async fn execute_traced(
     {
         return *response;
     }
-    // Enforce the same limit used to reserve capacity, including when the caller
-    // declared a shorter body than it actually sends.
-    let body_limit = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|length| length.to_str().ok()?.parse::<usize>().ok())
-        .unwrap_or(MAX_BODY_SIZE)
-        .min(MAX_BODY_SIZE);
-    let units = u32::try_from(body_limit.div_ceil(INGEST_BYTE_UNIT).max(1)).unwrap_or(u32::MAX);
-    let Ok(_bytes_permit) = st.ingest_bytes.clone().try_acquire_many_owned(units) else {
-        return ingest_busy();
+    // Byte capacity is reserved from the bytes that actually arrive, not from a declared
+    // Content-Length: a chunked request declares none, so reserving the maximum up front
+    // would let four stalled uploads hold the whole budget for bodies that never come.
+    let mut buf: Vec<u8> = Vec::new();
+    let mut _permits: Vec<OwnedSemaphorePermit> = Vec::new();
+    let mut reserved = 0u32;
+    let read = async {
+        let mut chunks = body.into_data_stream();
+        while let Some(chunk) = chunks.next().await {
+            let Ok(chunk) = chunk else {
+                return Err(bad("invalid JSON"));
+            };
+            if buf.len().saturating_add(chunk.len()) > MAX_BODY_SIZE {
+                return Err(bad("invalid JSON"));
+            }
+            buf.extend_from_slice(&chunk);
+            let units = u32::try_from(buf.len().div_ceil(INGEST_BYTE_UNIT)).unwrap_or(u32::MAX);
+            if units > reserved {
+                let Ok(permit) = st
+                    .ingest_bytes
+                    .clone()
+                    .try_acquire_many_owned(units - reserved)
+                else {
+                    return Err(ingest_busy());
+                };
+                _permits.push(permit);
+                reserved = units;
+            }
+        }
+        Ok(())
     };
-    let bytes =
-        match tokio::time::timeout(BODY_READ_TIMEOUT, axum::body::to_bytes(body, body_limit)).await
-        {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(_)) => return bad("invalid JSON"),
-            Err(_) => return bad("request body timed out"),
-        };
-    let Some(mut req) = decode_first(&bytes) else {
+    match tokio::time::timeout(BODY_READ_TIMEOUT, read).await {
+        Ok(Ok(())) => {}
+        Ok(Err(response)) => return response,
+        Err(_) => return bad("request body timed out"),
+    }
+    let Some(mut req) = decode_first(&buf) else {
         return bad("invalid JSON");
     };
-    drop(bytes);
+    drop(buf);
 
     if (!req.mode.is_empty() && req.mode != "run")
         || req
@@ -545,6 +646,9 @@ async fn execute_traced(
         .any(|t| t.input.len() > MAX_TEST_DATA_SIZE || t.expected_output.len() > MAX_TEST_DATA_SIZE)
     {
         return bad("test input/output exceeds 8MB");
+    }
+    if let Some(field) = nul_field(&req) {
+        return bad(&format!("{field} must not contain a NUL byte (U+0000)"));
     }
     if let Err(e) = ae_sandbox::validate_env(&req.env, langs) {
         return bad(&format!("env: {e}"));
@@ -739,7 +843,7 @@ async fn execute_traced(
         output_mode: req.output,
         traceparent: job_traceparent,
     };
-    let timeout_ms = i64::try_from(st.job_timeout.as_millis()).unwrap_or(i64::MAX);
+    let timeout_ms = i64::try_from(st.queue_wait_timeout.as_millis()).unwrap_or(i64::MAX);
     let expires_at_ms = unix_ms().saturating_add(timeout_ms);
     let mut spec = JobSpec {
         limits: Limits {

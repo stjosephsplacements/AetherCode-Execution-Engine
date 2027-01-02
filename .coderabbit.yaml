@@ -1,119 +1,135 @@
-# CodeRabbit configuration
-# Full review on every PR — security, performance, correctness, Go idioms.
-# https://docs.coderabbit.ai/getting-started/configure-coderabbit
+# CodeRabbit configuration.
+# Schema: https://docs.coderabbit.ai/reference/configuration (V2 reference, read 2027-01-02)
+# Tool catalog: https://docs.coderabbit.ai/tools/list
+#
+# Purpose of this file: stop the noise, keep the defect finding. CodeRabbit is not
+# a gate here; `test` and `lint` in ci.yml are the gate. This reviewer is worth
+# keeping only if every comment it posts is something a person would act on.
 
 language: "en-US"
-tone_instructions: "Be concise and direct. Lead with the most critical issues. Skip compliments."
-
-early_access: true
+tone_instructions: "Report defects only. No style, naming, formatting or preference comments. If you find nothing that could break a run, say so in one line and stop."
+early_access: false
 
 reviews:
-  review_status: true
+  # chill: balanced feedback. assertive (the previous setting) is documented as
+  # "more feedback, which may feel nitpicky", which is what it did.
+  profile: "chill"
+
+  # Walkthrough furniture off: it is the bulk of the comment volume and none of
+  # it is a finding.
+  high_level_summary: true
+  poem: false
+  sequence_diagrams: false
+  review_status: false
+  review_details: false
+  collapse_walkthrough: true
+
   auto_review:
     enabled: true
-    # Review PRs targeting ANY branch, including forks and draft PRs.
-    base_branches:
-      - ".*"
-    drafts: true
-    # Review every new commit pushed to an open PR, not just on open/reopen.
+    drafts: false
     auto_incremental_review: true
     ignore_title_keywords:
       - "WIP"
       - "[skip ci]"
+    base_branches:
+      - ".*"
 
-  # High-signal file filters — skip generated/lockfiles.
+  # Skip what cannot contain a defect a reviewer should post about. These are
+  # reviewed paths excluded from the review, not from the diff.
   path_filters:
-    - "!**/*.sum"
     - "!**/*.lock"
+    - "!**/*.sum"
+    - "!**/Cargo.lock"
+    - "!**/go.sum"
     - "!**/vendor/**"
     - "!**/testdata/**"
-    - "!**/.git/**"
+    - "!**/*.md"
+    - "!docs/**"
+    - "!markdowns/**"
+    - "!CHANGELOG.md"
+    - "!**/*.svg"
+    - "!**/node_modules/**"
 
-  # Assertive profile — surfaces real issues, not style nits.
-  profile: "assertive"
+  # Every tool that finds a defect in this repository. The rest stay off so the
+  # run stays fast and the comments stay few.
+  tools:
+    gitleaks:
+      enabled: true
+    trufflehog:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    hadolint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    yamllint:
+      enabled: true
+    markdownlint:
+      enabled: false
+    clippy:
+      enabled: true
+    semgrep:
+      enabled: true
+    osvScanner:
+      enabled: true
+    checkov:
+      enabled: true
+    trivy:
+      enabled: true
+    languagetool:
+      enabled: false
+    vale:
+      enabled: false
+    golangci-lint:
+      enabled: true
 
-  # Never collapse the walkthrough summary.
-  collapse_walkthrough: false
-
-  # Request changes on high-severity findings rather than just commenting.
-  request_changes_workflow: true
-
-  # Sequence diagram for complex PR flows.
-  sequence_diagrams: true
-
-  poem: false
-
-  # Per-path review instructions — CodeRabbit reads these before reviewing each path.
   path_instructions:
-    - path: "internal/auth/**"
+    - path: "crates/**"
       instructions: |
-        This is the OIDC JWT validation and user-provisioning layer.
-        Review for: JWT claim validation completeness (iss, aud, exp, sub),
-        timing-safe comparisons, cache invalidation correctness, SQL injection in
-        resolveUser/resolveTenant, token replay attacks, and privilege escalation
-        via role claim manipulation.
+        The live engine: it runs students' code and produces the verdict their
+        placement depends on. Review for defects only:
+        - wrong verdicts: WA/TLE/MLE/RE/CE edge cases, output normalisation,
+          trailing newline and blank-line handling, partial reads, exit status
+          mapping
+        - sandbox escapes: argument injection through language or source fields,
+          path traversal in file staging, limits not applied, output size caps
+        - data loss: an ACK before the work is durable, a message dropped
+          without a verdict, a submission stuck in a non-terminal state
+        - auth: JWT claim validation (iss, aud, exp, sub), tenant isolation, RLS
+          bypass, privilege escalation through a role claim
+        - concurrency: races on shared state, cancellation not propagated,
+          panic paths that leave a lock held
+        Do not comment on naming, formatting, module layout, test style or
+        documentation wording.
 
-    - path: "internal/sandbox/**"
+    - path: "crates/ae-db/**"
       instructions: |
-        This builds commands sent to the go-judge sandbox.
-        Review for: argument injection via language/source fields, resource limit
-        correctness (CPU/mem/proc), file path traversal in CopyIn, missing or
-        incorrect output size caps, and any path that could let user code escape
-        the sandbox or exfiltrate host data.
-
-    - path: "internal/worker/**"
-      instructions: |
-        Hot path: processes every code submission.
-        Review for: goroutine leaks, context cancellation propagation,
-        compile-cache invalidation correctness, race conditions on shared state,
-        verdict correctness (especially WA vs TLE edge cases), and any scenario
-        where a submission could be silently dropped without a verdict.
-
-    - path: "internal/queue/**"
-      instructions: |
-        Redis Streams consumer group logic — correctness is critical.
-        Review for: XAck reliability (must not ACK before handler succeeds),
-        reclaimer delivery-count off-by-one errors, message loss on panic,
-        pipeline atomicity in PrepareAndEnqueue, and correct handling of
-        Redis Nil errors vs network errors.
-
-    - path: "internal/gateway/**"
-      instructions: |
-        Public HTTP surface. Review for: input validation completeness,
-        CORS misconfiguration, SSE stream isolation (one user must not read
-        another's events), rate limit bypass paths, request-body size enforcement,
-        and Content-Type enforcement.
-
-    - path: "internal/db/**"
-      instructions: |
-        All DB interactions. Review for: missing parameterisation (SQLi),
-        transactions that should be atomic but aren't, missing index usage,
-        N+1 query patterns, and the advisory lock logic in Migrate.
+        Migrations and queries. Review for: an unparameterised query, a
+        transaction that should be atomic and is not, a migration that cannot be
+        re-applied, a missing index behind a hot path, RLS not enforced on a new
+        table. Anything else is out of scope.
 
     - path: ".github/workflows/**"
       instructions: |
-        CI/CD pipelines. Review for: secret exfiltration via untrusted inputs
-        (pull_request_target risks), unpinned action versions, overly broad
-        permissions, script injection via ${{ github.event.* }}, and whether
-        the promote/auto-merge logic could be gamed to bypass the human gate.
+        Review for: script injection through ${{ github.event.* }} into run
+        blocks, pull_request_target with a checkout of the PR head, a job that
+        can pass without running its tests, an unpinned action, permissions
+        broader than the job needs. Nothing else.
 
-    - path: "**/*_test.go"
+    - path: "deploy/**"
       instructions: |
-        Review for: missing race-detector coverage, table tests that don't
-        cover error paths, tests that pass even when the logic is wrong
-        (asserting too little), and any test that requires a live external
-        service but doesn't skip gracefully.
+        Review for: a container running as root where it need not, a missing
+        resource limit, a NetworkPolicy that does not isolate the sandbox, a
+        secret committed in a manifest. Nothing else.
 
-  knowledge_base:
-    # Learn from past PR discussions to improve future reviews.
-    learnings:
-      scope: auto
-    issues:
-      scope: auto
-    pull_requests:
-      scope: auto
-    jira:
-      project_keys: []
+    - path: "migrations/**"
+      instructions: |
+        Review for: a migration that cannot be applied twice, one that drops or
+        rewrites data without a backfill, a lock that blocks writes on a large
+        table. Nothing else.
 
 chat:
   auto_reply: true

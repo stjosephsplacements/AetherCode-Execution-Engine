@@ -1,0 +1,84 @@
+name: Infra
+
+# The workflows and the manifests are code. Both were drifting: two kustomize
+# manifest sets (deploy/k8s and deploy/k8s-overlays/rust) disagree with each
+# other, and nothing parsed either of them.
+
+on:
+  push:
+    branches: [development, production]
+  pull_request:
+    branches: [development, production]
+
+concurrency:
+  group: infra-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  workflows:
+    name: Workflows (actionlint + zizmor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: actionlint
+        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: true
+
+  manifests:
+    name: Manifests (kubeconform + kube-linter)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install kustomize and kubeconform
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.6.0/kustomize_v5.6.0_linux_amd64.tar.gz | tar xz
+          sudo mv kustomize /usr/local/bin/
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          sudo mv kubeconform /usr/local/bin/
+
+      # kustomize build renders every overlay into a single directory, so the two
+      # sets are compared against the same schemas instead of drifting quietly.
+      - name: Render and validate every overlay
+        run: |
+          set -euo pipefail
+          cp -n deploy/k8s/.env.secret.example deploy/k8s/.env.secret || true
+          mkdir -p /tmp/rendered
+          for dir in deploy/k8s deploy/k8s-overlays/rust; do
+            out="/tmp/rendered/$(echo "$dir" | tr '/' '_').yaml"
+            echo "rendering ${dir} -> ${out}"
+            kustomize build "$dir" > "$out"
+            kubeconform -strict -ignore-missing-schemas -summary "$out"
+          done
+
+      - name: kube-linter
+        uses: stackrox/kube-linter-action@87802a2f4e01abebb3ee3c67a3002fea71f6eae5 # v1.0.7
+        with:
+          directory: /tmp/rendered
+          format: sarif
+          output-file: kube-linter.sarif
+
+      - name: Upload kube-linter SARIF
+        if: always() && hashFiles('kube-linter.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: kube-linter.sarif
+          category: kube-linter

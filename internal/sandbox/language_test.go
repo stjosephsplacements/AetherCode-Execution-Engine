@@ -34,22 +34,25 @@ func TestBuildRunCmdSetsLimitsAndClock(t *testing.T) {
 	}
 }
 
-func TestBuildCompileCmdRustDefaults(t *testing.T) {
-	rustc := []string{"/usr/bin/rustc", "-O", "-o", "/w/a.out", "/w/main.rs"}
+// A caller flag replaces a default of the same name instead of following it.
+// No language in the table carries defaults today, so this uses a fixture.
+func TestBuildCompileCmdDefaults(t *testing.T) {
+	base := []string{"/usr/bin/rustc", "-O", "-o", "/w/a.out", "/w/main.rs"}
+	lang := LangConfig{Compiled: true, CompileArgs: base, CompileDefaults: []string{"--edition=2021"}}
 	tests := []struct {
 		name  string
 		flags []string
 		want  []string
 	}{
-		{"no flags compile as edition 2021", nil, append(slices.Clone(rustc), "--edition=2021")},
-		{"caller edition replaces the default", []string{"--edition=2018"}, append(slices.Clone(rustc), "--edition=2018")},
-		{"caller 2021 is not repeated", []string{"--edition=2021"}, append(slices.Clone(rustc), "--edition=2021")},
+		{"no flags keep the default", nil, append(slices.Clone(base), "--edition=2021")},
+		{"caller flag replaces the default", []string{"--edition=2018"}, append(slices.Clone(base), "--edition=2018")},
+		{"same value is not repeated", []string{"--edition=2021"}, append(slices.Clone(base), "--edition=2021")},
 		// rustc accepts -O twice, so a caller -O keeps the default edition.
-		{"other flags keep the default", []string{"-O"}, append(slices.Clone(rustc), "--edition=2021", "-O")},
+		{"other flags keep the default", []string{"-O"}, append(slices.Clone(base), "--edition=2021", "-O")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := BuildCompileCmdWithOptions(Languages["rust"], "fn main(){}", nil, tt.flags).Args
+			got := BuildCompileCmdWithOptions(lang, "fn main(){}", nil, tt.flags).Args
 			if !slices.Equal(got, tt.want) {
 				t.Fatalf("args = %q, want %q", got, tt.want)
 			}
@@ -64,23 +67,6 @@ func TestBuildCompileCmdWithoutDefaults(t *testing.T) {
 	want := append(slices.Clone(cpp.CompileArgs), "-O3")
 	if !slices.Equal(got, want) {
 		t.Fatalf("args = %q, want %q", got, want)
-	}
-}
-
-// kotlinc inherits a JVM that exceeds the sandbox proc budget unless SerialGC
-// and tiered-stop flags are passed through -J, matching javac.
-func TestKotlinCompileUsesConstrainedJVM(t *testing.T) {
-	cmd := BuildCompileCmd(Languages["kotlin"], "fun main(){}")
-	for _, want := range []string{"-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1", "-J-Xmx512m"} {
-		if !slices.Contains(cmd.Args, want) {
-			t.Fatalf("kotlin compile args %q missing %q", cmd.Args, want)
-		}
-	}
-	if cmd.ProcLimit != 128 {
-		t.Fatalf("kotlin CompileProc=%d, want 128", cmd.ProcLimit)
-	}
-	if !slices.Contains(cmd.Env, "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64") {
-		t.Fatalf("kotlin compile env missing JAVA_HOME: %q", cmd.Env)
 	}
 }
 

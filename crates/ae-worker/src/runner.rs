@@ -382,7 +382,16 @@ async fn run_interactive(
             }
             None => {
                 tr.stderr_preview = interactor.files.get("stderr").cloned().unwrap_or_default();
-                Verdict::WrongAnswer
+                // An interactor that could not run to a decision is an infrastructure
+                // failure: it says nothing about the student's answer.
+                if status_verdict(&interactor.status) == Some(Verdict::InternalError) {
+                    tr.message =
+                        truncate(&format!("interactor status: {}", interactor.status), 512)
+                            .to_owned();
+                    Verdict::InternalError
+                } else {
+                    Verdict::WrongAnswer
+                }
             }
         };
         results.push(tr);

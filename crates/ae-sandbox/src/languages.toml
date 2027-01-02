@@ -1,7 +1,22 @@
-# Built-in language table. It is the only place command templates are defined.
-# Replace it at startup with AC_LANGUAGES_FILE (same shape).
+# The one language table.
+#
+# Everything that names a submission language or pins its version is generated
+# from this file:
+#   api/openapi.yaml                    Language enum and listLanguages example
+#   README.md                           the supported-languages table
+#   internal/sandbox/languages_gen.go   the Go engine's table
+# Regenerate with: cargo run -p ae-sandbox --bin gen-languages
+# Drift fails:     cargo test -p ae-sandbox --test source_of_truth
+#
+# Seven submission languages and two SQL databases, nothing else.
 #
 # Per language:
+#   name          display name
+#   version       the version this deployment pins
+#   standard      the specification it implements, when it has one
+#   support       support window, from the vendor's own release page
+#   image_ref     image tag that provides the toolchain (the digest lives in image_file)
+#   image_file    the file that must pin image_ref
 #   compiler      argv of the toolchain version probe (`--version`)
 #   compile_cmd   compile template (absent for interpreted languages)
 #   execute_cmd   run template
@@ -15,6 +30,12 @@
 #   hello         self-test program; it must print "hello"
 
 [languages.c]
+name = "C"
+version = "C23"
+standard = "ISO/IEC 9899:2024"
+support = "No LTS model"
+image_ref = "gcc:16"
+image_file = "docker/go-judge/Dockerfile"
 compiler = ["/usr/bin/gcc", "--version"]
 allowed_flags = ["-O0", "-O1", "-O2", "-O3", "-Os", "-std=c99", "-std=c11", "-std=c17", "-std=c23", "-lm", "-Wall", "-Wextra", "-pedantic"]
 placement = { source = "/w/main.c", binary = "/w/a.out" }
@@ -32,6 +53,12 @@ env = ["PATH=/usr/bin:/bin"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 10 }
 
 [languages.cpp]
+name = "C++"
+version = "C++23"
+standard = "ISO/IEC 14882:2024"
+support = "No LTS model"
+image_ref = "gcc:16"
+image_file = "docker/go-judge/Dockerfile"
 compiler = ["/usr/bin/g++", "--version"]
 allowed_flags = ["-O0", "-O1", "-O2", "-O3", "-Os", "-std=c++11", "-std=c++14", "-std=c++17", "-std=c++20", "-std=c++23", "-lm", "-Wall", "-Wextra", "-pedantic"]
 placement = { source = "/w/main.cpp", binary = "/w/a.out" }
@@ -49,7 +76,41 @@ args = ["/w/a.out"]
 env = ["PATH=/usr/bin:/bin"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 10 }
 
+[languages.csharp]
+name = "C#"
+version = ".NET 10"
+standard = "C# 14"
+support = ".NET 10 LTS; supported until November 2028"
+image_ref = "mcr.microsoft.com/dotnet/sdk:10.0"
+image_file = "docker/go-judge/Dockerfile"
+# `dotnet --list-runtimes` proves the shared runtime is installed; the SDK itself
+# is not in the image, only Roslyn's csc and the reference pack.
+compiler = ["/usr/bin/dotnet", "--list-runtimes"]
+parallelism = 4
+placement = { source = "/w/Main.cs", binary = "/w/main.dll" }
+hello = '''
+Console.WriteLine("hello");
+'''
+[languages.csharp.compile_cmd]
+# Roslyn compiled directly against the reference pack: no MSBuild, no NuGet
+# restore, nothing fetched at run time. csc.rsp lists one -r: per reference
+# assembly (written by the image build).
+args = ["/usr/bin/dotnet", "/usr/local/dotnet/csc/csc.dll", "-nologo", "-nostdlib+", "@/usr/local/lib/csc.rsp", "-target:exe", "-out:/w/main.dll", "/w/Main.cs"]
+env = ["PATH=/usr/bin:/bin", "HOME=/tmp", "DOTNET_ROOT=/usr/local/dotnet", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1", "DOTNET_EnableDiagnostics=0"]
+limits = { cpu = 20_000_000_000, memory = 1_073_741_824, procs = 64 }
+[languages.csharp.execute_cmd]
+# The compiled dll carries no runtimeconfig of its own, so the run names the
+# framework the image ships instead of writing a file into the sandbox.
+args = ["/usr/bin/dotnet", "exec", "--runtimeconfig", "/usr/local/lib/net10.runtimeconfig.json", "/w/main.dll"]
+env = ["PATH=/usr/bin:/bin", "HOME=/tmp", "DOTNET_ROOT=/usr/local/dotnet", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1", "DOTNET_EnableDiagnostics=0"]
+limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 64, min_memory = 268_435_456 }
+
 [languages.go]
+name = "Go"
+version = "1.27.5"
+support = "No LTS model"
+image_ref = "golang:1.27.5-trixie"
+image_file = "docker/go-judge/Dockerfile"
 compiler = ["/usr/bin/go", "version"]
 placement = { source = "/w/main.go", binary = "/w/main" }
 hello = '''
@@ -69,6 +130,12 @@ env = ["PATH=/usr/bin:/bin", "GOMAXPROCS=2"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 64 }
 
 [languages.java]
+name = "Java"
+version = "JDK 25"
+standard = "Java SE 25"
+support = "LTS; Oracle release announcement of 16 September 2025"
+image_ref = "eclipse-temurin:25-jdk"
+image_file = "docker/go-judge/Dockerfile"
 compiler = ["/usr/bin/javac", "--version"]
 parallelism = 4
 placement = { source = "/w/Main.java", binary = "/w/main.jar" }
@@ -87,19 +154,12 @@ args = ["/usr/bin/java", "-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-
 env = ["PATH=/usr/bin:/bin", "JAVA_HOME=/usr/local/jdk"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50, min_memory = 268_435_456 }
 
-[languages.python]
-compiler = ["/usr/bin/python3", "--version"]
-parallelism = 8
-placement = { source = "/w/main.py" }
-hello = '''
-print("hello")
-'''
-[languages.python.execute_cmd]
-args = ["/usr/bin/python3", "/w/main.py"]
-env = ["PATH=/usr/bin:/bin"]
-limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }
-
 [languages.javascript]
+name = "JavaScript"
+version = "26.15.1"
+support = "Node 26 Active LTS; supported to April 2029"
+image_ref = "node:26.15.1-trixie-slim"
+image_file = "docker/go-judge/Dockerfile"
 compiler = ["/usr/bin/node", "--version"]
 parallelism = 8
 placement = { source = "/w/main.js" }
@@ -111,33 +171,14 @@ args = ["/usr/bin/node", "/w/main.js"]
 env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }
 
-[languages.sqlite]
-compiler = ["/usr/bin/sqlite3", "--version"]
-parallelism = 8
-placement = { stdin_is_source = true }
-allowed_flags = ["--sql-mode=read_only", "--sql-mode=dml"]
-hello = '''
-SELECT 'hello';
-'''
-[languages.sqlite.execute_cmd]
-args = ["/usr/bin/sqlite3", "-safe", ":memory:"]
-env = ["PATH=/usr/bin:/bin"]
-limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 10 }
-
-[languages.postgres]
-compiler = ["/bin/true"]
-parallelism = 8
-placement = { stdin_is_source = true }
-allowed_flags = ["--sql-mode=read_only", "--sql-mode=dml"]
-hello = '''
-SELECT 'hello';
-'''
-[languages.postgres.execute_cmd]
-args = ["/bin/true"]
-env = ["PATH=/usr/bin:/bin"]
-limits = { cpu = 2_000_000_000, memory = 268_435_456, procs = 10 }
-
 [languages.mysql]
+name = "MySQL"
+version = "9.7"
+support = "LTS; premier support to April 2031, extended support to April 2034"
+image_ref = "mysql:9.7"
+image_file = "deploy/k8s/exec-mysql.yaml"
+# SQL never runs inside go-judge: the worker's SQL runner executes it against the
+# server named by image_file, one throwaway database per run.
 compiler = ["/bin/true"]
 parallelism = 8
 placement = { stdin_is_source = true }
@@ -150,15 +191,39 @@ args = ["/bin/true"]
 env = ["PATH=/usr/bin:/bin"]
 limits = { cpu = 2_000_000_000, memory = 268_435_456, procs = 10 }
 
-[languages.typescript]
-compiler = ["/usr/local/bin/bun", "--version"]
+[languages.postgres]
+name = "PostgreSQL"
+version = "19"
+support = "Supported to November 2031"
+image_ref = "postgres:19"
+image_file = "deploy/k8s/exec-postgres.yaml"
+# SQL never runs inside go-judge: the worker's SQL runner executes it against the
+# server named by image_file, one throwaway schema per run.
+compiler = ["/bin/true"]
 parallelism = 8
-placement = { source = "/w/main.ts" }
+placement = { stdin_is_source = true }
+allowed_flags = ["--sql-mode=read_only", "--sql-mode=dml"]
 hello = '''
-const s: string = "hello";
-console.log(s);
+SELECT 'hello';
 '''
-[languages.typescript.execute_cmd]
-args = ["/usr/local/bin/bun", "run", "/w/main.ts"]
-env = ["PATH=/usr/bin:/bin", "HOME=/tmp"]
+[languages.postgres.execute_cmd]
+args = ["/bin/true"]
+env = ["PATH=/usr/bin:/bin"]
+limits = { cpu = 2_000_000_000, memory = 268_435_456, procs = 10 }
+
+[languages.python]
+name = "Python"
+version = "3.15.3"
+support = "No LTS model; 3.15 supported to October 2031"
+image_ref = "python:3.15.3-slim-trixie"
+image_file = "docker/go-judge/Dockerfile"
+compiler = ["/usr/bin/python3", "--version"]
+parallelism = 8
+placement = { source = "/w/main.py" }
+hello = '''
+print("hello")
+'''
+[languages.python.execute_cmd]
+args = ["/usr/bin/python3", "/w/main.py"]
+env = ["PATH=/usr/bin:/bin"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 50 }

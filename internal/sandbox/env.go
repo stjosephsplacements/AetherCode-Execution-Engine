@@ -31,11 +31,11 @@ var deniedEnvPrefixes = []string{
 	"MALLOC_", // glibc allocator tuning
 	"PYTHON",  // python3: PYTHONSTARTUP, PYTHONPATH, ...
 	"NODE_",   // node: NODE_OPTIONS=--require, NODE_PATH
-	"BUN_",    // bun (typescript): BUN_OPTIONS=--preload
-	"JAVA_",   // java, kotlin: JAVA_TOOL_OPTIONS, JAVA_OPTS
-	"_JAVA_",  // java, kotlin: _JAVA_OPTIONS
-	"JDK_",    // java, kotlin: JDK_JAVA_OPTIONS
-	"MONO_",   // mono (csharp): MONO_ENV_OPTIONS, MONO_PATH
+	"JAVA_",   // java: JAVA_TOOL_OPTIONS, JAVA_OPTS
+	"_JAVA_",  // java: _JAVA_OPTIONS
+	"JDK_",    // java: JDK_JAVA_OPTIONS
+	"DOTNET_", // csharp: DOTNET_STARTUP_HOOKS runs code before the submission
+	"NUGET_",  // csharp: NUGET_PACKAGES, restore hooks
 	"RUBY",    // ruby: RUBYOPT=-r, RUBYLIB
 	"PHP",     // php: PHPRC, PHP_INI_SCAN_DIR (auto_prepend_file)
 	"BASH",    // bash: BASH_ENV, BASHOPTS

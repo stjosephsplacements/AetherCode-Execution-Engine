@@ -5,9 +5,10 @@ mod common;
 
 use ae_core::eventlog::EventType;
 use ae_core::model::{Status, Verdict};
-use ae_sandbox::{CopyIn, FileId, RunResult, STATUS_ACCEPTED};
+use ae_sandbox::{CopyIn, FileId, RunResult, STATUS_ACCEPTED, STATUS_INTERNAL_ERROR};
 use common::{FakeSandbox, Harness, delivery, id};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::method;
@@ -690,4 +691,60 @@ async fn observer_sees_every_job_end_once() {
             "ended",
         ]
     );
+}
+
+#[tokio::test]
+async fn interactor_internal_error_is_not_the_students_wrong_answer() {
+    let h = Harness::new().await;
+    let j = id(1);
+    h.job_with(&j, "python", "print(42)", &[("10", "42")], |s| {
+        s.set.interactor_code = CPP.into();
+        s.set.interactor_language = "cpp".into();
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    h.sb.set_hook(move |_| {
+        let n = c.fetch_add(1, Ordering::SeqCst);
+        Some(RunResult {
+            status: if n == 0 {
+                STATUS_ACCEPTED.into()
+            } else {
+                STATUS_INTERNAL_ERROR.into()
+            },
+            ..RunResult::default()
+        })
+    });
+    h.worker().process(delivery(&j)).await.unwrap();
+    let row = h.store.row(&j);
+    assert_eq!(row.results[0].verdict, Verdict::InternalError);
+    assert_eq!(row.verdict, Some(Verdict::InternalError));
+    let events = h.bus.events.lock().unwrap().clone();
+    let verdict = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == EventType::Verdict)
+        .unwrap();
+    assert_eq!(verdict.data.as_ref().unwrap()["verdict"], "internal_error");
+}
+
+#[tokio::test]
+async fn a_deliberate_interactor_rejection_is_still_a_wrong_answer() {
+    let h = Harness::new().await;
+    let j = id(1);
+    h.job_with(&j, "python", "print(42)", &[("10", "42")], |s| {
+        s.set.interactor_code = CPP.into();
+        s.set.interactor_language = "cpp".into();
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    h.sb.set_hook(move |_| {
+        let n = c.fetch_add(1, Ordering::SeqCst);
+        Some(RunResult {
+            status: STATUS_ACCEPTED.into(),
+            exit_status: i32::from(n > 0),
+            ..RunResult::default()
+        })
+    });
+    h.worker().process(delivery(&j)).await.unwrap();
+    assert_eq!(h.store.row(&j).verdict, Some(Verdict::WrongAnswer));
 }

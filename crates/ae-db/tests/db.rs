@@ -9,7 +9,7 @@ use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 struct Env {
-    _c: ContainerAsync<Postgres>,
+    _c: Option<ContainerAsync<Postgres>>,
     url: String,
     db: Db,
 }
@@ -22,7 +22,59 @@ fn cfg(url: &str, app_url: &str) -> Config {
     Config::from_map(&m).unwrap()
 }
 
-async fn start() -> (ContainerAsync<Postgres>, String) {
+/// When `AC_TEST_DATABASE_URL` points at an already running PostgreSQL, give every test its
+/// own scratch database so tests cannot see each other's rows. Without that, a suite that
+/// expects a pristine schema fails on whichever test happens to run second, which reads like a
+/// product bug and is not one.
+///
+/// Roles are cluster-global, not per database, so the scratch setup also drops the previous
+/// scratch databases and the fixture roles a test creates. That keeps the suite re-runnable
+/// against a long-lived server and stops scratch databases accumulating.
+async fn scratch_database(base: &str) -> String {
+    use sqlx::{Connection, Row};
+    let mut conn = sqlx::PgConnection::connect(base)
+        .await
+        .expect("connect to AC_TEST_DATABASE_URL");
+
+    let stale: Vec<String> =
+        sqlx::query("SELECT datname FROM pg_database WHERE datname LIKE 'ac_test_%'")
+            .fetch_all(&mut conn)
+            .await
+            .expect("list scratch databases")
+            .iter()
+            .map(|r| r.get::<String, _>(0))
+            .collect();
+    for db in stale {
+        let drop = format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(drop.as_str()))
+            .execute(&mut conn)
+            .await
+            .expect("drop stale scratch database");
+    }
+    sqlx::raw_sql(
+        "DROP ROLE IF EXISTS gate; DROP ROLE IF EXISTS work; DROP ROLE IF EXISTS caller;",
+    )
+    .execute(&mut conn)
+    .await
+    .expect("drop stale fixture roles");
+
+    let name = format!("ac_test_{}", Uuid::new_v4().simple());
+    let create = format!("CREATE DATABASE {name}");
+    // `name` is a v4 UUID we just generated, so there is nothing to inject.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(create.as_str()))
+        .execute(&mut conn)
+        .await
+        .expect("create scratch database");
+    let split = base.rfind('?').unwrap_or(base.len());
+    let (head, tail) = base.split_at(split);
+    let idx = head.rfind('/').expect("database url needs a path");
+    format!("{}/{}{}", &head[..idx], name, tail)
+}
+
+async fn start() -> (Option<ContainerAsync<Postgres>>, String) {
+    if let Ok(url) = std::env::var("AC_TEST_DATABASE_URL") {
+        return (None, scratch_database(&url).await);
+    }
     let c = Postgres::default()
         .with_user("aethercode")
         .with_password("aethercode")
@@ -33,7 +85,7 @@ async fn start() -> (ContainerAsync<Postgres>, String) {
         .expect("start postgres:18 (is docker running?)");
     let port = c.get_host_port_ipv4(5432).await.unwrap();
     (
-        c,
+        Some(c),
         format!("postgres://aethercode:aethercode@127.0.0.1:{port}/aethercode_test"),
     )
 }
@@ -85,6 +137,11 @@ async fn scalar_i64(db: &Db, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(db.pool()).await.unwrap()
 }
 
+/// Migrations the embedded set applies, so adding one does not break every count.
+fn migrations() -> i64 {
+    i64::try_from(ae_db::MIGRATIONS.len()).unwrap()
+}
+
 #[tokio::test]
 async fn migrate_is_idempotent() {
     let e = env().await;
@@ -92,11 +149,11 @@ async fn migrate_is_idempotent() {
     e.db.migrate().await.unwrap();
     assert_eq!(
         scalar_i64(&e.db, "SELECT count(*) FROM schema_version").await,
-        14
+        migrations()
     );
     assert_eq!(
         scalar_i64(&e.db, "SELECT max(version)::bigint FROM schema_version").await,
-        14
+        migrations()
     );
 }
 
@@ -136,11 +193,11 @@ async fn concurrent_migrate_serialises_on_advisory_lock() {
     // A racing runner would hit the unique index on schema_version or re-run a migration.
     assert_eq!(
         scalar_i64(&db, "SELECT count(*) FROM schema_version").await,
-        14
+        migrations()
     );
     assert_eq!(
         scalar_i64(&db, "SELECT count(DISTINCT version) FROM schema_version").await,
-        14
+        migrations()
     );
 }
 
@@ -183,7 +240,8 @@ async fn migrates_a_database_already_migrated_by_go() {
         .fetch_all(db.pool())
         .await
         .unwrap();
-    assert_eq!(versions, (1..=14).collect::<Vec<_>>());
+    let last = i32::try_from(migrations()).unwrap();
+    assert_eq!(versions, (1..=last).collect::<Vec<_>>());
     assert_eq!(
         scalar_i64(
             &db,
@@ -355,6 +413,29 @@ async fn finish_with_results_writes_verdict_and_results() {
     assert_eq!(stored.len(), 2);
     assert_eq!(stored[1].verdict, Verdict::WrongAnswer);
     assert_eq!(stored[0].stdout_preview, "out");
+}
+
+#[tokio::test]
+async fn program_output_with_a_nul_byte_still_persists_a_verdict() {
+    let e = env().await;
+    let s = sub();
+    e.db.insert_submission(&s).await.unwrap();
+    let mut r = result(0, Verdict::Accepted);
+    r.stdout_preview = "a\u{0}b".to_owned();
+    r.stderr_preview = "\u{0}".to_owned();
+    assert!(
+        e.db.finish_with_results(&s.id, Verdict::Accepted, &[r])
+            .await
+            .unwrap(),
+        "the verdict transaction commits"
+    );
+    let stored = e.db.get_test_results(&s.id).await.unwrap();
+    assert_eq!(stored[0].stdout_preview, "a\u{FFFD}b");
+    assert_eq!(stored[0].stderr_preview, "\u{FFFD}");
+    assert_eq!(
+        e.db.get_submission(&s.id).await.unwrap().unwrap().verdict,
+        Some(Verdict::Accepted)
+    );
 }
 
 #[tokio::test]
@@ -751,13 +832,13 @@ async fn app_pool_falls_back_to_main_pool_without_url() {
     let e = env().await;
     assert_eq!(
         scalar_i64(&Db::clone(&e.db), "SELECT count(*) FROM schema_version").await,
-        14
+        migrations()
     );
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM schema_version")
         .fetch_one(e.db.app_pool())
         .await
         .unwrap();
-    assert_eq!(n, 14);
+    assert_eq!(n, migrations());
 }
 
 #[test]
@@ -893,4 +974,273 @@ async fn durable_dispatch_and_fenced_execution_survive_redis_delivery_loss() {
     assert_eq!(scalar_i64(&e.db,
         "SELECT count(*) FROM execution_terminal_deliveries WHERE published_at IS NOT NULL AND callback IS NULL"
     ).await, 1);
+}
+
+// Round 3: the guard clauses that had no test (AUDIT-M06). Each test below
+// fails when its guard is deleted from the SQL.
+// ---------------------------------------------------------------------------
+
+/// `claim_execution` refuses a row that already reached a terminal status.
+#[tokio::test]
+async fn claim_refuses_terminal_rows() {
+    let e = env().await;
+    let s = sub();
+    e.db.insert_submission(&s).await.unwrap();
+    let owner = Uuid::new_v4().to_string();
+    assert!(e.db.claim_execution(&s.id, &owner).await.unwrap());
+    assert!(
+        e.db.finish_execution(&s.id, Some(&owner), Verdict::Accepted, &[])
+            .await
+            .unwrap()
+    );
+    // Expire the lease too, so the refusal below can only come from the terminal
+    // clause and not from the live-lease clause next to it.
+    sqlx::query("UPDATE submissions SET execution_lease_until = now() WHERE id = $1")
+        .bind(Uuid::parse_str(&s.id).unwrap())
+        .execute(e.db.pool())
+        .await
+        .unwrap();
+    assert!(
+        !e.db
+            .claim_execution(&s.id, &Uuid::new_v4().to_string())
+            .await
+            .unwrap(),
+        "a terminal row must not be claimable"
+    );
+}
+
+/// `claim_execution` stops handing out a job once `execution_attempts` reaches 5.
+#[tokio::test]
+async fn claim_stops_after_the_retry_limit() {
+    let e = env().await;
+    let s = sub();
+    assert_eq!(
+        e.db.accept_execution(&s, b"in", None, "run", i64::MAX, "tok")
+            .await
+            .unwrap(),
+        (s.id.clone(), true)
+    );
+    for attempt in 1..=5 {
+        assert!(
+            e.db.claim_execution(&s.id, &Uuid::new_v4().to_string())
+                .await
+                .unwrap(),
+            "claim {attempt} must succeed"
+        );
+        sqlx::query("UPDATE submissions SET execution_lease_until = now() WHERE id = $1")
+            .bind(Uuid::parse_str(&s.id).unwrap())
+            .execute(e.db.pool())
+            .await
+            .unwrap();
+    }
+    assert!(
+        !e.db
+            .claim_execution(&s.id, &Uuid::new_v4().to_string())
+            .await
+            .unwrap(),
+        "claim 6 must be refused: execution_attempts reached 5"
+    );
+}
+
+/// `PICK` in the fleet scheduler stops re-dispatching a lapsed attempt at the same ceiling.
+#[tokio::test]
+async fn scheduler_stops_redispatching_after_the_retry_limit() {
+    let e = env().await;
+    let s = sub();
+    e.db.accept_with_dispatch(
+        &s,
+        b"fixture",
+        None,
+        "tok",
+        ae_db::Dispatch {
+            stream: "run",
+            expires_at_ms: i64::MAX,
+            scheduled: Some(ae_db::ScheduledIntake {
+                work_units: 1,
+                tier_weight: 1,
+                max_units: 12,
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    // Park the row as a lapsed attempt that has already used all five attempts.
+    sqlx::query(
+        "UPDATE submissions SET status = 'running', execution_attempts = 5, \
+         execution_lease_until = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&s.id).unwrap())
+    .execute(e.db.pool())
+    .await
+    .unwrap();
+    assert!(
+        e.db.claim_scheduled(&Uuid::new_v4().to_string())
+            .await
+            .unwrap()
+            .is_none(),
+        "a job at execution_attempts = 5 must not be dispatched again"
+    );
+    // One attempt below the ceiling is still dispatchable, so the test pins the
+    // count and not the status.
+    sqlx::query("UPDATE submissions SET execution_attempts = 4 WHERE id = $1")
+        .bind(Uuid::parse_str(&s.id).unwrap())
+        .execute(e.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        e.db.claim_scheduled(&Uuid::new_v4().to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        s.id
+    );
+}
+
+/// `update_execution` moves a row only for its owner, only on a live lease, and only
+/// while the row is non-terminal.
+#[tokio::test]
+async fn update_execution_requires_the_owner_and_a_live_lease() {
+    let e = env().await;
+    let s = sub();
+    e.db.insert_submission(&s).await.unwrap();
+    let owner = Uuid::new_v4().to_string();
+    let other = Uuid::new_v4().to_string();
+    assert!(e.db.claim_execution(&s.id, &owner).await.unwrap());
+    assert!(
+        !e.db
+            .update_execution(&s.id, &other, Some(Status::Compiling))
+            .await
+            .unwrap(),
+        "a different owner must not move the row"
+    );
+    assert!(
+        e.db.update_execution(&s.id, &owner, Some(Status::Compiling))
+            .await
+            .unwrap(),
+        "the owner with a live lease must move the row"
+    );
+    sqlx::query(
+        "UPDATE submissions SET execution_lease_until = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&s.id).unwrap())
+    .execute(e.db.pool())
+    .await
+    .unwrap();
+    assert!(
+        !e.db.update_execution(&s.id, &owner, None).await.unwrap(),
+        "an expired lease must be refused even for the owner"
+    );
+    // A terminal row stays put even for the owner holding a live lease.
+    sqlx::query(
+        "UPDATE submissions SET status = 'completed', execution_lease_until = now() + interval '45 seconds' WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&s.id).unwrap())
+    .execute(e.db.pool())
+    .await
+    .unwrap();
+    assert!(
+        !e.db
+            .update_execution(&s.id, &owner, Some(Status::Running))
+            .await
+            .unwrap(),
+        "a terminal row must not move"
+    );
+}
+
+/// Both terminal writers refuse a stale owner and an expired lease, and write nothing then.
+#[tokio::test]
+async fn finish_and_fail_require_the_owner_and_a_live_lease() {
+    let e = env().await;
+    let s = sub();
+    e.db.insert_submission(&s).await.unwrap();
+    let owner = Uuid::new_v4().to_string();
+    let other = Uuid::new_v4().to_string();
+    assert!(e.db.claim_execution(&s.id, &owner).await.unwrap());
+    assert!(
+        !e.db
+            .fail_execution(&s.id, Some(&other), false, Verdict::InternalError, "stale")
+            .await
+            .unwrap(),
+        "fail_execution must refuse another owner"
+    );
+    sqlx::query(
+        "UPDATE submissions SET execution_lease_until = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&s.id).unwrap())
+    .execute(e.db.pool())
+    .await
+    .unwrap();
+    assert!(
+        !e.db
+            .finish_execution(&s.id, Some(&owner), Verdict::Accepted, &[])
+            .await
+            .unwrap(),
+        "finish_execution must refuse an expired lease held by the right owner"
+    );
+    assert!(
+        !e.db
+            .fail_execution(
+                &s.id,
+                Some(&owner),
+                false,
+                Verdict::InternalError,
+                "expired"
+            )
+            .await
+            .unwrap(),
+        "fail_execution must refuse an expired lease held by the right owner"
+    );
+    let got = e.db.get_submission(&s.id).await.unwrap().unwrap();
+    assert_eq!(
+        (got.status, got.verdict),
+        (Status::Running, None),
+        "a refused terminal write must leave the row untouched"
+    );
+}
+
+/// One request larger than the whole admission budget is clamped to it, and the
+/// next request is refused because the budget is then full.
+#[tokio::test]
+async fn one_request_larger_than_the_budget_is_clamped_to_it() {
+    let e = env().await;
+    let huge = sub();
+    // max_units 12 against a request priced at 1000: the clamp admits it at the
+    // whole budget. Without the clamp the reservation is refused.
+    e.db.accept_with_dispatch(
+        &huge,
+        b"fixture",
+        None,
+        "tok",
+        ae_db::Dispatch {
+            stream: "run",
+            expires_at_ms: i64::MAX,
+            scheduled: Some(ae_db::ScheduledIntake {
+                work_units: 1_000,
+                tier_weight: 1,
+                max_units: 12,
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        e.db.accept_with_dispatch(
+            &sub(),
+            b"fixture",
+            None,
+            "tok",
+            ae_db::Dispatch {
+                stream: "run",
+                expires_at_ms: i64::MAX,
+                scheduled: Some(ae_db::ScheduledIntake {
+                    work_units: 1,
+                    tier_weight: 1,
+                    max_units: 12,
+                }),
+            },
+        )
+        .await,
+        Err(ae_db::Error::QueueCapacity)
+    ));
 }
