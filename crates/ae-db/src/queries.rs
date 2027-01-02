@@ -333,6 +333,27 @@ impl Db {
         .await?)
     }
 
+    /// True when a weighted row is queued and nothing can pick it up without the fair queue.
+    ///
+    /// A row written while `AC_FAIR_QUEUE_MAX_UNITS` was set carries `work_units > 0`. The Redis
+    /// dispatcher is gated on `work_units = 0` and the orphan reaper excludes weighted rows, so
+    /// those rows are served only by the worker's fair-queue poll. Turn the setting off on a
+    /// database that already holds them and every one waits until it expires and fails.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be read.
+    pub async fn has_queued_weighted_work(&self) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM execution_job_payloads p
+                 JOIN submissions s ON s.id = p.submission_id
+                 WHERE p.work_units > 0 AND s.status IN ('queued', 'running', 'compiling')
+             )",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Schedules the next notification attempt before handing out due queued jobs.
     ///
     /// # Errors

@@ -269,6 +269,25 @@ pub async fn run(s: Settings) -> Result<(), String> {
     };
     let db = db.map_err(|e| format!("database connection failed: {e}"))?;
     tracing::info!("database connected");
+    // Weighted rows are served only by the worker's fair-queue poll. A worker that starts with
+    // the fair queue off while the database still holds weighted rows would leave every one of
+    // them to expire and fail, which looks like the engine dropping submissions. Refuse instead.
+    if role.worker() && cfg.fair_queue_max_units == 0 {
+        match db.has_queued_weighted_work().await {
+            Ok(true) => {
+                return Err(
+                    "AC_FAIR_QUEUE_MAX_UNITS is 0 but the database holds queued work with \
+                     work_units > 0, written while the fair queue was enabled. Those rows are \
+                     dispatched only by the fair-queue poll, so with it off they expire and fail. \
+                     Set AC_FAIR_QUEUE_MAX_UNITS to the same value the gateway used, or drain \
+                     them first."
+                        .to_owned(),
+                );
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "could not check for queued weighted work"),
+        }
+    }
     if shadow {
         tracing::info!("shadow mode: migrations left to the authoritative engine");
     } else if cfg.db_separate_roles {
