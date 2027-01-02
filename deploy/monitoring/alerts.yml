@@ -33,22 +33,25 @@ groups:
             does not fall back to zero on its own.
 
       - alert: DLQPoisonRetained
-        expr: max(ac_dlq_poison_stream_depth) > 0
+        expr: max by (job) (ac_dlq_poison_stream_depth) > 0
         for: 24h
         labels:
           severity: info
         annotations:
-          summary: "Poison stream still holds {{ $value }} retained entries"
+          summary: "Poison stream for {{ $labels.job }} still holds {{ $value }} retained entries"
           description: >
             `ac:dlq:poison` is a forensic record, not a backlog of unprocessed work: the
-            gauge is its XLEN, and nothing consumes or trims the stream, so entries stay
-            until someone deletes them. This fires a day after the last inspection rather
-            than as a page. Inspect with `XRANGE ac:dlq:poison - + COUNT 10`, record what
-            you find, then clear the entries with `XDEL` (or `XTRIM ... MAXLEN` once the
-            incident is written up). In shadow mode the Rust engine measures its own
-            dead-letter stream `ac:dlq:poison:rust`, and both engines export the gauge
-            under the same name, so check which instance is firing before assuming the Go
-            stream is the one with entries.
+            gauge is its XLEN and nothing consumes the stream, so entries stay until
+            someone deletes them. Both engines cap it at about 10,000 entries
+            (`XADD ... MAXLEN ~ 10000`), so during a large incident the oldest records are
+            discarded as new ones arrive: record what you find rather than assuming it will
+            still be there tomorrow. This fires a day after the last inspection rather than
+            as a page. Read the newest entries with `XREVRANGE ac:dlq:poison + - COUNT 10`
+            (each carries `submission_id`, `source_stream` and `orig_msg_id`, not the
+            failure), then clear the ones you have written up with `XDEL`. In shadow mode
+            the Rust engine measures its own stream `ac:dlq:poison:rust`, and both engines
+            export the gauge under the same name, which is why this rule keeps the job
+            label: read it before assuming the Go stream is the one with entries.
 
       # ── Worker stall ────────────────────────────────────────────────────────
       - alert: AllWorkersIdle

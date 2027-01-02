@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "Poison dead-letter inspection. Depth is retained entries (nothing consumes or trims the stream); churn is the arrival rate. A Rust instance running --shadow dead-letters to ac:dlq:poison:rust and reports that stream's depth under the same metric name, so use the job selector to tell the two engines apart.",
+  "description": "Poison dead-letter inspection. Depth is retained entries (nothing consumes the stream, and both engines cap it at about 10,000 with MAXLEN ~, so the oldest are discarded); churn is the arrival rate. A Rust instance running --shadow dead-letters to ac:dlq:poison:rust and reports that stream's depth under the same metric name, so use the job selector to tell the two engines apart.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -27,7 +27,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Retained entries (XLEN) of the dead-letter stream, sampled every 15s. Nothing consumes or trims this stream: the number only falls when someone deletes entries, so a flat line is not a backlog that is being worked off.",
+      "description": "Retained entries (XLEN) of the dead-letter stream, sampled every 15s. Nothing consumes it, so the number only falls when someone deletes entries or when the stream passes its approximate 10,000-entry cap; a flat line is not a backlog being worked off.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -165,7 +165,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Retained entries (XLEN) of the dead-letter stream over time. History here is retained, not outstanding work; pair it with the churn panels to see whether poison is still arriving.",
+      "description": "Retained entries (XLEN) of the dead-letter stream over time. History here is retained, not outstanding work, and it is capped at about 10,000 entries; pair it with the churn panels to see whether poison is still arriving.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -367,7 +367,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Current backlog depth across the source submission Redis streams.",
+      "description": "Queue depth per source stream. The Go engine reports the stream's XLEN, which includes acknowledged history, so its line is retained length rather than work waiting; the Rust engine counts waiting and in-flight jobs. Do not compare the two as if they measured the same thing.",
       "fieldConfig": {
         "defaults": {
           "color": {

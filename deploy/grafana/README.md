@@ -56,16 +56,19 @@ Depth and churn answer different questions, and only one of them is a page.
 
 - **Churn** (`ac_poison_messages_total`) counts messages the reclaimer dead-lettered. A rise
   means poison is being produced right now: that is the alert (`DLQPoisonArrivals`).
-- **Depth** (`ac_dlq_poison_stream_depth`) is the stream's `XLEN`. Nothing consumes or trims
-  the stream, so it never falls on its own and a flat line is not a backlog being worked off.
-  It is the forensic record, and `DLQPoisonRetained` fires only after a day without an
-  inspection.
+- **Depth** (`ac_dlq_poison_stream_depth`) is the stream's `XLEN`. Nothing consumes it, so it
+  never falls on its own, and a flat line is not a backlog being worked off. It is not
+  unbounded either: both engines append with `XADD ... MAXLEN ~ 10000`, so once an incident
+  passes about ten thousand entries the oldest are discarded as new ones arrive.
+  `DLQPoisonRetained` fires only after a day without an inspection.
 
 Inspecting and clearing:
 
 ```bash
-# Read the most recent entries; each one carries the submission id and the failure.
-redis-cli XRANGE ac:dlq:poison - + COUNT 10
+# The newest entries first: XRANGE reads from the oldest, which on a long incident shows
+# you entries from days ago. Each carries submission_id, source_stream and orig_msg_id,
+# not the failure itself; the failure is in the worker log for that submission.
+redis-cli XREVRANGE ac:dlq:poison + - COUNT 10
 # After the incident is written up, drop the entries you have recorded.
 redis-cli XDEL ac:dlq:poison <entry-id> [<entry-id> ...]
 ```
