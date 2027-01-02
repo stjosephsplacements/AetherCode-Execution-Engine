@@ -1,7 +1,8 @@
 use crate::Result;
 use ae_core::Config;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{Postgres, Transaction};
+use std::str::FromStr;
 use std::time::Duration;
 
 /// Main pool plus the optional row-level-security pool.
@@ -32,6 +33,12 @@ pub async fn connect(cfg: &Config) -> Result<Db> {
     Ok(Db { pool, app })
 }
 
+/// Bound on one statement, so a pathological query cannot hold a pooled connection (and the
+/// worker behind it) forever. Migrations clear it for their own transaction.
+const STATEMENT_TIMEOUT: &str = "60s";
+/// Bound on waiting for a lock, so a contended advisory lock fails instead of hanging.
+const LOCK_TIMEOUT: &str = "30s";
+
 async fn open(url: &str, min: usize, max: usize) -> Result<PgPool> {
     // Bounds are validated or constant, so the narrowing cannot truncate.
     #[allow(clippy::cast_possible_truncation)]
@@ -39,7 +46,10 @@ async fn open(url: &str, min: usize, max: usize) -> Result<PgPool> {
         .min_connections(min as u32)
         .max_connections(max as u32)
         .acquire_timeout(Duration::from_secs(10))
-        .connect(url)
+        .connect_with(PgConnectOptions::from_str(url)?.options([
+            ("statement_timeout", STATEMENT_TIMEOUT),
+            ("lock_timeout", LOCK_TIMEOUT),
+        ]))
         .await?)
 }
 

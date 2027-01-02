@@ -154,9 +154,28 @@ impl Store for ae_db::Db {
         }
         match ae_db::Db::get_submission(self, id).await? {
             Some(sub) if matches!(sub.status, Status::Completed | Status::Failed) => Ok(None),
-            Some(_) => Err(Error::Other(format!(
-                "submission {id} has a live worker lease"
-            ))),
+            // Another worker owns a live lease on it. That is not a failure of this
+            // delivery: acking it keeps a healthy, already-running job out of the reclaimer's
+            // redelivery loop and out of the dead-letter stream. If that worker dies, the
+            // lease expires and the durable dispatcher hands the job out again.
+            //
+            // That last part is what makes the ack safe, and it only holds when the job has a
+            // durable payload to re-issue. A submission that predates durable intake has no
+            // payload row and its only copy is this stream message, so acking it would lose
+            // the job if the holder died. Those keep the old behaviour and stay unacked.
+            Some(_) => {
+                if self.execution_payload(id).await?.is_some() {
+                    tracing::info!(
+                        submission_id = id,
+                        "skipping a delivery another worker holds"
+                    );
+                    Ok(None)
+                } else {
+                    Err(Error::Other(format!(
+                        "submission {id} has a live worker lease and no durable payload"
+                    )))
+                }
+            }
             None => Err(Error::Other(format!("worker: submission {id} not found"))),
         }
     }
