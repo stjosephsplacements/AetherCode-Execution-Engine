@@ -232,6 +232,11 @@ impl Queue {
         if set.callback_url.is_empty() {
             return Ok(None);
         }
+        if self.master_key.is_none() && !set.callback_secret.is_empty() {
+            return Err(Error::Crypto(
+                "callback_secret requires AC_WEBHOOK_MASTER_KEY".into(),
+            ));
+        }
         let secret = match &self.master_key {
             Some(key) if !set.callback_secret.is_empty() => encrypt(key, &set.callback_secret)?,
             _ => set.callback_secret.as_bytes().to_vec(),
@@ -262,6 +267,11 @@ impl Queue {
     /// # Errors
     /// Fails if encryption or encoding fails.
     pub fn encode_execution_input(&self, spec: &mut JobSpec) -> Result<Vec<u8>> {
+        if self.master_key.is_none() && !spec.set.callback_secret.is_empty() {
+            return Err(Error::Crypto(
+                "callback_secret requires AC_WEBHOOK_MASTER_KEY".into(),
+            ));
+        }
         let encrypted = self
             .master_key
             .as_ref()
@@ -306,6 +316,11 @@ impl Queue {
         stream: &str,
     ) -> Result<redis::Pipeline> {
         let id = &job.job_id;
+        if self.master_key.is_none() && !set.callback_secret.is_empty() {
+            return Err(Error::Crypto(
+                "callback_secret requires AC_WEBHOOK_MASTER_KEY".into(),
+            ));
+        }
         let mut pipe = redis::pipe();
         if !set.tests.is_empty() {
             let secret: std::borrow::Cow<'_, [u8]> =

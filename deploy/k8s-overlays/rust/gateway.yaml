@@ -84,7 +84,7 @@ spec:
                 secretKeyRef: {name: aethercode-exec-secrets, key: AC_API_KEY, optional: true}
             - name: AC_WEBHOOK_MASTER_KEY
               valueFrom:
-                secretKeyRef: {name: aethercode-exec-secrets, key: AC_WEBHOOK_MASTER_KEY, optional: true}
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_WEBHOOK_MASTER_KEY}
             - name: AC_DATABASE_URL
               valueFrom:
                 secretKeyRef: {name: aethercode-exec-gateway-db, key: AC_DATABASE_URL}

@@ -29,6 +29,8 @@ const SQL_SCOPES_PER_WORKER: u32 = 4;
 
 static PG_POOL: OnceLock<std::result::Result<PgPool, String>> = OnceLock::new();
 static MYSQL_POOL: OnceLock<std::result::Result<MySqlPool, String>> = OnceLock::new();
+static PG_PROBE_POOL: OnceLock<std::result::Result<PgPool, String>> = OnceLock::new();
+static MYSQL_PROBE_POOL: OnceLock<std::result::Result<MySqlPool, String>> = OnceLock::new();
 
 fn pg_pool() -> std::result::Result<&'static PgPool, Error> {
     let res = PG_POOL.get_or_init(|| {
@@ -60,15 +62,45 @@ fn mysql_pool() -> std::result::Result<&'static MySqlPool, Error> {
     res.as_ref().map_err(|e| Error::Other(e.clone()))
 }
 
+fn pg_probe_pool() -> std::result::Result<&'static PgPool, Error> {
+    let res = PG_PROBE_POOL.get_or_init(|| {
+        let url = std::env::var("EXEC_POSTGRES_URL")
+            .map_err(|_| "EXEC_POSTGRES_URL is not configured".to_owned())?;
+        let options: PgConnectOptions = url
+            .parse()
+            .map_err(|_| "invalid PostgreSQL execution database configuration".to_owned())?;
+        Ok(PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(3))
+            .connect_lazy_with(options.disable_statement_logging()))
+    });
+    res.as_ref().map_err(|e| Error::Other(e.clone()))
+}
+
+fn mysql_probe_pool() -> std::result::Result<&'static MySqlPool, Error> {
+    let res = MYSQL_PROBE_POOL.get_or_init(|| {
+        let url = std::env::var("EXEC_MYSQL_URL")
+            .map_err(|_| "EXEC_MYSQL_URL is not configured".to_owned())?;
+        let options: MySqlConnectOptions = url
+            .parse()
+            .map_err(|_| "invalid MySQL execution database configuration".to_owned())?;
+        Ok(MySqlPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(3))
+            .connect_lazy_with(options.disable_statement_logging()))
+    });
+    res.as_ref().map_err(|e| Error::Other(e.clone()))
+}
+
 pub async fn probe_sql_execution(registry: &ae_sandbox::Registry) {
     let postgres = async {
-        match pg_pool() {
+        match pg_probe_pool() {
             Ok(pool) => sqlx::query("SELECT 1").execute(pool).await.is_ok(),
             Err(_) => false,
         }
     };
     let mysql = async {
-        match mysql_pool() {
+        match mysql_probe_pool() {
             Ok(pool) => sqlx::query("SELECT 1").execute(pool).await.is_ok(),
             Err(_) => false,
         }

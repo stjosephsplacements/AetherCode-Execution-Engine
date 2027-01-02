@@ -260,12 +260,22 @@ impl Db {
     /// Fails when the dispatch batch cannot be read or reserved.
     pub async fn due_dispatches(&self) -> Result<Vec<(String, String, i64)>> {
         sqlx::query(
+            "UPDATE submissions s
+             SET status = 'failed', verdict = 'internal_error',
+                 compile_stderr = 'execution lease expired before recovery',
+                 updated_at = now()
+             WHERE s.status IN ('running', 'compiling')
+               AND NOT EXISTS (
+                   SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = s.id
+               )
+               AND COALESCE(s.execution_lease_until, s.updated_at + interval '45 seconds') <= now()",
+        ).execute(&self.pool).await?;
+        sqlx::query(
             "WITH exhausted AS (
                 SELECT s.id FROM submissions s JOIN execution_job_payloads p ON p.submission_id = s.id
                 WHERE (s.status = 'queued' AND p.expires_at_ms <= (extract(epoch FROM now()) * 1000)::bigint)
                    OR (s.status IN ('running', 'compiling') AND s.execution_attempts >= 5
                        AND s.execution_lease_until <= now())
-                ORDER BY s.updated_at LIMIT 100 FOR UPDATE OF s SKIP LOCKED
              )
              UPDATE submissions s
              SET status = 'failed', verdict = 'internal_error',
@@ -703,6 +713,39 @@ impl Db {
         .bind(truncate(stderr, 4096))
         .bind(opt_id(owner)?)
         .bind(queued_only)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// Recovers a legacy pre-migration submission whose lease or queue expiry has elapsed
+    /// and that has no durable execution payload.
+    pub async fn fail_expired_legacy(
+        &self,
+        sub_id: &str,
+        verdict: Verdict,
+        stderr: &str,
+    ) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE submissions s SET status = 'failed', verdict = $2,
+             compile_stderr = $3, cpu_time_ns = 0, memory_bytes = 0,
+             test_count = 0, tests_passed = 0, updated_at = now()
+             WHERE s.id = $1 AND s.status NOT IN ('completed', 'failed')
+               AND NOT EXISTS (
+                   SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = s.id
+               )
+               AND (
+                   s.status = 'queued'
+                   OR (
+                       s.status IN ('running', 'compiling')
+                       AND COALESCE(s.execution_lease_until, s.updated_at + interval '45 seconds') <= now()
+                   )
+               )",
+        )
+        .bind(id(sub_id)?)
+        .bind(wire(verdict)?)
+        .bind(truncate(stderr, 4096))
         .execute(&self.pool)
         .await?
         .rows_affected();

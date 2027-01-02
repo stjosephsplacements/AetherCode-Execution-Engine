@@ -288,21 +288,17 @@ async fn legacy_plaintext_secret_passes_through_with_key() {
 }
 
 #[tokio::test]
-async fn no_key_stores_plaintext_and_encrypted_without_key_errors() {
+async fn no_key_rejects_callback_secret_and_encrypted_value_still_errors() {
     let mut e = env().await;
     let set = TestSet {
         callback_secret: "plain-secret".into(),
         ..set2()
     };
-    e.q.prepare_and_enqueue(&job("nokey"), &set, "ac:s")
+    assert!(e
+        .q
+        .prepare_and_enqueue(&job("nokey"), &set, "ac:s")
         .await
-        .unwrap();
-    let raw: String = e
-        .rdb
-        .hget("ac:tests:nokey", "callback_secret")
-        .await
-        .unwrap();
-    assert_eq!(raw, "plain-secret");
+        .is_err());
     let _: () = e
         .rdb
         .hset("ac:tests:nokey", "callback_secret", "enc:\0AAAA")

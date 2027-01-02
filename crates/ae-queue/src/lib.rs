@@ -68,8 +68,14 @@ impl ExpiryStore for ae_db::Db {
         message: &'a str,
     ) -> BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
-            Ok(self
+            if self
                 .fail_execution(job_id, None, true, verdict, message)
+                .await?
+            {
+                return Ok(true);
+            }
+            Ok(self
+                .fail_expired_legacy(job_id, verdict, message)
                 .await?)
         })
     }

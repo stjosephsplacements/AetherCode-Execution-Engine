@@ -466,6 +466,27 @@ async fn orphaned_submissions_lists_only_stale_queued() {
 }
 
 #[tokio::test]
+async fn due_dispatches_fails_legacy_expired_running_submission() {
+    let e = env().await;
+    let mut submission = sub();
+    submission.status = Status::Running;
+    e.db.insert_submission(&submission).await.unwrap();
+    sqlx::query(
+        "UPDATE submissions SET execution_lease_until = now() - interval '1 minute' \
+         WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&submission.id).unwrap())
+    .execute(e.db.pool())
+    .await
+    .unwrap();
+
+    let _ = e.db.due_dispatches().await.unwrap();
+    let recovered = e.db.get_submission(&submission.id).await.unwrap().unwrap();
+    assert_eq!(recovered.status, Status::Failed);
+    assert_eq!(recovered.verdict, Some(Verdict::InternalError));
+}
+
+#[tokio::test]
 async fn mark_webhook_delivered_is_true_only_once() {
     let e = env().await;
     let s = sub();
@@ -564,6 +585,15 @@ async fn separated_runtime_roles_enforce_the_scope_and_run_durable_jobs() {
             .fetch_all(gateway.pool())
             .await
             .is_err()
+    );
+    assert!(
+        sqlx::query(
+            "SELECT submission_id, stream, work_units, expires_at_ms \
+             FROM execution_job_payloads"
+        )
+        .fetch_all(gateway.pool())
+        .await
+        .is_ok()
     );
     assert!(
         sqlx::query("SELECT id FROM users")
