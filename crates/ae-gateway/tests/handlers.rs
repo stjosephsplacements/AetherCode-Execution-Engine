@@ -899,14 +899,17 @@ async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
     );
     assert_eq!(xlen(&st, "ac:submissions:run").await, 1, "enqueued once");
 
-    // The token from the first response still works after the retry.
+    // The token from the first response still works after the retry: the platform keeps using
+    // it, so a dedupe hit must not disturb it.
     let url = format!("{}/api/v1/submissions/{id}", st.url);
     let r = http()
         .get(format!("{url}?stream_token={stream_token}"))
         .send()
         .await
         .unwrap();
-    assert_eq!(r.status(), 200);
+    let status = r.status();
+    let body = r.text().await.unwrap();
+    assert_eq!(status, 200, "the first stream token stopped working: {status} {body}");
 
     // And the retrying caller can read the job with nothing but its key, which is the
     // property the whole change exists for: a retry must not need the first response.
