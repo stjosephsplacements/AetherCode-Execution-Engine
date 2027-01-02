@@ -74,7 +74,6 @@ var templates = []struct {
 		{Language: "javascript", SourceCode: "const readline = require(\"readline\");\nconst rl = readline.createInterface({ input: process.stdin });\nrl.on(\"line\", (line) => { console.log(parseInt(line) * 2); rl.close(); });", Tests: []testInput{{"21\n", "42\n"}}, ExpectedVerdict: "accepted"},
 	}},
 	{20, []template{ // SQLite accepted (2%)
-		{Language: "sqlite", SourceCode: "CREATE TABLE t(x INTEGER);\nINSERT INTO t VALUES(1),(2),(3);\nSELECT SUM(x) FROM t;", Tests: []testInput{{"", "6\n"}}, ExpectedVerdict: "accepted"},
 	}},
 	{30, []template{ // Go accepted (3%)
 		{Language: "go", SourceCode: "package main\nimport \"fmt\"\nfunc main() {\n\tvar n int\n\tfmt.Scan(&n)\n\tfmt.Println(n * 2)\n}", Tests: []testInput{{"21\n", "42\n"}}, ExpectedVerdict: "accepted"},

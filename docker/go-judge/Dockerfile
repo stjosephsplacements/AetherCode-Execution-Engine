@@ -36,7 +36,7 @@ RUN set -eux; \
     cp -a "$ref/ref/net10.0/." /dotnet/ref/net10.0/; \
     du -sh /dotnet
 
-FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 COPY --from=gcc /usr/local/ /usr/local/
 COPY --from=py /usr/local/ /usr/local/
 COPY --from=go /usr/local/go /usr/local/go
