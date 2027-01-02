@@ -9,6 +9,9 @@ duration=${4:-180}
 # burst of 10 would answer most of 400 concurrent callers itself and the run would measure the
 # limiter instead of the engine. The verdict run leaves it alone, so what ships is unchanged.
 export AC_FIXTURE_RATE_LIMIT_PER_MINUTE=${AC_FIXTURE_RATE_LIMIT_PER_MINUTE:-1000000}
+# Sized to the burst: one queued job per concurrent caller, so a student is queued rather than
+# told the server is busy. The engine's drain rate is what the run then measures.
+export AC_FIXTURE_ADMISSION_MAX_QUEUE_DEPTH=${AC_FIXTURE_ADMISSION_MAX_QUEUE_DEPTH:-512}
 # shellcheck source=scripts/e2e/fixture.sh
 . "$(dirname "$0")/fixture.sh"
 

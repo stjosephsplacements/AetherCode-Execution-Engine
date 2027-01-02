@@ -62,6 +62,14 @@ if [[ -n ${AC_FIXTURE_RATE_LIMIT_PER_MINUTE:-} ]]; then
     limit_env=(-e "AC_RATE_LIMIT_PER_MINUTE=$AC_FIXTURE_RATE_LIMIT_PER_MINUTE"
         -e "AC_RATE_LIMIT_BURST=${AC_FIXTURE_RATE_LIMIT_BURST:-$AC_FIXTURE_RATE_LIMIT_PER_MINUTE}")
 fi
+# Admission control sheds with the same "server is busy" answer, and its cap is
+# `AC_ADMISSION_MAX_QUEUE_DEPTH` or, unset, two per worker the gateway thinks it has. A gateway
+# container runs no workers, so unset means two on a four-core runner and the queue refuses
+# everything a 400-caller burst offers. A caller that wants the engine measured rather than the
+# admission cap sets this; the default stays the engine's own.
+if [[ -n ${AC_FIXTURE_ADMISSION_MAX_QUEUE_DEPTH:-} ]]; then
+    limit_env+=(-e "AC_ADMISSION_MAX_QUEUE_DEPTH=$AC_FIXTURE_ADMISSION_MAX_QUEUE_DEPTH")
+fi
 docker run -d --name "$fixture-gateway" "${runtime[@]}" "${limit_env[@]}" \
     -e AC_DATABASE_URL="postgres://postgres:$db_password@$fixture-pg:5432/postgres" \
     -e AC_GATEWAY_ADDR=0.0.0.0:5100 -e AC_AUTH_ENABLED=false -e AC_API_KEY="$api_key" \
