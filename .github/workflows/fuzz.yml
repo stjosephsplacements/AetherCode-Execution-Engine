@@ -55,12 +55,16 @@ jobs:
           set -euo pipefail
           # Pairs, not bare function names: two packages may define a fuzz target with the
           # same name, and deduplicating on the name alone would quietly run one of them.
+          # The parameter name is not part of the contract: `func FuzzX(f *testing.F)` is the
+          # convention, not the rule, so match the type and take the name from that same
+          # signature. Matching the name alone would also pick up a helper called Fuzz*.
           mapfile -t pairs < <(
-            grep -rlE '^func Fuzz[A-Za-z0-9_]+\(f \*testing\.F\)' --include='*_test.go' . \
+            grep -rlE '^func Fuzz[A-Za-z0-9_]+\([A-Za-z_][A-Za-z0-9_]* \*testing\.F\)' --include='*_test.go' . \
               | while read -r file; do
                   pkg=$(dirname "$file")
-                  grep -oE '^func Fuzz[A-Za-z0-9_]+' "$file" \
-                    | awk -v pkg="$pkg" '{print pkg "|" $2}'
+                  grep -oE '^func Fuzz[A-Za-z0-9_]+\([A-Za-z_][A-Za-z0-9_]* \*testing\.F\)' "$file" \
+                    | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(.*/\1/' \
+                    | awk -v pkg="$pkg" '{print pkg "|" $0}'
                 done | sort -u
           )
           if [ "${#pairs[@]}" -eq 0 ]; then
