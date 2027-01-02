@@ -47,6 +47,7 @@ docker run -d --name "$fixture-worker" "${runtime[@]}" \
 docker run -d --name "$fixture-gateway" "${runtime[@]}" \
     -e AC_DATABASE_URL="postgres://postgres:$db_password@$fixture-pg:5432/postgres" \
     -e AC_GATEWAY_ADDR=0.0.0.0:5100 -e AC_AUTH_ENABLED=false -e AC_API_KEY="$api_key" \
+    -e AC_ADMISSION_MAX_QUEUE_DEPTH=1000 \
     "$engine_image" --role gateway >/dev/null
 
 address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$fixture-gateway")
