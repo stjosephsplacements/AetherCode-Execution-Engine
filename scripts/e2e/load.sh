@@ -54,6 +54,12 @@ if [[ $postgres_down -gt 0 ]]; then
         fi
         sleep 1
     done
+    # Then wait longer than the re-dispatch interval before classifying. A submission that is
+    # written but not yet notified is re-notified within about 35 seconds of being written, so a
+    # query run the instant the database answers catches recovery in progress and would report a
+    # hole that is not there. What is left after this grace is what actually failed to recover.
+    echo "waiting ${AC_LOAD_RECOVERY_GRACE:-45}s of recovery grace before classifying" >&2
+    sleep "${AC_LOAD_RECOVERY_GRACE:-45}"
 else
     echo "restarting postgres" >&2
     docker restart "$fixture-pg" >/dev/null
