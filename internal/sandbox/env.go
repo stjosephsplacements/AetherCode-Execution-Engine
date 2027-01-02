@@ -39,9 +39,9 @@ var deniedEnvPrefixes = []string{
 	// and a language that comes back should not bring that hole with it.
 	"DOTNET_",
 	"NUGET_",
-	"RUBY",    // ruby: RUBYOPT=-r, RUBYLIB
-	"PHP",     // php: PHPRC, PHP_INI_SCAN_DIR (auto_prepend_file)
-	"BASH",    // bash: BASH_ENV, BASHOPTS
+	"RUBY", // ruby: RUBYOPT=-r, RUBYLIB
+	"PHP",  // php: PHPRC, PHP_INI_SCAN_DIR (auto_prepend_file)
+	"BASH", // bash: BASH_ENV, BASHOPTS
 }
 
 var deniedEnvKeys = map[string]bool{
