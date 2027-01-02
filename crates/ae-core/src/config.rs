@@ -30,6 +30,10 @@ pub struct Config {
     pub allow_unauth: bool,
     /// Shared key callers send as `X-API-Key`. When set, every route except the probes needs it (or a valid bearer token).
     pub api_key: String,
+    /// Stable name for the API key, used as its idempotency principal. Set this before the first
+    /// rotation: the default derives the principal from the key's value, so rotating the key
+    /// would otherwise start a new idempotency scope and a new ownership scope for every caller.
+    pub api_key_id: String,
     pub oidc_issuer: String,
     pub oidc_jwks_url: String,
     pub oidc_audience: String,
@@ -130,6 +134,7 @@ impl Config {
             auth_enabled: boolean(m, "AC_AUTH_ENABLED", true)?,
             allow_unauth: boolean(m, "AC_ALLOW_UNAUTH", false)?,
             api_key: s("AC_API_KEY", ""),
+            api_key_id: s("AC_API_KEY_ID", ""),
             oidc_issuer: s("AC_OIDC_ISSUER", "https://sso.example.com"),
             oidc_jwks_url: s("AC_OIDC_JWKS_URL", "http://127.0.0.1:8087/oauth/v2/keys"),
             oidc_audience: s("AC_OIDC_AUDIENCE", ""),

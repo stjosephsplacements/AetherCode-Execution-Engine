@@ -132,7 +132,18 @@ pub async fn stream(
         }
     } else {
         let token = query.get("stream_token").map_or("", String::as_str);
-        if !verify_token(&st, &job_id, token).await {
+        let principal = st.auth.api_key_principal(&headers);
+        // Bounded like the identity lookup above: a stalled database must not hold a stream
+        // open, and a timeout counts as no match so the stream token still gets checked.
+        let owned_by_key = match &principal {
+            Some(p) => {
+                let found =
+                    tokio::time::timeout(LOOKUP_TIMEOUT, st.db.submission_principal(&job_id)).await;
+                matches!(found, Ok(Ok(Some(ref stored))) if stored == p)
+            }
+            None => false,
+        };
+        if !owned_by_key && !verify_token(&st, &job_id, token).await {
             return plain_error(
                 StatusCode::UNAUTHORIZED,
                 r#"{"error":"invalid or missing stream_token"}"#,
