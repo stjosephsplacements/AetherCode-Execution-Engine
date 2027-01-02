@@ -77,11 +77,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # -race, not a plain run: the queue hub, the worker pool and the gateway share
+      # state across goroutines, and a plain run only finds that class of bug in
+      # production. The suite is small enough that the detector costs a couple of minutes.
       - name: Go build and tests
         run: |
           set -euo pipefail
           go build ./...
-          go test -count=1 ./...
+          go test -count=1 -race ./...
 
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
