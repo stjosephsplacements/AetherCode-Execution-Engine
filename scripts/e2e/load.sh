@@ -43,6 +43,14 @@ if [[ $postgres_down -gt 0 ]]; then
     docker stop "$fixture-pg" >/dev/null
     sleep "$postgres_down"
     docker start "$fixture-pg" >/dev/null
+    # The post-mortem query runs against this database, so wait for it rather than reporting a
+    # connection error as the classification.
+    for attempt in {1..60}; do
+        if docker exec "$fixture-pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+    done
 else
     echo "restarting postgres" >&2
     docker restart "$fixture-pg" >/dev/null

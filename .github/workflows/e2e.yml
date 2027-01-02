@@ -84,8 +84,9 @@ jobs:
       - name: Build the judge image
         run: docker build -t aethercode-go-judge:e2e docker/go-judge
 
-      # 60 s of downtime starting two thirds into a 120 s driver, with a 30 s settle window: the
-      # run cannot finish everything, which is the point. The job fails by design, and the
-      # classification query is what it is there to print.
+      # 60 s of downtime starting two thirds into a 120 s driver, with a 10 s settle window: the
+      # query then runs before the orphan reaper's two-minute threshold can recover the stuck
+      # rows, so it has something to classify. The job fails by design, and the classification
+      # query is what it is there to print.
       - name: Hold Postgres down past the driver window
-        run: AC_LOAD_SETTLE=30 bash scripts/e2e/load.sh aethercode-exec:e2e aethercode-go-judge:e2e 100 120 60
+        run: AC_LOAD_SETTLE=10 bash scripts/e2e/load.sh aethercode-exec:e2e aethercode-go-judge:e2e 100 120 60
