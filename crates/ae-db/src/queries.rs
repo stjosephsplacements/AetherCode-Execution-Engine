@@ -38,10 +38,14 @@ fn preview(s: &str, max_bytes: usize) -> String {
     }
 }
 
-/// Idempotency scope of a submission whose caller did not name one: its user, or the shared
-/// anonymous scope when it has none. Requests that carry an API key name their own.
-fn principal_of(s: &Submission) -> String {
-    s.user_id.clone().unwrap_or_else(|| "anonymous".to_owned())
+/// Idempotency scope of a submission whose caller did not name one: its user, or none.
+///
+/// No principal means no idempotency, which is what an anonymous caller had before: the
+/// unique index skips NULL principals, and one shared "anonymous" scope would let two
+/// unrelated callers collide on a key and hand one of them the other's job id. Requests
+/// that carry an API key name their own principal.
+fn principal_of(s: &Submission) -> Option<String> {
+    s.user_id.clone()
 }
 
 fn id(s: &str) -> Result<Uuid> {
@@ -96,7 +100,7 @@ const INSERT_IDEMPOTENT: &str = "INSERT INTO submissions (id, tenant_id, user_id
     language, source_code, status, principal_id, created_at, updated_at) \
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
     ON CONFLICT (tenant_id, principal_id, idempotency_key) \
-    WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id::text";
+    WHERE idempotency_key IS NOT NULL AND principal_id IS NOT NULL DO NOTHING RETURNING id::text";
 
 const GET_SUBMISSION: &str = "SELECT id::text, tenant_id::text, user_id::text, idempotency_key, language, \
     source_code, status, verdict, compile_stderr, cpu_time_ns, memory_bytes, test_count, \
@@ -143,7 +147,7 @@ impl Db {
     pub async fn insert_submission_idempotent(&self, s: &Submission) -> Result<(String, bool)> {
         let mut conn = self.pool.acquire().await?;
         let principal = principal_of(s);
-        Self::insert_idempotent(&mut conn, s, &principal).await
+        Self::insert_idempotent(&mut conn, s, principal.as_deref()).await
     }
 
     /// `principal` scopes the idempotency key: the identity's user id, or the id derived from
@@ -152,7 +156,7 @@ impl Db {
     async fn insert_idempotent(
         conn: &mut PgConnection,
         s: &Submission,
-        principal: &str,
+        principal: Option<&str>,
     ) -> Result<(String, bool)> {
         let inserted: Option<String> = sqlx::query_scalar(INSERT_IDEMPOTENT)
             .bind(id(&s.id)?)
@@ -220,8 +224,15 @@ impl Db {
         dispatch: crate::Dispatch<'_>,
     ) -> Result<(String, bool)> {
         let principal = principal_of(submission);
-        self.accept_with_dispatch_as(submission, payload, callback, token, dispatch, &principal)
-            .await
+        self.accept_with_dispatch_as(
+            submission,
+            payload,
+            callback,
+            token,
+            dispatch,
+            principal.as_deref(),
+        )
+        .await
     }
 
     /// [`Db::accept_with_dispatch`] with the idempotency principal named by the caller, so an
@@ -236,7 +247,7 @@ impl Db {
         callback: Option<&[u8]>,
         token: &str,
         dispatch: crate::Dispatch<'_>,
-        principal: &str,
+        principal: Option<&str>,
     ) -> Result<(String, bool)> {
         let mut tx = self.pool.begin().await?;
         let accepted = Self::insert_idempotent(&mut tx, submission, principal).await?;

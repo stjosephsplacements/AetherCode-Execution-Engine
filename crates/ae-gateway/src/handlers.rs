@@ -881,13 +881,13 @@ async fn execute_traced(
         }
     };
     // Idempotency scope: the user when there is one, else the API key that made the request,
-    // so a retry from a key-authenticated caller returns the job it already created.
+    // so a retry from a key-authenticated caller returns the job it already created. No
+    // identity and no matching key means no principal, and therefore no deduplication, which
+    // is what an anonymous caller had before: one shared scope would let two unrelated
+    // callers collide on a key.
     let principal = match &identity {
-        Some(i) => i.user_id.to_string(),
-        None => st
-            .auth
-            .api_key_principal(&headers)
-            .unwrap_or_else(|| "anonymous".to_owned()),
+        Some(i) => Some(i.user_id.to_string()),
+        None => st.auth.api_key_principal(&headers),
     };
     let job_id = match st
         .db
@@ -901,7 +901,7 @@ async fn execute_traced(
                 expires_at_ms,
                 scheduled,
             },
-            &principal,
+            principal.as_deref(),
         )
         .await
     {

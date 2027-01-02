@@ -859,3 +859,80 @@ async fn stalled_chunked_uploads_do_not_hold_the_ingest_byte_budget() {
         "a normal submit must not be refused while chunked uploads stall"
     );
 }
+
+/// The platform authenticates with one API key and retries a POST when the network blinks
+/// mid-exam. The key has no user id, and the old unique index was scoped by user id, which
+/// PostgreSQL never matches for NULL, so the retry ran the unit twice.
+#[tokio::test]
+async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
+    const KEY: &str = "platform-key-0123456789abcdef";
+    const OTHER: &str = "another-key-fedcba9876543210";
+    let st = stack(StackOpts {
+        auth: true,
+        env: vec![("AC_API_KEY", KEY)],
+        ..StackOpts::default()
+    })
+    .await;
+    let body = r#"{"language":"python","source_code":"print(1)","idempotency_key":"exam-42","tests":[{"input":"","expected_output":"1"}]}"#;
+
+    let first = post_execute_key(&st, body, KEY).await;
+    assert_eq!(first.status(), 201);
+    let v: Value = first.json().await.unwrap();
+    let id = v["job_id"].as_str().unwrap().to_owned();
+    let stream_token = v["stream_token"].as_str().unwrap().to_owned();
+
+    // The retry the platform actually makes: same key, same body, same idempotency key.
+    let again = post_execute_key(&st, body, KEY).await;
+    assert_eq!(again.status(), 200);
+    assert_eq!(
+        again.text().await.unwrap(),
+        format!("{{\"job_id\":\"{id}\"}}\n"),
+        "the retry gets the job it already created, not a second one"
+    );
+    assert_eq!(xlen(&st, "ac:submissions:run").await, 1, "enqueued once");
+
+    // The token from the first response still works after the retry.
+    let url = format!("{}/api/v1/submissions/{id}", st.url);
+    let r = http()
+        .get(format!("{url}?stream_token={stream_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    // And the retrying caller can read the job with nothing but its key, which is the
+    // property the whole change exists for: a retry must not need the first response.
+    let r = http()
+        .get(&url)
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["job_id"], id);
+
+    // Another key is not the same principal and must not see it.
+    let r = http()
+        .get(&url)
+        .header("x-api-key", OTHER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+
+    // A second key posting the same idempotency key is a separate submission.
+    let other = post_execute_key(&st, body, OTHER).await;
+    assert_eq!(other.status(), 201);
+}
+
+async fn post_execute_key(st: &common::Stack, body: &str, key: &str) -> reqwest::Response {
+    http()
+        .post(format!("{}/api/v1/execute", st.url))
+        .header("content-type", "application/json")
+        .header("x-api-key", key)
+        .body(body.to_owned())
+        .send()
+        .await
+        .unwrap()
+}
