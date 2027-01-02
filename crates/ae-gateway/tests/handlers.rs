@@ -902,8 +902,12 @@ async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
     // The token from the first response still works after the retry: the platform keeps using
     // it, so a dedupe hit must not disturb it.
     let url = format!("{}/api/v1/submissions/{id}", st.url);
+    // A deployment that configures AC_API_KEY requires it on every route, probes aside, so the
+    // platform sends both its key and the job's token. Only the key-less variant would be
+    // refused, by the middleware, before ownership is even considered.
     let r = http()
         .get(format!("{url}?stream_token={stream_token}"))
+        .header("x-api-key", KEY)
         .send()
         .await
         .unwrap();
