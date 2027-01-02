@@ -243,6 +243,106 @@ where
     }
 }
 
+/// Reads per minute a single caller may make on the API surface outside `/execute`:
+/// the polling endpoint, the event streams, the language list and the submission routes.
+///
+/// Generous on purpose. A client polling its own submission once a second uses 60, so this
+/// only bites a caller driving the read surface as a load generator, and the key is the user
+/// id when there is one, so a shared campus NAT address does not pool every student into one
+/// bucket.
+pub const READ_PER_MINUTE: u32 = 600;
+/// Ten a second, which a polling client never approaches.
+pub const READ_BURST: u32 = 60;
+
+/// Rate limit for the read and stream routes, keyed by user id or, for an unauthenticated
+/// caller, by client IP.
+#[derive(Clone)]
+pub struct ReadLimitLayer {
+    limiter: Limiter,
+    trusted: Arc<Vec<IpNet>>,
+}
+
+impl ReadLimitLayer {
+    #[must_use]
+    pub fn new(conn: ConnectionManager, trusted: Vec<IpNet>) -> Self {
+        Self {
+            limiter: Limiter::new(conn, READ_PER_MINUTE, READ_BURST),
+            trusted: Arc::new(trusted),
+        }
+    }
+}
+
+impl<S> Layer<S> for ReadLimitLayer {
+    type Service = ReadLimit<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        ReadLimit {
+            inner,
+            cfg: self.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ReadLimit<S> {
+    inner: S,
+    cfg: ReadLimitLayer,
+}
+
+/// Paths this layer governs: the API surface a caller can poll, not the probes and not
+/// `/execute`, which does its own check once it knows the priority stream.
+fn limited(path: &str) -> bool {
+    path.starts_with("/api/v1/") && path != "/api/v1/execute" && path != "/api/v1/health"
+}
+
+impl<S> Service<Request> for ReadLimit<S>
+where
+    S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    S::Future: Send,
+{
+    type Response = Response;
+    type Error = Infallible;
+    type Future = ResponseFuture;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        let clone = self.inner.clone();
+        let mut inner = std::mem::replace(&mut self.inner, clone);
+        let cfg = self.cfg.clone();
+        Box::pin(async move {
+            if !limited(req.uri().path()) {
+                return inner.call(req).await;
+            }
+            let identity = req.extensions().get::<Identity>().cloned();
+            let peer = peer_ip(&req);
+            let decision = match &identity {
+                Some(id) => cfg.limiter.check(id.user_id).await,
+                None => {
+                    let client = remote_ip(peer, req.headers(), &cfg.trusted);
+                    cfg.limiter.check_ip(&client).await
+                }
+            };
+            if decision.allowed {
+                return inner.call(req).await;
+            }
+            let kind = if identity.is_some() { "user" } else { "ip" };
+            crate::metrics::metrics()
+                .rate_limit_rejections
+                .with_label_values(&[kind])
+                .inc();
+            let mut resp = json_error(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
+            resp.headers_mut().insert(
+                header::RETRY_AFTER,
+                retry_after_header(decision.retry_after),
+            );
+            Ok(resp)
+        })
+    }
+}
+
 impl RateLimitLayer {
     /// Go's in-handler check: the per-user limit for an [`Identity`], else the per-IP
     /// limit when configured. `peer` is the `ConnectInfo` address; without it the IP
