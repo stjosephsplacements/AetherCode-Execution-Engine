@@ -577,9 +577,7 @@ impl Worker {
                                 .await;
                         }
                         Err(e2) => {
-                            return self
-                                .retry_or_fail(id, owner, lang_id, started, &e2)
-                                .await;
+                            return self.retry_or_fail(id, owner, lang_id, started, &e2).await;
                         }
                     }
                 }
