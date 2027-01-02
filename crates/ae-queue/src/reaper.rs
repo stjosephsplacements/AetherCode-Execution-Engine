@@ -78,8 +78,11 @@ impl Queue {
     pub fn spawn_reaper(&self, db: Db) -> JoinHandle<()> {
         let q = self.clone();
         tokio::spawn(async move {
-            let mut reap_at = tokio::time::Instant::now() + REAP_INTERVAL;
-            let mut dispatch_at = tokio::time::Instant::now() + DISPATCH_INTERVAL;
+            // Both run once immediately: a restarted engine has stale work to recover and
+            // notifications to reproject, and waiting a tick for that is a minute of a
+            // submission sitting unclaimed for no reason.
+            let mut reap_at = tokio::time::Instant::now();
+            let mut dispatch_at = tokio::time::Instant::now();
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep_until(reap_at) => {
