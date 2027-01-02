@@ -17,12 +17,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS submissions_idempotency_principal
     ON submissions (tenant_id, principal_id, idempotency_key)
     WHERE idempotency_key IS NOT NULL AND principal_id IS NOT NULL;
 
--- One definition of a duplicate. The old index is scoped by user_id, which no API-key
--- caller has, and leaving it in place would let a future change work against the narrower
--- index and half-succeed.
---
--- Deploy note: a pod running a build older than this migration uses the dropped index as its
--- ON CONFLICT target and will fail idempotent inserts until it is replaced. Roll the fleet
--- rather than adding one new pod at a time.
-DROP INDEX IF EXISTS idx_submissions_idempotency_v2;
-DROP INDEX IF EXISTS idx_submissions_idempotency;
+-- idx_submissions_idempotency_v2 is deliberately NOT dropped, although one definition of a
+-- duplicate would be cleaner. The Go engine is still the documented rollback path and its
+-- idempotent insert names that index as its ON CONFLICT target; dropping it makes every Go
+-- idempotent insert fail with "no unique or exclusion constraint matching the ON CONFLICT
+-- specification" (SQLSTATE 42P10), which the CI database tests caught. Removing it means
+-- either porting the principal to the Go engine or retiring it; until then both indexes stay
+-- and only the new one is used by this engine.
