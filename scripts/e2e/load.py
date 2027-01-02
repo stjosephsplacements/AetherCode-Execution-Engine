@@ -202,6 +202,14 @@ def main():
         "client_errors": client_errors,
     }
     print(json.dumps(summary, indent=2), flush=True)
+    # Written before the fixture is torn down so the shell can ask Postgres what became of each
+    # one. A lost submission is five different bugs depending on the row it left behind: never
+    # written, written and never dispatched, dispatched with a dead lease, finished with the
+    # terminal write lost, or finished and the client never saw it. The row says which.
+    if lost:
+        with open("lost_ids.txt", "w", encoding="utf-8") as f:
+            for entry in lost:
+                f.write(entry["job_id"] + "\n")
     if submitted == 0:
         raise SystemExit("no submission was accepted")
     if lost or mismatched:

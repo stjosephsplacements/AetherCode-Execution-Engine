@@ -23,9 +23,14 @@ docker network create --internal "$fixture" >/dev/null
 # recreated empty, which wipes the schema and turns "the database restarted" into "the database
 # was replaced". Redis stays on a tmpfs because losing the queue is the incident being tested.
 docker volume create "$fixture-pgdata" >/dev/null
+# max_connections raised above the stock 100 because the fixture runs a gateway and a worker,
+# each with its own pool, and the engine's own default pool size is 128 per process. Leaving the
+# stock limit in place makes the run measure Postgres refusing connections rather than the
+# engine, and the symptom is indistinguishable from a pool that will not recover.
 docker run -d --name "$fixture-pg" --network "$fixture" \
     -v "$fixture-pgdata:/var/lib/postgresql" \
-    -e POSTGRES_PASSWORD="$db_password" postgres:18-alpine >/dev/null
+    -e POSTGRES_PASSWORD="$db_password" postgres:18-alpine \
+    -c max_connections=300 >/dev/null
 docker run -d --name "$fixture-redis" --network "$fixture" redis:7-alpine >/dev/null
 docker run -d --name "$fixture-judge" --network "$fixture" --privileged --cgroupns host \
     --tmpfs /opt/file-store "$judge_image" -http-addr=0.0.0.0:5050 -mount-conf=/opt/mount.yaml \

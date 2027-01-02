@@ -39,6 +39,22 @@ docker restart "$fixture-pg" >/dev/null
 status=0
 wait $driver || status=$?
 cat load.out
+if [[ -s lost_ids.txt ]]; then
+    # The classification, from the rows themselves, before the fixture goes away.
+    ids=$(sed "s/.*/'&'/" lost_ids.txt | paste -sd, -)
+    echo "--- what became of the lost submissions" >&2
+    docker exec "$fixture-pg" psql -U postgres -P pager=off -c "
+        SELECT s.status,
+               (p.submission_id IS NOT NULL) AS has_payload,
+               s.execution_attempts,
+               (s.execution_lease_until IS NOT NULL AND s.execution_lease_until <= now()) AS lease_expired,
+               count(*) AS submissions
+        FROM submissions s
+        LEFT JOIN execution_job_payloads p ON p.submission_id = s.id
+        WHERE s.id IN ($ids)
+        GROUP BY 1, 2, 3, 4
+        ORDER BY submissions DESC;" >&2 || echo "post-mortem query failed" >&2
+fi
 if [ "$status" -ne 0 ]; then
     echo "--- gateway log" >&2; docker logs --tail 120 "$fixture-gateway" >&2 || true
     echo "--- worker log" >&2; docker logs --tail 160 "$fixture-worker" >&2 || true
