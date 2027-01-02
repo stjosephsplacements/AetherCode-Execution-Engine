@@ -140,6 +140,11 @@ jobs:
           fi
 
       - name: cargo test (workspace, all targets)
+        # Frames, always. A panic that prints only its message costs an hour every time
+        # someone has to guess which of a dozen callers produced it; the stack is the
+        # difference between a diagnosis and a theory. Test step only, not the workflow.
+        env:
+          RUST_BACKTRACE: "1"
         run: |
           set -o pipefail
           cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/test.log
