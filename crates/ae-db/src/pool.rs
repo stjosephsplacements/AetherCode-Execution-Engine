@@ -76,8 +76,8 @@ async fn open(url: &str, min: usize, max: usize) -> Result<PgPool> {
     if let Ok(server_max) = sqlx::query_scalar::<_, i32>("SHOW max_connections")
         .fetch_one(&pool)
         .await
+        && i64::try_from(max).unwrap_or(i64::MAX) >= i64::from(server_max)
     {
-        if i64::try_from(max).unwrap_or(i64::MAX) >= i64::from(server_max) {
             return Err(crate::Error::Value(format!(
                 "AC_DB_MAX_CONNS is {max} but the server's max_connections is {server_max}. This \
                  process alone asks for more connections than the database will ever have, and a \
@@ -87,7 +87,6 @@ async fn open(url: &str, min: usize, max: usize) -> Result<PgPool> {
                  AC_DB_MAX_CONNS to at most {server_max} divided by the number of processes \
                  sharing this database, or raise max_connections."
             )));
-        }
     }
     Ok(pool)
 }
