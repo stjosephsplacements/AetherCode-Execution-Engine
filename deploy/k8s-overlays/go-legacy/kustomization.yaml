@@ -1,0 +1,89 @@
+# The retired Go engine. Nothing deploys this; it exists so a rollback is one command:
+#
+#   kubectl apply -k deploy/k8s-overlays/go-legacy/
+#
+# It renders the shared infrastructure from deploy/k8s plus the Go engine's Deployment,
+# Service, HPA, PDB and NetworkPolicy, and drops the Rust workloads the base now carries.
+# Drain or scale down the Rust engine before applying it; the two engines share Redis
+# streams and the go-judge sandbox.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: aethercode
+
+resources:
+  - ../../k8s
+  - deployment.yaml
+  - service.yaml
+  - hpa.yaml
+  - pdb.yaml
+  - networkpolicy.yaml
+
+patches:
+  - patch: |
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: aethercode-exec-rs-gateway
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: aethercode-exec-rs-worker
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: aethercode-exec-rs-svc
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: aethercode-exec-rs-gateway-hpa
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: aethercode-exec-rs-worker-hpa
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: aethercode-exec-rs-gateway-pdb
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: aethercode-exec-rs-worker-pdb
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: aethercode-exec-rs-gateway-network-policy
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: aethercode-exec-rs-worker-network-policy
+        namespace: aethercode
+
+images:
+  - name: ghcr.io/stjosephsplacements/aethercode-execution-engine
+    newTag: SET_ME

@@ -19,15 +19,15 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn first_request_allowed() {
-    let (_c, addr) = redis().await;
-    let l = Limiter::new(redis_conn(&addr).await, 10, 5);
+    let r = redis().await;
+    let l = Limiter::new(r.conn().await, 10, 5);
     assert!(l.check(Uuid::new_v4()).await.allowed);
 }
 
 #[tokio::test]
 async fn burst_limit() {
-    let (_c, addr) = redis().await;
-    let l = Limiter::new(redis_conn(&addr).await, 100, 2);
+    let r = redis().await;
+    let l = Limiter::new(r.conn().await, 100, 2);
     let user = Uuid::new_v4();
     for i in 0..2 {
         assert!(l.check(user).await.allowed, "request {i}");
@@ -42,8 +42,8 @@ async fn burst_limit() {
 
 #[tokio::test]
 async fn minute_limit_retry_after_from_oldest_entry() {
-    let (_c, addr) = redis().await;
-    let l = Limiter::new(redis_conn(&addr).await, 3, 100);
+    let r = redis().await;
+    let l = Limiter::new(r.conn().await, 3, 100);
     let user = Uuid::new_v4();
     for _ in 0..3 {
         assert!(l.check(user).await.allowed);
@@ -59,8 +59,8 @@ async fn minute_limit_retry_after_from_oldest_entry() {
 
 #[tokio::test]
 async fn keys_match_go() {
-    let (_c, addr) = redis().await;
-    let conn = redis_conn(&addr).await;
+    let r = redis().await;
+    let conn = r.conn().await;
     let l = Limiter::new(conn.clone(), 10, 5);
     let user = Uuid::new_v4();
     l.check(user).await;
@@ -88,8 +88,8 @@ async fn keys_match_go() {
 
 #[tokio::test]
 async fn ip_limit_disabled_when_per_minute_zero() {
-    let (_c, addr) = redis().await;
-    let l = Limiter::new(redis_conn(&addr).await, 0, 0);
+    let r = redis().await;
+    let l = Limiter::new(r.conn().await, 0, 0);
     for _ in 0..5 {
         assert!(l.check_ip("1.1.1.1").await.allowed);
     }
@@ -97,14 +97,14 @@ async fn ip_limit_disabled_when_per_minute_zero() {
 
 #[tokio::test]
 async fn fails_open_when_redis_is_down() {
-    let (c, addr) = redis().await;
-    let Some(c) = c else {
+    let mut r = redis().await;
+    let Some(c) = r.container.take() else {
         eprintln!(
             "skipping: AC_TEST_REDIS_ADDR points at an external redis that cannot be stopped"
         );
         return;
     };
-    let l = Limiter::new(redis_conn(&addr).await, 1, 1);
+    let l = Limiter::new(r.conn().await, 1, 1);
     let user = Uuid::new_v4();
     assert!(l.check(user).await.allowed);
     assert!(!l.check(user).await.allowed);
@@ -157,8 +157,8 @@ fn identity() -> Identity {
 
 #[tokio::test]
 async fn user_limit_applies_to_authenticated_callers() {
-    let (_c, addr) = redis().await;
-    let conn = redis_conn(&addr).await;
+    let r = redis().await;
+    let conn = r.conn().await;
     let app = app(RateLimitLayer::new(
         Limiter::new(conn, 100, 1),
         None,
@@ -181,8 +181,8 @@ async fn user_limit_applies_to_authenticated_callers() {
 
 #[tokio::test]
 async fn unauth_ip_limit_applies() {
-    let (_c, addr) = redis().await;
-    let conn = redis_conn(&addr).await;
+    let r = redis().await;
+    let conn = r.conn().await;
     let app = app(RateLimitLayer::new(
         Limiter::new(conn.clone(), 100, 100),
         Some(Limiter::new(conn, 100, 2)),
@@ -211,8 +211,8 @@ async fn unauth_ip_limit_applies() {
 
 #[tokio::test]
 async fn xff_from_untrusted_peer_is_ignored() {
-    let (_c, addr) = redis().await;
-    let conn = redis_conn(&addr).await;
+    let r = redis().await;
+    let conn = r.conn().await;
     let app = app(RateLimitLayer::new(
         Limiter::new(conn.clone(), 100, 100),
         Some(Limiter::new(conn, 100, 1)),
@@ -265,8 +265,8 @@ async fn missing_connect_info_fails_closed_and_logs_once() {
         .finish();
     let _g = tracing::subscriber::set_default(sub);
 
-    let (_c, addr) = redis().await;
-    let conn = redis_conn(&addr).await;
+    let r = redis().await;
+    let conn = r.conn().await;
     let app = app(RateLimitLayer::new(
         Limiter::new(conn.clone(), 100, 100),
         Some(Limiter::new(conn, 100, 100)),
@@ -293,8 +293,8 @@ async fn missing_connect_info_fails_closed_and_logs_once() {
 
 #[tokio::test]
 async fn unparseable_forwarded_ip_uses_peer_key() {
-    let (_c, addr) = redis().await;
-    let conn = redis_conn(&addr).await;
+    let r = redis().await;
+    let conn = r.conn().await;
     let app = app(RateLimitLayer::new(
         Limiter::new(conn.clone(), 100, 100),
         Some(Limiter::new(conn.clone(), 100, 100)),

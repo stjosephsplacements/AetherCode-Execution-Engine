@@ -72,4 +72,4 @@ docker compose --profile rust up --build engine-rs
 ## Deployment & Production
 
 - **Docker Compose**: `docker-compose.yml` runs Postgres 18, Redis 7, go-judge, and engine.
-- **Kubernetes**: `deploy/k8s/` contains Kustomize manifests including `aethercode-exec` Deployment, `go-judge` DaemonSet with mount config, and isolating NetworkPolicies.
+- **Kubernetes**: `deploy/k8s/` is the deploy path and renders the Rust engine (`aethercode-exec-rs-gateway` and `-worker` Deployments) on the shared `go-judge` DaemonSet, with isolating NetworkPolicies. The retired Go engine's objects are in `deploy/k8s-overlays/go-legacy/` for rollback only.

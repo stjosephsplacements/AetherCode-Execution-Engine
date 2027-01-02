@@ -1,72 +1,12 @@
-# REAL CUTOVER overlay: gateway + worker Deployments of the Rust engine.
-#
-# This reuses shared go-judge infrastructure from the Go base and renders only Rust engine pods.
-# Drain and scale down an existing Go deployment before switching traffic. Use the separate
-# Compose shadow profile for comparison.
-#
-#   kustomize edit set image ghcr.io/stjosephsplacements/aethercode-exec-rs=ghcr.io/<owner>/aethercode-exec-rs:<tag>
-#   kubectl apply -k deploy/k8s-overlays/rust/
-#
-# Prerequisites:
-#   - deploy/k8s/.env.secret (same secret the Go engine uses; see .env.secret.example)
-#   - an external metrics API serving ac_queue_age_seconds_max for the worker HPA
-#     (Prometheus Adapter or KEDA; rule in hpa.yaml, docs/ARCHITECTURE.md)
-#   - a Prometheus namespace labelled kubernetes.io/metadata.name=monitoring with pods
-#     labelled app.kubernetes.io/name=prometheus (see networkpolicy.yaml)
+# Compatibility alias. The Rust engine is the base now: `kubectl apply -k deploy/k8s/`.
+# This path is kept because runbooks and the README tell operators to apply it, and it
+# must keep rendering the same thing it did before the cutover moved into the base.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-namespace: aethercode
-
 resources:
   - ../../k8s
-  - configmap.yaml
-  - gateway.yaml
-  - worker.yaml
-  - service.yaml
-  - pdb.yaml
-  - hpa.yaml
-  - networkpolicy.yaml
-  - migrate-networkpolicy.yaml
 
-patches:
-  - patch: |
-      $patch: delete
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata:
-        name: aethercode-exec
-        namespace: aethercode
-  - patch: |
-      $patch: delete
-      apiVersion: v1
-      kind: Service
-      metadata:
-        name: aethercode-exec-svc
-        namespace: aethercode
-  - patch: |
-      $patch: delete
-      apiVersion: autoscaling/v2
-      kind: HorizontalPodAutoscaler
-      metadata:
-        name: aethercode-exec-hpa
-        namespace: aethercode
-  - patch: |
-      $patch: delete
-      apiVersion: policy/v1
-      kind: PodDisruptionBudget
-      metadata:
-        name: aethercode-exec-pdb
-        namespace: aethercode
-  - patch: |
-      $patch: delete
-      apiVersion: networking.k8s.io/v1
-      kind: NetworkPolicy
-      metadata:
-        name: aethercode-exec-network-policy
-        namespace: aethercode
-
-# Select a released Rust image before applying the overlay.
-images:
-  - name: ghcr.io/stjosephsplacements/aethercode-exec-rs
-    newTag: SET_ME
+# No `images:` entry here on purpose. The base sets the tag; a `newTag: SET_ME` in the alias
+# would override whatever an operator selected in deploy/k8s/kustomization.yaml, so applying
+# this path would deploy the placeholder and the pods would not pull.

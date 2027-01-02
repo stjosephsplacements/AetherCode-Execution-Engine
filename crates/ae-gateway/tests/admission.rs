@@ -29,8 +29,11 @@ impl ExpiryStore for NoStore {
 
 const STREAM: &str = "ac:submissions:run";
 
-async fn queue(addr: &str) -> Queue {
-    let m = HashMap::from([("AC_REDIS_ADDR".to_owned(), addr.to_owned())]);
+async fn queue(addr: &str, db: u32) -> Queue {
+    let m = HashMap::from([
+        ("AC_REDIS_ADDR".to_owned(), addr.to_owned()),
+        ("AC_REDIS_DB".to_owned(), db.to_string()),
+    ]);
     Queue::connect(&Config::from_map(&m).unwrap(), Arc::new(NoStore))
         .await
         .unwrap()
@@ -72,8 +75,8 @@ fn drain_rate_is_smoothed_per_second() {
 
 #[tokio::test]
 async fn admission_check_depth() {
-    let (_c, addr) = redis().await;
-    let q = queue(&addr).await;
+    let r = redis().await;
+    let q = queue(&r.addr, r.db).await;
     let a = Admission::new(q.clone(), 100, Arc::new(Drain::new()));
     assert!(a.check(STREAM, 1.0).await.is_ok());
     fill(&q, 150).await;
@@ -82,8 +85,8 @@ async fn admission_check_depth() {
 
 #[tokio::test]
 async fn admits_up_to_max_depth_like_go() {
-    let (_c, addr) = redis().await;
-    let q = queue(&addr).await;
+    let r = redis().await;
+    let q = queue(&r.addr, r.db).await;
     let a = Admission::new(q.clone(), 10, Arc::new(Drain::new()));
     fill(&q, 9).await;
     assert!(a.check(STREAM, 1.0).await.is_ok());
@@ -93,8 +96,8 @@ async fn admits_up_to_max_depth_like_go() {
 
 #[tokio::test]
 async fn sheds_by_estimated_cost() {
-    let (_c, addr) = redis().await;
-    let q = queue(&addr).await;
+    let r = redis().await;
+    let q = queue(&r.addr, r.db).await;
     let a = Admission::new(q.clone(), 10, Arc::new(Drain::new()));
     fill(&q, 5).await;
     assert!(a.check(STREAM, 1.0).await.is_ok());
@@ -104,8 +107,8 @@ async fn sheds_by_estimated_cost() {
 
 #[tokio::test]
 async fn oversized_job_is_admitted_only_on_an_empty_queue() {
-    let (_c, addr) = redis().await;
-    let q = queue(&addr).await;
+    let r = redis().await;
+    let q = queue(&r.addr, r.db).await;
     let a = Admission::new(q.clone(), 10, Arc::new(Drain::new()));
     assert!(a.check(STREAM, 50.0).await.is_ok());
     fill(&q, 1).await;
@@ -114,8 +117,8 @@ async fn oversized_job_is_admitted_only_on_an_empty_queue() {
 
 #[tokio::test]
 async fn retry_after_without_drain_rate_is_ten_seconds() {
-    let (_c, addr) = redis().await;
-    let q = queue(&addr).await;
+    let r = redis().await;
+    let q = queue(&r.addr, r.db).await;
     let a = Admission::new(q.clone(), 1, Arc::new(Drain::new()));
     fill(&q, 5).await;
     let Shed { retry_after } = a.check(STREAM, 1.0).await.unwrap_err();
@@ -124,8 +127,8 @@ async fn retry_after_without_drain_rate_is_ten_seconds() {
 
 #[tokio::test]
 async fn shed_returns_429_with_retry_after_from_drain_rate() {
-    let (_c, addr) = redis().await;
-    let q = queue(&addr).await;
+    let r = redis().await;
+    let q = queue(&r.addr, r.db).await;
     let (t, drain) = manual_clock();
     for _ in 0..20 {
         drain.complete();
@@ -159,8 +162,8 @@ async fn shed_returns_429_with_retry_after_from_drain_rate() {
 
 #[tokio::test]
 async fn retry_after_clamped_to_one_second_minimum() {
-    let (_c, addr) = redis().await;
-    let q = queue(&addr).await;
+    let r = redis().await;
+    let q = queue(&r.addr, r.db).await;
     let (t, drain) = manual_clock();
     for _ in 0..1000 {
         drain.complete();
@@ -176,8 +179,8 @@ async fn retry_after_clamped_to_one_second_minimum() {
 
 #[tokio::test]
 async fn admits_under_limit_through_layer() {
-    let (_c, addr) = redis().await;
-    let q = queue(&addr).await;
+    let r = redis().await;
+    let q = queue(&r.addr, r.db).await;
     let a = Arc::new(Admission::new(q, 10, Arc::new(Drain::new())));
     let app = Router::new()
         .route("/", post(|| async { "queued" }))
@@ -191,14 +194,14 @@ async fn admits_under_limit_through_layer() {
 
 #[tokio::test]
 async fn fails_open_when_redis_is_down() {
-    let (c, addr) = redis().await;
-    let Some(c) = c else {
+    let mut r = redis().await;
+    let Some(c) = r.container.take() else {
         eprintln!(
             "skipping: AC_TEST_REDIS_ADDR points at an external redis that cannot be stopped"
         );
         return;
     };
-    let q = queue(&addr).await;
+    let q = queue(&r.addr, r.db).await;
     let a = Admission::new(q, 1, Arc::new(Drain::new()));
     c.stop().await.unwrap();
     assert!(a.check(STREAM, 1.0).await.is_ok());
@@ -206,8 +209,8 @@ async fn fails_open_when_redis_is_down() {
 
 #[tokio::test]
 async fn queue_age_reports_oldest_entry() {
-    let (_c, addr) = redis().await;
-    let q = queue(&addr).await;
+    let r = redis().await;
+    let q = queue(&r.addr, r.db).await;
     let a = Admission::new(q.clone(), 10, Arc::new(Drain::new()));
     assert_eq!(a.queue_age(STREAM).await.unwrap(), Duration::ZERO);
     fill(&q, 1).await;
