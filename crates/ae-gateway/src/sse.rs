@@ -132,7 +132,20 @@ pub async fn stream(
         }
     } else {
         let token = query.get("stream_token").map_or("", String::as_str);
-        if !verify_token(&st, &job_id, token).await {
+        let principal = st.auth.api_key_principal(&headers);
+        let owned_by_key = match &principal {
+            Some(p) => {
+                st.db
+                    .submission_principal(&job_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(p.as_str())
+            }
+            None => false,
+        };
+        if !owned_by_key && !verify_token(&st, &job_id, token).await {
             return plain_error(
                 StatusCode::UNAUTHORIZED,
                 r#"{"error":"invalid or missing stream_token"}"#,

@@ -601,6 +601,31 @@ impl AuthLayer {
         self
     }
 
+    /// Stable id for the API key a request presents, used to scope idempotency for a caller
+    /// that has no user id. `None` when no key is configured, none is presented, or the key
+    /// does not match.
+    #[must_use]
+    pub fn api_key_principal(&self, headers: &HeaderMap) -> Option<String> {
+        let key = self.api_key.as_deref()?;
+        let given = headers.get("x-api-key")?.as_bytes();
+        if !keys_equal(given, key.as_bytes()) {
+            return None;
+        }
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(given);
+        let mut out = String::from("key:");
+        for byte in digest {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        Some(out)
+    }
+
+    /// True when the request carries the configured API key (constant time).
+    #[must_use]
+    pub fn api_key_matches(&self, headers: &HeaderMap) -> bool {
+        self.api_key_principal(headers).is_some()
+    }
+
     /// Enable OIDC, service-key authentication, or explicit anonymous execution.
     ///
     /// # Errors
@@ -787,6 +812,40 @@ mod api_key_tests {
         assert!(!keys_equal(b"abcde", b"abcdef"));
         assert!(!keys_equal(b"abcdefg", b"abcdef"));
         assert!(!keys_equal(b"", b"abcdef"));
+    }
+
+    fn keyed(key: &str) -> AuthLayer {
+        AuthLayer {
+            auth: None,
+            api_key: Some(Arc::from(key)),
+            allow_unauthenticated_execution: false,
+        }
+    }
+
+    fn with_key(layer: &AuthLayer, key: &str) -> Option<String> {
+        let mut h = HeaderMap::new();
+        h.insert("x-api-key", HeaderValue::from_str(key).unwrap());
+        layer.api_key_principal(&h)
+    }
+
+    #[test]
+    fn the_api_key_principal_is_stable_and_key_specific() {
+        let layer = keyed("0123456789abcdef0123456789abcdef");
+        let first = with_key(&layer, "0123456789abcdef0123456789abcdef").expect("matching key");
+        let again = with_key(&layer, "0123456789abcdef0123456789abcdef").expect("matching key");
+        assert_eq!(first, again, "the same key is one idempotency scope");
+        assert!(first.starts_with("key:"));
+        assert_ne!(
+            first,
+            with_key(
+                &keyed("ffffffffffffffffffffffffffffffff"),
+                "ffffffffffffffffffffffffffffffff"
+            )
+            .expect("matching key"),
+            "two keys are two scopes"
+        );
+        assert_eq!(with_key(&layer, "wrong-key-wrong-key-wrong-key-00"), None);
+        assert_eq!(layer.api_key_principal(&HeaderMap::new()), None);
     }
 
     #[test]

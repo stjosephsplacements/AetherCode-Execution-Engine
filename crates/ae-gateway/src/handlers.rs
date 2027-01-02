@@ -880,9 +880,18 @@ async fn execute_traced(
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
+    // Idempotency scope: the user when there is one, else the API key that made the request,
+    // so a retry from a key-authenticated caller returns the job it already created.
+    let principal = match &identity {
+        Some(i) => i.user_id.to_string(),
+        None => st
+            .auth
+            .api_key_principal(&headers)
+            .unwrap_or_else(|| "anonymous".to_owned()),
+    };
     let job_id = match st
         .db
-        .accept_with_dispatch(
+        .accept_with_dispatch_as(
             &sub,
             &payload,
             callback.as_deref(),
@@ -892,6 +901,7 @@ async fn execute_traced(
                 expires_at_ms,
                 scheduled,
             },
+            &principal,
         )
         .await
     {
@@ -980,13 +990,18 @@ pub(crate) async fn verify_token(st: &AppState, job_id: &str, token: &str) -> bo
     )
 }
 
-/// Same tenant and user for authenticated callers (404 otherwise, so ids do not leak);
-/// the job's stream token for everyone else (401).
+/// Same tenant and user for authenticated callers (404 otherwise, so ids do not leak); the
+/// job's stream token, or the API key that created the job, for everyone else (401).
+///
+/// The key path is principal equality, not tenant equality: every key-authenticated
+/// submission carries the default tenant, so a tenant check would let one key read every other
+/// key caller's jobs and any user whose tenant is the default.
 async fn check_ownership(
     st: &AppState,
     sub: &Submission,
     identity: Option<&Identity>,
     token: &str,
+    principal: Option<&str>,
 ) -> Result<(), Box<Response>> {
     if let Some(i) = identity {
         let owner = sub.tenant_id == i.tenant_id.to_string()
@@ -998,13 +1013,24 @@ async fn check_ownership(
         };
     }
     if verify_token(st, &sub.id, token).await {
-        Ok(())
-    } else {
-        Err(Box::new(json_error(
-            StatusCode::UNAUTHORIZED,
-            "invalid or missing stream_token",
-        )))
+        return Ok(());
     }
+    if let Some(principal) = principal
+        && st
+            .db
+            .submission_principal(&sub.id)
+            .await
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(principal)
+    {
+        return Ok(());
+    }
+    Err(Box::new(json_error(
+        StatusCode::UNAUTHORIZED,
+        "invalid or missing stream_token",
+    )))
 }
 
 /// Parses the path id, loads the submission and checks the caller may see it.
@@ -1013,6 +1039,7 @@ async fn owned_submission(
     raw_id: &str,
     identity: Option<&Identity>,
     query: &HashMap<String, String>,
+    headers: &HeaderMap,
 ) -> Result<Submission, Box<Response>> {
     let Ok(id) = uuid::Uuid::parse_str(raw_id) else {
         return Err(Box::new(bad("invalid submission id")));
@@ -1038,7 +1065,8 @@ async fn owned_submission(
         }
     };
     let token = query.get("stream_token").map_or("", String::as_str);
-    check_ownership(st, &sub, identity, token).await?;
+    let principal = st.auth.api_key_principal(headers);
+    check_ownership(st, &sub, identity, token, principal.as_deref()).await?;
     Ok(sub)
 }
 
@@ -1048,9 +1076,10 @@ pub async fn cancel(
     identity: Option<Extension<Identity>>,
     Path(raw_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
     let identity = identity.map(|Extension(i)| i);
-    let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query).await {
+    let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query, &headers).await {
         Ok(s) => s,
         Err(r) => return *r,
     };
@@ -1134,9 +1163,10 @@ pub async fn get_submission(
     identity: Option<Extension<Identity>>,
     Path(raw_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
     let identity = identity.map(|Extension(i)| i);
-    let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query).await {
+    let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query, &headers).await {
         Ok(s) => s,
         Err(r) => return *r,
     };
@@ -1155,7 +1185,7 @@ pub async fn get_submission(
         match rows {
             Ok(results) if results.is_empty() => {
                 // A concurrent retention run can remove the submission and all its results.
-                match owned_submission(&st, &sub.id, identity.as_ref(), &query).await {
+                match owned_submission(&st, &sub.id, identity.as_ref(), &query, &headers).await {
                     Ok(_) => results,
                     Err(response) => return *response,
                 }
