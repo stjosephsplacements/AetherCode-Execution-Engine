@@ -91,7 +91,10 @@ All metrics are Prometheus counters/histograms exposed on `127.0.0.1:6060/metric
 | `ac_queue_depth` | Gauge | stream |
 | `ac_rate_limit_rejections_total` | Counter | type (user/ip) |
 | `ac_poison_messages_total` | Counter | — |
+| `ac_dlq_poison_stream_depth` | Gauge | — |
 | `ac_reclaimer_claims_total` | Counter | stream, result (recovered/poison) |
+
+See [`deploy/grafana/dlq-poison.json`](../deploy/grafana/dlq-poison.json) ([setup guide](../deploy/grafana/README.md)) for the DLQ poison dashboard and [`deploy/monitoring/alerts.yml`](../deploy/monitoring/alerts.yml) for Prometheus alert rules.
 
 ---
 
