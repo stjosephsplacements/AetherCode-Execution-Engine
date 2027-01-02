@@ -611,12 +611,19 @@ func (w *Worker) runTestsBatched(ctx context.Context, jobID string, lang sandbox
 
 				switch studentRes.Status {
 				case sandbox.StatusAccepted:
-					// Check interactor status and exit code
 					if interactorRes.Status == sandbox.StatusAccepted && interactorRes.ExitStatus == 0 {
 						tr.Verdict = model.VerdictAccepted
 					} else {
-						tr.Verdict = model.VerdictWrongAnswer
 						tr.StderrPreview = interactorRes.Files["stderr"]
+						switch interactorRes.Status {
+						case sandbox.StatusAccepted, sandbox.StatusNonzeroExit:
+							// A non-zero exit, which the sandbox reports as its own
+							// status, is how an interactor rejects an answer.
+							tr.Verdict = model.VerdictWrongAnswer
+						default:
+							tr.Verdict = model.VerdictInternalError
+							tr.Message = "interactor failed: " + interactorRes.Status
+						}
 					}
 				case sandbox.StatusTimeLimitEx:
 					tr.Verdict = model.VerdictTimeLimitEx

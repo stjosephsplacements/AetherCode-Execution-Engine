@@ -382,7 +382,19 @@ async fn run_interactive(
             }
             None => {
                 tr.stderr_preview = interactor.files.get("stderr").cloned().unwrap_or_default();
-                Verdict::WrongAnswer
+                // The sandbox reports a non-zero exit, which is how an interactor
+                // rejects an answer, as its own status. Any other failure is the judge's.
+                if matches!(
+                    interactor.status.as_str(),
+                    STATUS_ACCEPTED | STATUS_NONZERO_EXIT
+                ) {
+                    Verdict::WrongAnswer
+                } else {
+                    tr.message =
+                        truncate(&format!("interactor failed: {}", interactor.status), 512)
+                            .to_owned();
+                    Verdict::InternalError
+                }
             }
         };
         results.push(tr);
