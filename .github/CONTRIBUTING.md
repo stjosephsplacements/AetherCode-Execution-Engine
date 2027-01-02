@@ -64,8 +64,9 @@ make lint
 make fmt          # only if you want gofmt applied for you
 ```
 
-Run the same checks CI runs before pushing. The required checks on every PR to
-`development` or `production` are `test` and `lint`, and they cover both engines:
+Run the same checks CI runs before pushing. All four checks below are required on
+every PR to `development` or `production`; the first two are the ones that cover
+both engines:
 
 | Check | What it runs |
 |---|---|
@@ -136,8 +137,10 @@ git checkout -b hotfix/my-fix
 - **Rust integration tests start their own infrastructure.** `crates/*/tests`
   bring up PostgreSQL and Redis through testcontainers, so they need a running
   Docker daemon; that is why CI asserts `docker info` before `cargo test`.
-  `AC_TEST_DATABASE_URL` and `AC_TEST_REDIS_ADDR` point the harness at services
-  you already run instead.
+  `AC_TEST_DATABASE_URL` and `AC_TEST_REDIS_ADDR` point the harnesses that honour
+  them (ae-db, ae-engine, ae-gateway) at services you already run, which is what
+  lets those suites run without Docker; several others still start testcontainers
+  unconditionally, so `cargo test --workspace` needs a daemon either way.
 - **Never run real submissions in a test or in the sandbox from a test.** Expected
   outputs live in the worker, not in the sandbox environment.
 - Add tests for new behavior. `make e2e` exercises the full pipeline but requires

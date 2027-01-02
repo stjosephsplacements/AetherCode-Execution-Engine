@@ -9,38 +9,14 @@ name: Security
 # in ci.yml behind `if: github.event_name == 'push'`. It is on pull_request here.
 
 on:
+  # Deliberately unfiltered. Both scans are about code that arrives in any form,
+  # and a path filter on a security workflow means the PR that changes a file
+  # nobody listed gets no scan at all. AGENTS.md tells contributors every PR is
+  # scanned; this is what makes that true.
   push:
     branches: [development, production]
-    paths:
-      - "crates/**"
-      - "internal/**"
-      - "cmd/**"
-      - "migrations/**"
-      - "api/**"
-      - "deploy/**"
-      - "docker/**"
-      - "scripts/**"
-      - "go.mod"
-      - "go.sum"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/security.yml"
   pull_request:
     branches: [development, production]
-    paths:
-      - "crates/**"
-      - "internal/**"
-      - "cmd/**"
-      - "migrations/**"
-      - "api/**"
-      - "deploy/**"
-      - "docker/**"
-      - "scripts/**"
-      - "go.mod"
-      - "go.sum"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/security.yml"
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:

@@ -16,7 +16,7 @@ on:
       - "deny.toml"
       - "osv-scanner.toml"
       - ".trivyignore.yaml"
-      - "Dockerfile.rust"
+      - "Dockerfile.rs"
       - "docker/**"
       - "crates/**"
       - "migrations/**"
@@ -32,7 +32,7 @@ on:
       - "deny.toml"
       - "osv-scanner.toml"
       - ".trivyignore.yaml"
-      - "Dockerfile.rust"
+      - "Dockerfile.rs"
       - "docker/**"
       - "crates/**"
       - "migrations/**"
@@ -75,10 +75,10 @@ jobs:
     name: osv-scanner
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # The scan prints a table and uploads nothing to code scanning, so it needs no
+    # more than read access to the repository.
     permissions:
       contents: read
-      security-events: write
-      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -111,7 +111,7 @@ jobs:
       - name: Migration chain applies to a fresh database, then re-applies cleanly
         run: |
           set -euo pipefail
-          expected="$(find migrations -maxdepth 1 -name '*.sql' | wc -l)"
+          expected="$(find migrations -maxdepth 1 -name '*.sql' | wc -l | tr -d '[:space:]')"
           echo "migrations on disk: ${expected}"
 
           psql_() {
@@ -286,8 +286,10 @@ jobs:
       - name: Compare the mutation score against the baseline
         run: |
           set -euo pipefail
-          caught="$(jq '[.[] | select(.summary == "CaughtMutant")] | length' mutants.out/outcomes.json)"
-          missed="$(jq '[.[] | select(.summary == "MissedMutant")] | length' mutants.out/outcomes.json)"
+          # outcomes.json is an array in older cargo-mutants and an object with an
+          # `outcomes` array in newer ones; read both instead of scoring zero.
+          caught="$(jq '[if type == "object" then .outcomes else . end | .[] | select(.summary == "CaughtMutant")] | length' mutants.out/outcomes.json)"
+          missed="$(jq '[if type == "object" then .outcomes else . end | .[] | select(.summary == "MissedMutant")] | length' mutants.out/outcomes.json)"
           total="$((caught + missed))"
           echo "caught=${caught} missed=${missed} scored=${total}"
           if [ "${total}" -eq 0 ]; then
