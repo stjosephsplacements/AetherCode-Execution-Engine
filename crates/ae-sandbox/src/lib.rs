@@ -80,6 +80,10 @@ pub struct Cmd {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<String>,
+    /// go-judge reads a `null` entry as "this fd is a pipe", which is how an interactive run
+    /// connects the submission to its interactor. A `{}` entry is rejected outright ("file
+    /// type is not valid for cmd"), so an empty `CmdFile` is serialized as null.
+    #[serde(serialize_with = "serialize_files")]
     pub files: Vec<CmdFile>,
     pub cpu_limit: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -114,6 +118,12 @@ pub struct CmdFile {
 }
 
 impl CmdFile {
+    /// True for the placeholder that stands for a pipe: every field unset.
+    #[must_use]
+    pub fn is_pipe(&self) -> bool {
+        self.content.is_none() && self.name.is_none() && self.max.is_none()
+    }
+
     pub fn stdin(content: &str) -> Self {
         Self {
             content: Some(content.to_owned()),
@@ -127,6 +137,24 @@ impl CmdFile {
             ..Self::default()
         }
     }
+}
+
+/// Writes an empty [`CmdFile`] as `null`, which go-judge reads as a pipe. Without this the
+/// interactive path sends `{}` and the sandbox refuses the command.
+fn serialize_files<S>(files: &[CmdFile], serializer: S) -> std::result::Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(files.len()))?;
+    for file in files {
+        if file.is_pipe() {
+            seq.serialize_element(&Option::<&CmdFile>::None)?;
+        } else {
+            seq.serialize_element(file)?;
+        }
+    }
+    seq.end()
 }
 
 /// A file copied into the sandbox: inline content or a cached file id.
