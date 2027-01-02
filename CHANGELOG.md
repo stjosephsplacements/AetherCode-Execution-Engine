@@ -20,6 +20,13 @@ and uses [semantic versioning](https://semver.org/).
   drops Bun and SQLite.
 - **Pins** — C23 (ISO/IEC 9899:2024) and C++23 (ISO/IEC 14882:2024) on gcc 16, .NET 10 LTS, JDK 25 LTS,
   Python 3.15.3, Node 26 Active LTS, Go 1.27.5, PostgreSQL 19, MySQL 9.7 LTS.
+- **CI covers both engines** — the required `test` and `lint` checks now run the Go engine as well
+  (`go build ./...`, `go test ./...`, `gofmt -s -l`, `go vet`, `golangci-lint`), so a Go regression can no
+  longer merge untested. `cargo deny check` runs without the `--all-features` flag that made it exit
+  before checking anything, and the scanners that are not merge gates (CodeQL, TruffleHog, supply
+  chain, manifests, OpenAPI) only run when a file they cover changes.
+- **Docs** — the ADRs moved from `markdowns/adr/` to `docs/adr/`, and `CONTRIBUTING.md` now describes
+  the branches, merge policy and required checks that actually exist.
 
 ### Removed
 
