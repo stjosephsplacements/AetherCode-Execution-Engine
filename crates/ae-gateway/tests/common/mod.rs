@@ -228,22 +228,40 @@ impl RedisFixture {
 /// Which database the next fixture gets. A process-wide counter, like the engine harness's:
 /// tests run in parallel in one binary, so a per-test name would have to be random to be
 /// unique, and Redis databases are numbered, not named.
+///
+/// The counter starts at the process id, so two test binaries sharing one server do not
+/// both begin at database 1. Fifteen slots still means two binaries can land on the same
+/// database, which is why a shared server has to be a disposable one: see
+/// [`REDIS_DISPOSABLE_ENV`].
 static REDIS_DB_NEXT: AtomicUsize = AtomicUsize::new(0);
 
-pub async fn redis() -> RedisFixture {
+/// Set this when `AC_TEST_REDIS_ADDR` points at a server the test run may wipe. Without it
+/// the fixture never flushes: a database it did not create may hold someone else's keys,
+/// and "the tests deleted my data" is not a bug report worth ever receiving.
+pub const REDIS_DISPOSABLE_ENV: &str = "AC_TEST_REDIS_DISPOSABLE";
+
+fn redis_db_slot() -> u32 {
     // 1..=15: 0 is the default database, which a shared server may already be using.
-    let db = (REDIS_DB_NEXT.fetch_add(1, Ordering::SeqCst) % 15 + 1) as u32;
+    let base = std::process::id() as usize;
+    let n = base.wrapping_add(REDIS_DB_NEXT.fetch_add(1, Ordering::SeqCst));
+    (n % 15 + 1) as u32
+}
+
+pub async fn redis() -> RedisFixture {
+    let db = redis_db_slot();
     if let Ok(addr) = std::env::var("AC_TEST_REDIS_ADDR") {
         let fixture = RedisFixture {
             container: None,
             addr,
             db,
         };
-        let mut conn = fixture.conn().await;
-        redis::cmd("FLUSHDB")
-            .query_async::<String>(&mut conn)
-            .await
-            .expect("flush the scratch redis database");
+        if std::env::var(REDIS_DISPOSABLE_ENV).is_ok() {
+            let mut conn = fixture.conn().await;
+            redis::cmd("FLUSHDB")
+                .query_async::<String>(&mut conn)
+                .await
+                .expect("flush the scratch redis database");
+        }
         return fixture;
     }
     let mut attempt = 0;
