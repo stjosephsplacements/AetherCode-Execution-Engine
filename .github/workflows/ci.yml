@@ -195,13 +195,24 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
-      # Pinned: the released binaries built with go1.26 cannot read a go.mod that
-      # declares go 1.27.5, they abort with "can't load config". 2.16.0 is built
-      # with go1.27.4 and reads the module as written.
+      # Pinned and checksum-verified. taiki-e/install-action rejects a `v` prefix
+      # on the tool version, and 2.12.2 (what CONTRIBUTING used to name) is built
+      # with go1.26 and aborts on a go.mod declaring go 1.27.5 with "can't load
+      # config". 2.16.0 is built with go1.27.4.
       - name: Install golangci-lint
-        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
-        with:
-          tool: golangci-lint@v2.16.0
+        run: |
+          set -euo pipefail
+          version=2.16.0
+          base="https://github.com/golangci/golangci-lint/releases/download/v${version}"
+          asset="golangci-lint-${version}-linux-amd64.tar.gz"
+          curl -fsSL "${base}/golangci-lint-${version}-checksums.txt" -o /tmp/golangci-lint.sha256
+          curl -fsSL "${base}/${asset}" -o /tmp/golangci-lint.tar.gz
+          grep " ${asset}$" /tmp/golangci-lint.sha256 \
+            | sed "s| ${asset}$| /tmp/golangci-lint.tar.gz|" \
+            | sha256sum -c -
+          tar xzf /tmp/golangci-lint.tar.gz -C /tmp --strip-components=1 "golangci-lint-${version}-linux-amd64/golangci-lint"
+          sudo install -m 0755 /tmp/golangci-lint /usr/local/bin/golangci-lint
+          golangci-lint --version
 
       - name: golangci-lint
         run: golangci-lint run --timeout=10m ./...
