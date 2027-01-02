@@ -48,17 +48,21 @@ misconfigurations:
     paths:
       - deploy/k8s/go-judge.yaml
     statement: "The sandbox must be privileged root: it creates the cgroups and namespaces that isolate student code. Network policy, token and limits apply."
+  # Paths follow the deploy tree after the Rust engine became the default workload
+  # (#202): the Go Deployment moved to the rollback overlay, the Rust workloads to
+  # the base.
   - id: KSV-0125
     paths:
       - deploy/k8s/go-judge.yaml
-      - deploy/k8s/deployment.yaml
-      - deploy/k8s-overlays/rust/gateway.yaml
-      - deploy/k8s-overlays/rust/worker.yaml
+      - deploy/k8s-overlays/go-legacy/deployment.yaml
+      - deploy/k8s/gateway.yaml
+      - deploy/k8s/worker.yaml
     statement: "Images come from this organisation's own registry; the rule only knows a fixed list of registries."
+  # deploy/k8s-overlays/rust/configmap.yaml became deploy/k8s/configmap-rs.yaml in #202.
   - id: KSV-01010
     paths:
       - deploy/k8s/configmap.yaml
-      - deploy/k8s-overlays/rust/configmap.yaml
+      - deploy/k8s/configmap-rs.yaml
     statement: "Queue, cache and port numbers, not secrets."
   - id: DS-0002
     paths:

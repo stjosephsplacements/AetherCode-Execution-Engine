@@ -26,6 +26,11 @@ const UNKNOWN_VERSION: &str = "unknown";
 pub struct LanguageStatus {
     pub id: String,
     pub available: bool,
+    /// Whether this language is covered by the self-test at all. The SQL languages are
+    /// not: they have no hello program to compile and run, so they are reported as
+    /// untested rather than as unavailable. A caller that treats "no answer" as failure
+    /// would otherwise cry wolf about them on every start.
+    pub self_tested: bool,
 }
 
 /// The last definite answer for a language.
@@ -100,7 +105,7 @@ impl Registry {
         let checks = self
             .languages
             .iter()
-            .filter(|(id, _)| !matches!(*id, "postgres" | "mysql"))
+            .filter(|(id, _)| Self::self_tested(id))
             .map(|(id, lang)| {
                 let present = present.get(id).copied().unwrap_or(false);
                 async move {
@@ -191,8 +196,15 @@ impl Registry {
             .map(|(id, _)| LanguageStatus {
                 id: id.to_owned(),
                 available: self.is_available(id),
+                self_tested: Self::self_tested(id),
             })
             .collect()
+    }
+
+    /// Whether [`Registry::refresh`] runs a self-test for this language. One definition,
+    /// used both by the refresh and by the status it reports.
+    fn self_tested(id: &str) -> bool {
+        !matches!(id, "postgres" | "mysql")
     }
 
     /// The compiler version probe output of an available language; "unknown"

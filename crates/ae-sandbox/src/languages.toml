@@ -76,35 +76,6 @@ args = ["/w/a.out"]
 env = ["PATH=/usr/bin:/bin"]
 limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 10 }
 
-[languages.csharp]
-name = "C#"
-version = ".NET 10"
-standard = "C# 14"
-support = ".NET 10 LTS; supported until November 2028"
-image_ref = "mcr.microsoft.com/dotnet/sdk:10.0"
-image_file = "docker/go-judge/Dockerfile"
-# `dotnet --list-runtimes` proves the shared runtime is installed; the SDK itself
-# is not in the image, only Roslyn's csc and the reference pack.
-compiler = ["/usr/bin/dotnet", "--list-runtimes"]
-parallelism = 4
-placement = { source = "/w/Main.cs", binary = "/w/main.dll" }
-hello = '''
-System.Console.WriteLine("hello");
-'''
-[languages.csharp.compile_cmd]
-# Roslyn compiled directly against the reference pack: no MSBuild, no NuGet
-# restore, nothing fetched at run time. csc.rsp lists one -r: per reference
-# assembly (written by the image build).
-args = ["/usr/bin/dotnet", "/usr/local/dotnet/csc/csc.dll", "-nologo", "-nostdlib+", "@/usr/local/lib/csc.rsp", "-target:exe", "-out:/w/main.dll", "/w/Main.cs"]
-env = ["PATH=/usr/bin:/bin", "HOME=/tmp", "DOTNET_ROOT=/usr/local/dotnet", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1", "DOTNET_EnableDiagnostics=0"]
-limits = { cpu = 20_000_000_000, memory = 1_073_741_824, procs = 64 }
-[languages.csharp.execute_cmd]
-# The compiled dll carries no runtimeconfig of its own, so the run names the
-# framework the image ships instead of writing a file into the sandbox.
-args = ["/usr/bin/dotnet", "exec", "--runtimeconfig", "/usr/local/lib/net10.runtimeconfig.json", "/w/main.dll"]
-env = ["PATH=/usr/bin:/bin", "HOME=/tmp", "DOTNET_ROOT=/usr/local/dotnet", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1", "DOTNET_EnableDiagnostics=0"]
-limits = { cpu = 2_000_000_000, memory = 536_870_912, procs = 64, min_memory = 268_435_456 }
-
 [languages.go]
 name = "Go"
 version = "1.27.5"
