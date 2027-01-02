@@ -377,6 +377,9 @@ async fn interactive_verdict_distinguishes_judge_failure_from_rejection() {
             Verdict::InternalError,
         ),
         (STATUS_ACCEPTED, STATUS_SIGNALLED, 13, Verdict::WrongAnswer),
+        // Any other signal is the interactor crashing on its own: the judge's fault,
+        // not the student's.
+        (STATUS_ACCEPTED, STATUS_SIGNALLED, 11, Verdict::InternalError),
         (
             STATUS_ACCEPTED,
             STATUS_NONZERO_EXIT,

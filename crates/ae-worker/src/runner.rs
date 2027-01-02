@@ -25,6 +25,10 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
+/// SIGPIPE, as the sandbox reports a signalled death: the interactor writing to a pipe
+/// the student's early exit already closed.
+const SIGPIPE: i32 = 13;
+
 /// Most commands sent in one sandbox call (Go: `maxBatchSize`).
 pub const MAX_BATCH: usize = 32;
 
@@ -383,14 +387,15 @@ async fn run_interactive(
             None => {
                 tr.stderr_preview = interactor.files.get("stderr").cloned().unwrap_or_default();
                 // An interactor rejects an answer by exiting non-zero, which the sandbox
-                // reports as its own status. A signalled death is a rejection too: when the
-                // student exits without reading its input, the interactor is killed writing
-                // to the closed pipe (#198). Its own time or memory limit, or an internal
-                // error, is the judge failing rather than the student.
+                // reports as its own status. Dying on SIGPIPE is a rejection too: the
+                // student exited without reading its input, so the interactor was killed
+                // writing to the closed pipe (#198). Any other signal is the interactor
+                // crashing on its own, which is the judge failing, not the student.
                 if matches!(
                     interactor.status.as_str(),
-                    STATUS_ACCEPTED | STATUS_NONZERO_EXIT | STATUS_SIGNALLED
-                ) {
+                    STATUS_ACCEPTED | STATUS_NONZERO_EXIT
+                ) || (interactor.status == STATUS_SIGNALLED && interactor.exit_status == SIGPIPE)
+                {
                     Verdict::WrongAnswer
                 } else {
                     tr.message =

@@ -512,6 +512,10 @@ func (w *Worker) compileWithOptions(ctx context.Context, lang sandbox.LangConfig
 // subsequent batches.
 const maxBatchSize = 32
 
+// sigpipe is how the sandbox reports an interactor killed writing to the pipe a
+// student's early exit already closed: a rejection, not a judge failure.
+const sigpipe = 13
+
 // runTestsBatched sends all tests to go-judge in batched /run calls instead of
 // one HTTP round-trip per test. go-judge executes the Cmds in the batch in
 // parallel (up to its -parallelism setting), so a 10-test submission that took
@@ -615,14 +619,16 @@ func (w *Worker) runTestsBatched(ctx context.Context, jobID string, lang sandbox
 						tr.Verdict = model.VerdictAccepted
 					} else {
 						tr.StderrPreview = interactorRes.Files["stderr"]
-						switch interactorRes.Status {
-						case sandbox.StatusAccepted, sandbox.StatusNonzeroExit, sandbox.StatusSignalled:
+						switch {
+						case interactorRes.Status == sandbox.StatusAccepted,
+							interactorRes.Status == sandbox.StatusNonzeroExit,
+							interactorRes.Status == sandbox.StatusSignalled && interactorRes.ExitStatus == sigpipe:
 							// A non-zero exit, which the sandbox reports as its own
-							// status, is how an interactor rejects an answer. A signalled
-							// death is a rejection too: when the student exits without
-							// reading its input, the interactor is killed writing to the
-							// closed pipe (#198). Its own time or memory limit, or an
-							// internal error, is the judge failing rather than the student.
+							// status, is how an interactor rejects an answer. Dying on
+							// SIGPIPE is a rejection too: the student exited without
+							// reading its input, so the interactor was killed writing to
+							// the closed pipe (#198). Any other signal is the interactor
+							// crashing on its own, which is the judge failing.
 							tr.Verdict = model.VerdictWrongAnswer
 						default:
 							tr.Verdict = model.VerdictInternalError
