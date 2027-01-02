@@ -89,7 +89,7 @@ compiler = ["/usr/bin/dotnet", "--list-runtimes"]
 parallelism = 4
 placement = { source = "/w/Main.cs", binary = "/w/main.dll" }
 hello = '''
-Console.WriteLine("hello");
+System.Console.WriteLine("hello");
 '''
 [languages.csharp.compile_cmd]
 # Roslyn compiled directly against the reference pack: no MSBuild, no NuGet

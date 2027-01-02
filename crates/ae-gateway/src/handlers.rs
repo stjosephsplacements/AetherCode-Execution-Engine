@@ -389,6 +389,11 @@ fn nul_field(req: &ExecuteRequest) -> Option<String> {
             return Some(format!("tests[{i}].expected_output"));
         }
     }
+    if let Some(key) = &req.idempotency_key
+        && nul(key)
+    {
+        return Some("idempotency_key".to_owned());
+    }
     if nul(&req.checker_code) {
         return Some("checker_code".to_owned());
     }

@@ -81,6 +81,22 @@ async fn scratch_database(base: &str) -> String {
         .await
         .expect("connect to AC_TEST_DATABASE_URL");
 
+    // Dropping `ac_test_*` databases and the cluster-global fixture roles is only safe
+    // against a scratch server, so refuse to run against anything that does not look like
+    // one. Without this, pointing AC_TEST_DATABASE_URL at a real server would delete
+    // databases this suite never created.
+    let db_name = base
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .split('?')
+        .next()
+        .unwrap_or("");
+    assert!(
+        db_name == "postgres" || db_name.ends_with("_test"),
+        "AC_TEST_DATABASE_URL must point at a scratch database (name `postgres` or ending in `_test`), got `{db_name}`"
+    );
+
     let stale: Vec<String> =
         sqlx::query("SELECT datname FROM pg_database WHERE datname LIKE 'ac_test_%'")
             .fetch_all(&mut conn)
