@@ -11,6 +11,8 @@ on:
       - "Cargo.lock"
       - "Dockerfile.rs"
       - "docker/go-judge/**"
+      - "migrations/**"
+      - "rust-toolchain.toml"
       - "scripts/e2e/**"
       - ".github/workflows/e2e.yml"
   workflow_dispatch:

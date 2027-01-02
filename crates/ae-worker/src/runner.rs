@@ -13,7 +13,7 @@ use ae_core::model::{Checker, TestResult, Verdict};
 use ae_db::truncate;
 use ae_queue::TestData;
 use ae_sandbox::{
-    FileId, Language, OutputCaps, RunInput, RunLimits, RunResult, STATUS_ACCEPTED,
+    Cmd, CopyIn, FileId, Language, OutputCaps, PipeMap, RunInput, RunLimits, RunResult, STATUS_ACCEPTED,
     STATUS_MEMORY_LIMIT_EXCEEDED, STATUS_NONZERO_EXIT, STATUS_OUTPUT_LIMIT_EXCEEDED,
     STATUS_SIGNALLED, STATUS_TIME_LIMIT_EXCEEDED, Sandbox, clock_limit, run_cmd,
 };
@@ -404,6 +404,34 @@ async fn run_batch(spec: &RunSpec<'_>, from: usize, chunk: &[TestData]) -> Resul
 
 /// Interactive tests run one at a time within a batch; a failed call is an
 /// internal error for that test only.
+/// The request's shape: argument lists, file slots, copy-in paths with whether each was sent as
+/// content or as a file id, and the pipe mapping. Never the contents.
+fn redacted_request(cmds: &[Cmd], pipes: &[PipeMap]) -> Value {
+    let shape = |c: &Cmd| {
+        json!({
+            "args": c.args,
+            "files": c.files.iter().map(|f| json!({
+                "name": f.name,
+                "max": f.max,
+                "pipe": f.is_pipe(),
+            })).collect::<Vec<_>>(),
+            "copyIn": c.copy_in.iter().map(|(path, file)| json!({
+                "path": path,
+                "kind": match file { CopyIn::Content(_) => "content", CopyIn::FileId(_) => "file" },
+            })).collect::<Vec<_>>(),
+            "copyOut": c.copy_out,
+            "cpuLimit": c.cpu_limit,
+            "clockLimit": c.clock_limit,
+            "memoryLimit": c.memory_limit,
+            "procLimit": c.proc_limit,
+        })
+    };
+    json!({
+        "cmd": cmds.iter().map(shape).collect::<Vec<_>>(),
+        "pipeMapping": pipes,
+    })
+}
+
 async fn run_interactive(
     spec: &RunSpec<'_>,
     it: &Program,
@@ -425,9 +453,11 @@ async fn run_interactive(
             &tc.input,
             &tc.expected_output,
         );
-        // Serialized before the commands are moved into the run: the status that comes back may
-        // be one this engine cannot map, and the request is the only record of what was sent.
-        let request = json!({ "cmd": cmds, "pipeMapping": pipes });
+        // The shape of the request, never its contents: the status that comes back may be one
+        // this engine cannot map and a file entry is usually what it is about, but the bodies
+        // carry the student's source and the test's input and expected output, which do not
+        // belong in a log.
+        let request = redacted_request(&cmds, &pipes);
         let out = tokio::time::timeout_at(spec.deadline, spec.sandbox.run_piped(cmds, pipes)).await;
         let failure = match out {
             Ok(Ok(rs)) if rs.len() >= 2 => Ok(rs),
