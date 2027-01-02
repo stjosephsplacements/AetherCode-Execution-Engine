@@ -145,14 +145,17 @@ fn internal_error(test_index: i32) -> TestResult {
 pub const EVENT_OUTPUT_MAX_BYTES: usize = 8 << 20;
 
 /// Escaped size of `s` under the Go-compatible JSON formatter: `<`, `>`, `&`, U+2028 and
-/// U+2029 become six bytes, quotes, backslashes and control characters two, the rest keep
-/// their UTF-8 length.
+/// U+2029 become six bytes, quotes and backslashes two, and the control characters follow
+/// JSON: `\b`, `\f`, `\n`, `\r` and `\t` have short escapes, every other control
+/// character is written as `\u00XX`, which is six bytes. Charging all controls two bytes
+/// let a test that prints 4 MiB of U+0001 fit an 8 MiB budget while its serialized form
+/// was three times that.
 fn escaped_len(s: &str) -> usize {
     s.chars()
         .map(|c| match c {
             '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => 6,
-            '"' | '\\' => 2,
-            c if (c as u32) < 0x20 => 2,
+            '"' | '\\' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
+            c if (c as u32) < 0x20 => 6,
             c => c.len_utf8(),
         })
         .sum()

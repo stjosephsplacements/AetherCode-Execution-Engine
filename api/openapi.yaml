@@ -76,12 +76,15 @@ components:
         - exact
         - token
         - float
+        - none
       default: exact
       description: |
         How a test's output is compared with `expected_output`.
         `exact` — equal after normalising trailing whitespace and CRLF line endings.
         `token` — equal as whitespace-separated tokens.
         `float` — tokens compared as numbers with an absolute tolerance of 1e-6; non-numeric tokens must match exactly.
+        `none` — no comparison at all: a run that finishes cleanly is accepted, for callers that grade
+        outside the engine and must not be told `wrong_answer` for output nobody compared.
 
     Verdict:
       type: string
