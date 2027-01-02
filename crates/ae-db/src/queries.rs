@@ -260,15 +260,38 @@ impl Db {
     /// Fails when the dispatch batch cannot be read or reserved.
     pub async fn due_dispatches(&self) -> Result<Vec<(String, String, i64)>> {
         sqlx::query(
-            "UPDATE submissions s
-             SET status = 'failed', verdict = 'internal_error',
-                 compile_stderr = 'execution lease expired before recovery',
-                 updated_at = now()
-             WHERE s.status IN ('running', 'compiling')
-               AND NOT EXISTS (
-                   SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = s.id
-               )
-               AND COALESCE(s.execution_lease_until, s.updated_at + interval '45 seconds') <= now()",
+            "WITH stale AS (
+                SELECT s.id
+                FROM submissions s
+                WHERE s.status IN ('running', 'compiling')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = s.id
+                  )
+                  AND COALESCE(s.execution_lease_until, s.updated_at + interval '45 seconds') <= now()
+                ORDER BY s.updated_at
+                LIMIT 100 FOR UPDATE OF s SKIP LOCKED
+             ),
+             failed AS (
+                UPDATE submissions s
+                SET status = 'failed', verdict = 'internal_error',
+                    compile_stderr = 'execution lease expired before recovery',
+                    updated_at = now()
+                FROM stale
+                WHERE stale.id = s.id
+                  AND s.status IN ('running', 'compiling')
+                RETURNING s.id, s.updated_at
+             )
+             INSERT INTO execution_terminal_deliveries (submission_id, event, next_attempt_at)
+             SELECT f.id, convert_to(jsonb_build_object(
+                 'id', f.id::text || ':verdict', 'job_id', f.id::text,
+                 'type', 'VERDICT', 'ts', (extract(epoch FROM f.updated_at) * 1000)::bigint,
+                 'data', jsonb_build_object(
+                     'verdict', 'internal_error',
+                     'compile_stderr', 'execution lease expired before recovery'
+                 )
+             )::text, 'UTF8'), now()
+             FROM failed f
+             ON CONFLICT (submission_id) DO NOTHING",
         ).execute(&self.pool).await?;
         sqlx::query(
             "WITH exhausted AS (
@@ -276,6 +299,7 @@ impl Db {
                 WHERE (s.status = 'queued' AND p.expires_at_ms <= (extract(epoch FROM now()) * 1000)::bigint)
                    OR (s.status IN ('running', 'compiling') AND s.execution_attempts >= 5
                        AND s.execution_lease_until <= now())
+                ORDER BY s.updated_at LIMIT 100 FOR UPDATE OF s SKIP LOCKED
              )
              UPDATE submissions s
              SET status = 'failed', verdict = 'internal_error',
@@ -283,7 +307,21 @@ impl Db {
                     THEN 'job expired in the queue before a worker picked it up'
                     ELSE 'execution retry limit exceeded' END,
                  updated_at = now()
-             FROM exhausted WHERE exhausted.id = s.id",
+             FROM exhausted
+             WHERE exhausted.id = s.id
+               AND (
+                 (s.status = 'queued'
+                  AND EXISTS (
+                      SELECT 1 FROM execution_job_payloads p
+                      WHERE p.submission_id = s.id
+                        AND p.expires_at_ms <= (extract(epoch FROM now()) * 1000)::bigint
+                  ))
+                 OR (
+                   s.status IN ('running', 'compiling')
+                   AND s.execution_attempts >= 5
+                   AND s.execution_lease_until <= now()
+                 )
+               )",
         ).execute(&self.pool).await?;
         Ok(sqlx::query_as(
             "WITH due AS (
@@ -727,28 +765,42 @@ impl Db {
         verdict: Verdict,
         stderr: &str,
     ) -> Result<bool> {
-        let n = sqlx::query(
-            "UPDATE submissions s SET status = 'failed', verdict = $2,
-             compile_stderr = $3, cpu_time_ns = 0, memory_bytes = 0,
-             test_count = 0, tests_passed = 0, updated_at = now()
-             WHERE s.id = $1 AND s.status NOT IN ('completed', 'failed')
-               AND NOT EXISTS (
-                   SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = s.id
-               )
-               AND (
-                   s.status = 'queued'
-                   OR (
-                       s.status IN ('running', 'compiling')
-                       AND COALESCE(s.execution_lease_until, s.updated_at + interval '45 seconds') <= now()
+        let n: i64 = sqlx::query_scalar(
+            "WITH failed AS (
+                UPDATE submissions s SET status = 'failed', verdict = $2,
+                 compile_stderr = $3, cpu_time_ns = 0, memory_bytes = 0,
+                 test_count = 0, tests_passed = 0, updated_at = now()
+                 WHERE s.id = $1 AND s.status NOT IN ('completed', 'failed')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = s.id
                    )
-               )",
+                   AND (
+                       s.status = 'queued'
+                       OR (
+                           s.status IN ('running', 'compiling')
+                           AND COALESCE(s.execution_lease_until, s.updated_at + interval '45 seconds') <= now()
+                       )
+                   )
+                 RETURNING s.id, s.updated_at
+             ),
+             delivered AS (
+                INSERT INTO execution_terminal_deliveries (submission_id, event, next_attempt_at)
+                SELECT f.id, convert_to(jsonb_build_object(
+                    'id', f.id::text || ':verdict', 'job_id', f.id::text,
+                    'type', 'VERDICT', 'ts', (extract(epoch FROM f.updated_at) * 1000)::bigint,
+                    'data', jsonb_build_object('verdict', $2, 'compile_stderr', $3)
+                )::text, 'UTF8'), now()
+                FROM failed f
+                ON CONFLICT (submission_id) DO NOTHING
+                RETURNING submission_id
+             )
+             SELECT count(*) FROM delivered",
         )
         .bind(id(sub_id)?)
         .bind(wire(verdict)?)
         .bind(truncate(stderr, 4096))
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?
-        .rows_affected();
         Ok(n > 0)
     }
 

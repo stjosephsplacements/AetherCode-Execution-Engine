@@ -472,7 +472,7 @@ async fn due_dispatches_fails_legacy_expired_running_submission() {
     submission.status = Status::Running;
     e.db.insert_submission(&submission).await.unwrap();
     sqlx::query(
-        "UPDATE submissions SET execution_lease_until = now() - interval '1 minute' \
+        "UPDATE submissions SET updated_at = now() - interval '1 minute' \
          WHERE id = $1",
     )
     .bind(Uuid::parse_str(&submission.id).unwrap())
@@ -484,6 +484,8 @@ async fn due_dispatches_fails_legacy_expired_running_submission() {
     let recovered = e.db.get_submission(&submission.id).await.unwrap().unwrap();
     assert_eq!(recovered.status, Status::Failed);
     assert_eq!(recovered.verdict, Some(Verdict::InternalError));
+    let delivery = e.db.claim_terminal_delivery().await.unwrap();
+    assert!(delivery.is_some());
 }
 
 #[tokio::test]
