@@ -66,14 +66,12 @@ pub async fn probe_sql_execution(registry: &ae_sandbox::Registry) {
             .ok()
             .and_then(|url| url.parse::<PgConnectOptions>().ok())
         {
-            Some(options) => match PgConnection::connect_with(
-                &options.disable_statement_logging(),
-            )
-            .await
-            {
-                Ok(mut conn) => sqlx::query("SELECT 1").execute(&mut conn).await.is_ok(),
-                Err(_) => false,
-            },
+            Some(options) => {
+                match PgConnection::connect_with(&options.disable_statement_logging()).await {
+                    Ok(mut conn) => sqlx::query("SELECT 1").execute(&mut conn).await.is_ok(),
+                    Err(_) => false,
+                }
+            }
             None => false,
         }
     };
@@ -82,14 +80,12 @@ pub async fn probe_sql_execution(registry: &ae_sandbox::Registry) {
             .ok()
             .and_then(|url| url.parse::<MySqlConnectOptions>().ok())
         {
-            Some(options) => match MySqlConnection::connect_with(
-                &options.disable_statement_logging(),
-            )
-            .await
-            {
-                Ok(mut conn) => sqlx::query("SELECT 1").execute(&mut conn).await.is_ok(),
-                Err(_) => false,
-            },
+            Some(options) => {
+                match MySqlConnection::connect_with(&options.disable_statement_logging()).await {
+                    Ok(mut conn) => sqlx::query("SELECT 1").execute(&mut conn).await.is_ok(),
+                    Err(_) => false,
+                }
+            }
             None => false,
         }
     };

@@ -800,7 +800,7 @@ impl Db {
         .bind(wire(verdict)?)
         .bind(truncate(stderr, 4096))
         .fetch_one(&self.pool)
-        .await?
+        .await?;
         Ok(n > 0)
     }
 
