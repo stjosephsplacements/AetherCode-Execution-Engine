@@ -123,7 +123,11 @@ impl Config {
             judge_url: s("AC_JUDGE_URL", "http://127.0.0.1:5050"),
             judge_token: s("AC_JUDGE_TOKEN", ""),
             worker_count: num(m, "AC_WORKER_COUNT", 8)?,
-            db_max_conns: num(m, "AC_DB_MAX_CONNS", 128)?,
+            // 32, not 128: a stock PostgreSQL allows 100 connections and a deployment runs at
+            // least a gateway and a worker, each with its own pool. The engine now refuses to
+            // start when its pool is not smaller than the server allows, so the default has to
+            // be a number that works against a default database.
+            db_max_conns: num(m, "AC_DB_MAX_CONNS", 32)?,
             redis_pool: num(m, "AC_REDIS_POOL_SIZE", 256)?,
             redis_min_idle: num(m, "AC_REDIS_MIN_IDLE_CONNS", 32)?,
             stream_name: s("AC_STREAM_NAME", "ac:submissions"),
@@ -387,7 +391,7 @@ mod tests {
         assert_eq!(c.redis_addr, "127.0.0.1:6379");
         assert_eq!(c.judge_url, "http://127.0.0.1:5050");
         assert_eq!(c.worker_count, 8);
-        assert_eq!(c.db_max_conns, 128);
+        assert_eq!(c.db_max_conns, 32);
         assert_eq!(c.redis_pool, 256);
         assert_eq!(c.redis_min_idle, 32);
         assert_eq!(c.stream_name, "ac:submissions");
