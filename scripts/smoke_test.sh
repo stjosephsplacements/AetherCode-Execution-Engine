@@ -58,7 +58,6 @@ run_test "c"          '#include<stdio.h>\nint main(){puts("Hello, World!");}' "H
 run_test "cpp"        '#include<iostream>\nint main(){std::cout<<"Hello, World!"<<std::endl;}' "Hello, World!"
 run_test "go"         'package main\nimport "fmt"\nfunc main(){fmt.Println("Hello, World!")}' "Hello, World!"
 run_test "java"       'public class Main{public static void main(String[] a){System.out.println("Hello, World!");}}' "Hello, World!"
-run_test "csharp"     'System.Console.WriteLine(42);'                "42"
 
 echo ""
 echo "==> Results: ${GREEN}${pass} passed${NC}, ${RED}${fail} failed${NC}"

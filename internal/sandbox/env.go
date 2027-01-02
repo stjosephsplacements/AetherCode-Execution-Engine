@@ -34,8 +34,11 @@ var deniedEnvPrefixes = []string{
 	"JAVA_",   // java: JAVA_TOOL_OPTIONS, JAVA_OPTS
 	"_JAVA_",  // java: _JAVA_OPTIONS
 	"JDK_",    // java: JDK_JAVA_OPTIONS
-	"DOTNET_", // csharp: DOTNET_STARTUP_HOOKS runs code before the submission
-	"NUGET_",  // csharp: NUGET_PACKAGES, restore hooks
+	// No .NET language is offered any more, but the prefixes stay blocked: they are the
+	// ones that run code before a submission (DOTNET_STARTUP_HOOKS, NUGET restore hooks),
+	// and a language that comes back should not bring that hole with it.
+	"DOTNET_",
+	"NUGET_",
 	"RUBY",    // ruby: RUBYOPT=-r, RUBYLIB
 	"PHP",     // php: PHPRC, PHP_INI_SCAN_DIR (auto_prepend_file)
 	"BASH",    // bash: BASH_ENV, BASHOPTS
