@@ -96,6 +96,15 @@ impl AppState {
             cfg.max_queue_depth(),
             Arc::new(Drain::new()),
         ));
+        // The cap that sheds "server is busy" is derived from the gateway's own worker count,
+        // which is a guess whenever workers run in other containers. Say the number out loud at
+        // startup, so an operator can see it rather than infer it from 429s under load.
+        tracing::info!(
+            admission_queue_depth = cfg.max_queue_depth(),
+            admission_queue_depth_configured = cfg.admission_max_queue_depth,
+            workers = cfg.effective_workers(),
+            "admission configured"
+        );
         Self {
             db,
             queue,
@@ -904,9 +913,18 @@ async fn execute_traced(
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
+    // Idempotency scope: the user when there is one, else the API key that made the request,
+    // so a retry from a key-authenticated caller returns the job it already created. No
+    // identity and no matching key means no principal, and therefore no deduplication, which
+    // is what an anonymous caller had before: one shared scope would let two unrelated
+    // callers collide on a key.
+    let principal = match &identity {
+        Some(i) => Some(i.user_id.to_string()),
+        None => st.auth.api_key_principal(&headers),
+    };
     let job_id = match st
         .db
-        .accept_with_dispatch(
+        .accept_with_dispatch_as(
             &sub,
             &payload,
             callback.as_deref(),
@@ -916,6 +934,7 @@ async fn execute_traced(
                 expires_at_ms,
                 scheduled,
             },
+            principal.as_deref(),
         )
         .await
     {
@@ -927,6 +946,15 @@ async fn execute_traced(
                     job_id,
                     stream_token: String::new(),
                 },
+            );
+        }
+        Err(ae_db::Error::IdempotencyConflict) => {
+            // The key is held by a row this caller cannot see: a submission written before the
+            // principal existed, or by the Go engine. Telling them "internal error" would send
+            // them looking for a bug during an exam.
+            return json_error(
+                StatusCode::CONFLICT,
+                "idempotency key already used by a submission this credential cannot read",
             );
         }
         Err(ae_db::Error::QueueCapacity) => {
@@ -1004,13 +1032,18 @@ pub(crate) async fn verify_token(st: &AppState, job_id: &str, token: &str) -> bo
     )
 }
 
-/// Same tenant and user for authenticated callers (404 otherwise, so ids do not leak);
-/// the job's stream token for everyone else (401).
+/// Same tenant and user for authenticated callers (404 otherwise, so ids do not leak); the
+/// job's stream token, or the API key that created the job, for everyone else (401).
+///
+/// The key path is principal equality, not tenant equality: every key-authenticated
+/// submission carries the default tenant, so a tenant check would let one key read every other
+/// key caller's jobs and any user whose tenant is the default.
 async fn check_ownership(
     st: &AppState,
     sub: &Submission,
     identity: Option<&Identity>,
     token: &str,
+    principal: Option<&str>,
 ) -> Result<(), Box<Response>> {
     if let Some(i) = identity {
         let owner = sub.tenant_id == i.tenant_id.to_string()
@@ -1022,13 +1055,24 @@ async fn check_ownership(
         };
     }
     if verify_token(st, &sub.id, token).await {
-        Ok(())
-    } else {
-        Err(Box::new(json_error(
-            StatusCode::UNAUTHORIZED,
-            "invalid or missing stream_token",
-        )))
+        return Ok(());
     }
+    if let Some(principal) = principal
+        && st
+            .db
+            .submission_principal(&sub.id)
+            .await
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(principal)
+    {
+        return Ok(());
+    }
+    Err(Box::new(json_error(
+        StatusCode::UNAUTHORIZED,
+        "invalid or missing stream_token",
+    )))
 }
 
 /// Parses the path id, loads the submission and checks the caller may see it.
@@ -1037,6 +1081,7 @@ async fn owned_submission(
     raw_id: &str,
     identity: Option<&Identity>,
     query: &HashMap<String, String>,
+    headers: &HeaderMap,
 ) -> Result<Submission, Box<Response>> {
     let Ok(id) = uuid::Uuid::parse_str(raw_id) else {
         return Err(Box::new(bad("invalid submission id")));
@@ -1062,7 +1107,8 @@ async fn owned_submission(
         }
     };
     let token = query.get("stream_token").map_or("", String::as_str);
-    check_ownership(st, &sub, identity, token).await?;
+    let principal = st.auth.api_key_principal(headers);
+    check_ownership(st, &sub, identity, token, principal.as_deref()).await?;
     Ok(sub)
 }
 
@@ -1072,9 +1118,10 @@ pub async fn cancel(
     identity: Option<Extension<Identity>>,
     Path(raw_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
     let identity = identity.map(|Extension(i)| i);
-    let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query).await {
+    let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query, &headers).await {
         Ok(s) => s,
         Err(r) => return *r,
     };
@@ -1158,9 +1205,10 @@ pub async fn get_submission(
     identity: Option<Extension<Identity>>,
     Path(raw_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
     let identity = identity.map(|Extension(i)| i);
-    let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query).await {
+    let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query, &headers).await {
         Ok(s) => s,
         Err(r) => return *r,
     };
@@ -1179,7 +1227,7 @@ pub async fn get_submission(
         match rows {
             Ok(results) if results.is_empty() => {
                 // A concurrent retention run can remove the submission and all its results.
-                match owned_submission(&st, &sub.id, identity.as_ref(), &query).await {
+                match owned_submission(&st, &sub.id, identity.as_ref(), &query, &headers).await {
                     Ok(_) => results,
                     Err(response) => return *response,
                 }

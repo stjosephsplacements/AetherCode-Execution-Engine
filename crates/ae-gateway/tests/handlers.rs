@@ -859,3 +859,102 @@ async fn stalled_chunked_uploads_do_not_hold_the_ingest_byte_budget() {
         "a normal submit must not be refused while chunked uploads stall"
     );
 }
+
+/// The platform authenticates with one API key and retries a POST when the network blinks
+/// mid-exam. The key has no user id, and the old unique index was scoped by user id, which
+/// PostgreSQL never matches for NULL, so the retry ran the unit twice.
+#[tokio::test]
+async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
+    const KEY: &str = "platform-key-0123456789abcdef";
+    const OTHER: &str = "another-key-fedcba9876543210";
+    let st = stack(StackOpts {
+        auth: true,
+        env: vec![("AC_API_KEY", KEY)],
+        ..StackOpts::default()
+    })
+    .await;
+    let body = r#"{"language":"python","source_code":"print(1)","idempotency_key":"exam-42","tests":[{"input":"","expected_output":"1"}]}"#;
+
+    let first = post_execute_key(&st, body, KEY).await;
+    assert_eq!(first.status(), 201);
+    let v: Value = first.json().await.unwrap();
+    let id = v["job_id"].as_str().unwrap().to_owned();
+    let stream_token = v["stream_token"].as_str().unwrap().to_owned();
+
+    // Nothing deduplicates unless the first request recorded a principal, so name the
+    // failure precisely if it did not: a NULL principal means the handler never saw the key.
+    let stored = st.db.submission_principal(&id).await.unwrap();
+    assert!(
+        stored.is_some(),
+        "the API-key caller's submission has no principal_id, so no retry can deduplicate"
+    );
+
+    // The retry the platform actually makes: same key, same body, same idempotency key.
+    let again = post_execute_key(&st, body, KEY).await;
+    assert_eq!(again.status(), 200);
+    assert_eq!(
+        again.text().await.unwrap(),
+        format!("{{\"job_id\":\"{id}\"}}\n"),
+        "the retry gets the job it already created, not a second one"
+    );
+    assert_eq!(xlen(&st, "ac:submissions:run").await, 1, "enqueued once");
+
+    // The token from the first response still works after the retry: the platform keeps using
+    // it, so a dedupe hit must not disturb it.
+    let url = format!("{}/api/v1/submissions/{id}", st.url);
+    // A deployment that configures AC_API_KEY requires it on every route, probes aside, so the
+    // platform sends both its key and the job's token. Only the key-less variant would be
+    // refused, by the middleware, before ownership is even considered.
+    let r = http()
+        .get(format!("{url}?stream_token={stream_token}"))
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let body = r.text().await.unwrap();
+    assert_eq!(
+        status, 200,
+        "the first stream token stopped working: {status} {body}"
+    );
+
+    // And the retrying caller can read the job with nothing but its key, which is the
+    // property the whole change exists for: a retry must not need the first response.
+    let r = http()
+        .get(&url)
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let body = r.text().await.unwrap();
+    assert_eq!(
+        status, 200,
+        "reading with the key alone returned {status}: {body}"
+    );
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["job_id"], id);
+
+    // A deployment configures one key, so a different one is not a second principal: it is
+    // unauthenticated and can neither read this job nor submit under this key's scope.
+    let r = http()
+        .get(&url)
+        .header("x-api-key", OTHER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = post_execute_key(&st, &body, OTHER).await;
+    assert_eq!(r.status(), 401);
+}
+
+async fn post_execute_key(st: &common::Stack, body: &str, key: &str) -> reqwest::Response {
+    http()
+        .post(format!("{}/api/v1/execute", st.url))
+        .header("content-type", "application/json")
+        .header("x-api-key", key)
+        .body(body.to_owned())
+        .send()
+        .await
+        .unwrap()
+}

@@ -444,6 +444,68 @@ async fn insert_submission_idempotent_returns_existing() {
     assert_eq!(id1, id2);
 }
 
+/// A row written before migration 016 has no principal, but it still occupies the old
+/// `(tenant, user_id, idempotency_key)` index the Go engine uses. A retry through the new path
+/// must dedupe against it rather than fail: the unique violation is the collision, not an error
+/// the caller can do anything about.
+#[tokio::test]
+async fn a_retry_dedupes_against_a_row_written_before_the_principal_existed() {
+    let e = env().await;
+    let user = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, tenant_id, external_subject_id) VALUES ($1, $2, 'pre016')")
+        .bind(user)
+        .bind(Uuid::parse_str(DEFAULT_TENANT_ID).unwrap())
+        .execute(e.db.pool())
+        .await
+        .unwrap();
+    let mut old = sub();
+    old.user_id = Some(user.to_string());
+    old.idempotency_key = Some("pre-016-key".into());
+    e.db.insert_submission(&old).await.unwrap();
+    // Exactly what a pre-016 write leaves behind.
+    sqlx::query("UPDATE submissions SET principal_id = NULL WHERE id = $1")
+        .bind(Uuid::parse_str(&old.id).unwrap())
+        .execute(e.db.pool())
+        .await
+        .unwrap();
+
+    let mut retry = sub();
+    retry.user_id = old.user_id.clone();
+    retry.idempotency_key = old.idempotency_key.clone();
+    let (id, inserted) = e.db.insert_submission_idempotent(&retry).await.unwrap();
+    assert!(!inserted, "the retry must not create a second submission");
+    assert_eq!(
+        id, old.id,
+        "the retry gets the row that already holds the key"
+    );
+
+    // The path the gateway actually takes runs the insert inside a transaction. A unique
+    // violation there would abort the transaction and the lookup that follows would fail, so a
+    // retry that works on its own is not enough: it has to work with the surrounding
+    // transaction still open.
+    let mut again = sub();
+    again.user_id = old.user_id.clone();
+    again.idempotency_key = old.idempotency_key.clone();
+    let principal = again.user_id.clone();
+    let (id, inserted) =
+        e.db.accept_with_dispatch_as(
+            &again,
+            b"fixture",
+            None,
+            "fixture-token",
+            ae_db::Dispatch {
+                stream: "submit",
+                expires_at_ms: i64::MAX,
+                scheduled: None,
+            },
+            principal.as_deref(),
+        )
+        .await
+        .unwrap();
+    assert!(!inserted, "the transactional retry must dedupe too");
+    assert_eq!(id, old.id);
+}
+
 #[tokio::test]
 async fn finish_with_results_writes_verdict_and_results() {
     let e = env().await;

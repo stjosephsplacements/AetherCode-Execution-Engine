@@ -38,6 +38,16 @@ fn preview(s: &str, max_bytes: usize) -> String {
     }
 }
 
+/// Idempotency scope of a submission whose caller did not name one: its user, or none.
+///
+/// No principal means no idempotency, which is what an anonymous caller had before: the
+/// unique index skips NULL principals, and one shared "anonymous" scope would let two
+/// unrelated callers collide on a key and hand one of them the other's job id. Requests
+/// that carry an API key name their own principal.
+fn principal_of(s: &Submission) -> Option<String> {
+    s.user_id.clone()
+}
+
 fn id(s: &str) -> Result<Uuid> {
     Uuid::parse_str(s).map_err(|_| Error::InvalidId(s.to_owned()))
 }
@@ -87,10 +97,9 @@ const INSERT: &str = "INSERT INTO submissions (id, tenant_id, user_id, idempoten
     VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())";
 
 const INSERT_IDEMPOTENT: &str = "INSERT INTO submissions (id, tenant_id, user_id, idempotency_key, \
-    language, source_code, status, created_at, updated_at) \
-    VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now()) \
-    ON CONFLICT (tenant_id, user_id, idempotency_key) \
-    WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id::text";
+    language, source_code, status, principal_id, created_at, updated_at) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
+    ON CONFLICT DO NOTHING RETURNING id::text";
 
 const GET_SUBMISSION: &str = "SELECT id::text, tenant_id::text, user_id::text, idempotency_key, language, \
     source_code, status, verdict, compile_stderr, cpu_time_ns, memory_bytes, test_count, \
@@ -134,12 +143,31 @@ impl Db {
     ///
     /// # Errors
     /// Fails on a malformed id or a database error.
+    /// Same caveat as [`Db::accept_with_dispatch`]: the principal comes from `user_id`, so an
+    /// API-key intake must go through [`Db::accept_with_dispatch_as`] instead.
     pub async fn insert_submission_idempotent(&self, s: &Submission) -> Result<(String, bool)> {
         let mut conn = self.pool.acquire().await?;
-        Self::insert_idempotent(&mut conn, s).await
+        let principal = principal_of(s);
+        Self::insert_idempotent(&mut conn, s, principal.as_deref()).await
     }
 
-    async fn insert_idempotent(conn: &mut PgConnection, s: &Submission) -> Result<(String, bool)> {
+    /// `principal` scopes the idempotency key: the identity's user id, or the id derived from
+    /// the API key for a caller without one. Both share one unique index, so an API-key caller
+    /// dedupes exactly like an authenticated one.
+    async fn insert_idempotent(
+        conn: &mut PgConnection,
+        s: &Submission,
+        principal: Option<&str>,
+    ) -> Result<(String, bool)> {
+        // The conflict target is deliberately unnamed. Migration 016 adds the principal index
+        // but keeps the older `(tenant, user_id, key)` one, because the Go engine is the rollback
+        // path and names it as its conflict target. A row written before 016, or by the Go engine,
+        // therefore holds this key with no principal, and naming one index would turn that
+        // collision into a unique violation. A violation is not recoverable here: it aborts the
+        // surrounding transaction, and `accept_with_dispatch_as` runs this insert inside one, so
+        // the lookup below would fail on an aborted transaction and the caller would get a 500.
+        // Matching every unique index keeps the insert silent, and the row it collided with is
+        // found by the lookup that follows.
         let inserted: Option<String> = sqlx::query_scalar(INSERT_IDEMPOTENT)
             .bind(id(&s.id)?)
             .bind(id(&s.tenant_id)?)
@@ -148,21 +176,29 @@ impl Db {
             .bind(&s.language)
             .bind(&s.source_code)
             .bind(wire(s.status)?)
+            .bind(principal)
             .fetch_optional(&mut *conn)
             .await?;
         if let Some(new_id) = inserted {
             return Ok((new_id, true));
         }
-        let existing: String = sqlx::query_scalar(
+        // Either the new scope already holds this key, or an older row holds it under the user
+        // scope. Both are the caller's own retry; a row this caller cannot see is a conflict,
+        // not an internal error.
+        let existing: Option<String> = sqlx::query_scalar(
             "SELECT id::text FROM submissions \
-             WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3",
+             WHERE tenant_id = $1 AND idempotency_key = $3 \
+               AND (principal_id = $2 OR ($4::uuid IS NOT NULL AND user_id = $4))",
         )
         .bind(id(&s.tenant_id)?)
-        .bind(opt_id(s.user_id.as_deref())?)
+        .bind(principal)
         .bind(&s.idempotency_key)
-        .fetch_one(conn)
+        .bind(opt_id(s.user_id.as_deref())?)
+        .fetch_optional(conn)
         .await?;
-        Ok((existing, false))
+        existing
+            .map(|id| (id, false))
+            .ok_or(Error::IdempotencyConflict)
     }
 
     /// Commits the submission, executable input, and stream credential together.
@@ -204,8 +240,39 @@ impl Db {
         token: &str,
         dispatch: crate::Dispatch<'_>,
     ) -> Result<(String, bool)> {
+        let principal = principal_of(submission);
+        self.accept_with_dispatch_as(
+            submission,
+            payload,
+            callback,
+            token,
+            dispatch,
+            principal.as_deref(),
+        )
+        .await
+    }
+
+    /// [`Db::accept_with_dispatch`] with the idempotency principal named by the caller, so an
+    /// API-key request dedupes on the key rather than on a user it does not have.
+    ///
+    /// Any intake path that authenticates with an API key must call this variant: the plain
+    /// `accept_with_dispatch` derives the principal from `user_id` alone, which is NULL for
+    /// such a caller, so the row would get no principal and lose both the deduplication and
+    /// the key's read grant.
+    ///
+    /// # Errors
+    /// See [`Db::accept_with_dispatch`].
+    pub async fn accept_with_dispatch_as(
+        &self,
+        submission: &Submission,
+        payload: &[u8],
+        callback: Option<&[u8]>,
+        token: &str,
+        dispatch: crate::Dispatch<'_>,
+        principal: Option<&str>,
+    ) -> Result<(String, bool)> {
         let mut tx = self.pool.begin().await?;
-        let accepted = Self::insert_idempotent(&mut tx, submission).await?;
+        let accepted = Self::insert_idempotent(&mut tx, submission, principal).await?;
         if accepted.1 {
             let sid = id(&accepted.0)?;
             if let Some(intake) = dispatch.scheduled {
@@ -475,6 +542,20 @@ impl Db {
             .await?;
         tx.commit().await?;
         row.as_ref().map(submission).transpose()
+    }
+
+    /// The idempotency principal that created a submission: its user, or the API key's id.
+    ///
+    /// # Errors
+    /// Fails on a malformed id or a database read error.
+    pub async fn submission_principal(&self, sub_id: &str) -> Result<Option<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT principal_id FROM submissions WHERE id = $1")
+                .bind(id(sub_id)?)
+                .fetch_optional(&self.pool)
+                .await?
+                .flatten(),
+        )
     }
 
     /// Hard-deletes a submission and its test results in one transaction.

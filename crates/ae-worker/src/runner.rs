@@ -444,6 +444,33 @@ async fn run_interactive(
         };
         let (student, interactor) = (&rs[0], &rs[1]);
         let mut tr = base_result(student, idx);
+        // A status this engine does not map is the judge failing, and it used to arrive with an
+        // empty message: the verdict said internal_error and nothing said why. Name the status.
+        if matches!(
+            status_verdict(&student.status),
+            Some(Verdict::InternalError)
+        ) {
+            // The message is stored with the test result, and the public result object has no
+            // field for it, so a client sees internal_error and nothing else. Log it where an
+            // operator and the e2e harness can both read it.
+            tracing::warn!(
+                job_id = spec.job_id,
+                test = idx,
+                sandbox_status = %student.status,
+                exit_status = student.exit_status,
+                interactor_status = %interactor.status,
+                interactor_exit = interactor.exit_status,
+                "interactive sandbox status is not one this engine maps"
+            );
+            tr.message = truncate(
+                &format!(
+                    "sandbox status: {} (exit {})",
+                    student.status, student.exit_status
+                ),
+                512,
+            )
+            .to_owned();
+        }
         tr.verdict = match status_verdict(&student.status) {
             Some(v) => v,
             None if interactor.status == STATUS_ACCEPTED && interactor.exit_status == 0 => {
@@ -463,6 +490,13 @@ async fn run_interactive(
                 {
                     Verdict::WrongAnswer
                 } else {
+                    tracing::warn!(
+                        job_id = spec.job_id,
+                        test = idx,
+                        interactor_status = %interactor.status,
+                        interactor_exit = interactor.exit_status,
+                        "interactor failed"
+                    );
                     tr.message =
                         truncate(&format!("interactor failed: {}", interactor.status), 512)
                             .to_owned();

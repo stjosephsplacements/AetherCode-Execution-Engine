@@ -15,6 +15,11 @@ data:
   AC_SUBMIT_WEIGHT: "3"
   AC_RATE_LIMIT_PER_MINUTE: "30"
   AC_RATE_LIMIT_BURST: "10"
+  # Queue depth, not a concurrency limit: past this many queued jobs a submission is answered
+  # 429 "server is busy" and the caller retries. Set it to at least the concurrent submissions
+  # expected at peak, because the gateway runs no workers of its own and cannot derive the
+  # number from its own core count: it now refuses to start without it. A depth of 10000 at a
+  # drain rate of 200 a second is roughly fifty seconds of worst-case wait.
   AC_ADMISSION_MAX_QUEUE_DEPTH: "10000"
   AC_TEST_PARALLELISM: "4"
   AC_COMPILE_CACHE_TTL: "60s"
