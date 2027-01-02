@@ -5,7 +5,7 @@ mod common;
 use ae_gateway::auth::{AuthLayer, AuthSettings, Authenticator, JwksOptions};
 use ae_gateway::middleware::{
     CorsLayer, RequestId, RequestLogLayer, normalize_path, parse_trusted_proxies, remote_ip,
-    sanitize_log_value,
+    route_label, sanitize_log_value,
 };
 use axum::Router;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -15,6 +15,33 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
+
+/// The metric label is the templated route, and the label set is closed: a path the
+/// router does not serve is `other`, whatever a caller puts in it.
+#[test]
+fn route_label_keeps_the_polling_endpoint_out_of_other() {
+    for p in [
+        "/api/v1/execute",
+        "/api/v1/stream",
+        "/api/v1/ws",
+        "/api/v1/health",
+        "/api/v1/languages",
+        "/livez",
+        "/readyz",
+    ] {
+        assert_eq!(route_label(p), p, "{p} should be its own label");
+    }
+    // Every client polls the status endpoint; it used to land in "other" with everything
+    // else, which hid a latency regression there.
+    assert_eq!(
+        route_label("/api/v1/submissions/01JABCDEFGHJKMNPQRSTVWXYZ0"),
+        "/api/v1/submissions/:id"
+    );
+    // Nothing caller-controlled becomes a label: these all collapse to `other`.
+    for p in ["/", "/metrics", "/api/v1/submissions", "/api/v1/unknown"] {
+        assert_eq!(route_label(p), "other", "{p} should be other");
+    }
+}
 
 fn xff(v: &str) -> HeaderMap {
     let mut h = HeaderMap::new();
