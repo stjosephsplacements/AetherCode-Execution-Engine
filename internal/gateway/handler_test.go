@@ -680,7 +680,10 @@ func TestLanguageAvailability(t *testing.T) {
 		results := make([]sandbox.Result, len(req.Cmd))
 		for i, cmd := range req.Cmd {
 			results[i] = sandbox.Result{Status: sandbox.StatusAccepted}
-			if len(cmd.Args) > 0 && cmd.Args[0] == "/usr/bin/go" {
+			// The probe is `/usr/bin/test -x <binary>`, so the binary is the third
+			// argument: matching Args[0] would never fire and the test would fail with
+			// Go still available.
+			if len(cmd.Args) > 2 && cmd.Args[2] == "/usr/bin/go" {
 				results[i] = sandbox.Result{Status: sandbox.StatusNonzeroExit, ExitStatus: 1}
 			}
 		}

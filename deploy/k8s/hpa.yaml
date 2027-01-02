@@ -1,5 +1,8 @@
 # Gateway: CPU. Workers: age of the oldest queue entry.
 #
+# All three submission streams are matched, `bulk` included: priority: bulk enqueues there,
+# and a backlog on it would otherwise never scale a worker.
+#
 # The worker HPA needs the external metrics API (external.metrics.k8s.io) to serve
 # ac_queue_age_seconds_max. Define it with ONE of:
 #
@@ -9,7 +12,7 @@
 #        - seriesQuery: 'ac_queue_age_seconds'
 #          resources: {namespaced: false}
 #          name: {as: "ac_queue_age_seconds_max"}
-#          metricsQuery: 'max(ac_queue_age_seconds{stream=~"ac:submissions:(submit|run)"})'
+#          metricsQuery: 'max(ac_queue_age_seconds{stream=~"ac:submissions:(submit|run|bulk)"})'
 #    (max, not sum: every pod samples the same streams, so the series are duplicates).
 #
 # 2. KEDA: delete this HPA for the workers and use a ScaledObject:
@@ -24,7 +27,7 @@
 #          - type: prometheus
 #            metadata:
 #              serverAddress: http://prometheus.monitoring:9090
-#              query: max(ac_queue_age_seconds{stream=~"ac:submissions:(submit|run)"})
+#              query: max(ac_queue_age_seconds{stream=~"ac:submissions:(submit|run|bulk)"})
 #              threshold: "10"
 #
 # Without one of them this HPA reports "unable to get external metric" and holds its replicas.
