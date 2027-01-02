@@ -179,6 +179,39 @@ go-judge sandbox, and the namespace, config maps and policies they need. `deploy
 is kept as an alias for runbooks that still name it. The retired Go engine's own objects live in
 `deploy/k8s-overlays/go-legacy/`, which is nothing a deploy applies: it is the rollback path.
 
+#### Upgrading an installation that still runs the Go engine
+
+`kubectl apply -k` creates and updates what the render contains; it does not delete objects
+that dropped out of it. An installation that already runs the Go engine therefore keeps
+`aethercode-exec` and `aethercode-exec-svc` running beside the Rust engine after the apply,
+still consuming the shared Redis streams and still reachable through the old Service.
+Finish the cutover by hand, in this order:
+
+```bash
+# 1. Confirm the Rust Service before moving any caller.
+kubectl -n aethercode get svc aethercode-exec-rs-svc
+
+# 2. Drain the Go workers, then the Go gateway.
+kubectl -n aethercode scale deploy/aethercode-exec --replicas=0
+kubectl -n aethercode get pods -l app.kubernetes.io/name=aethercode-exec
+
+# 3. Delete the objects the base no longer renders.
+kubectl -n aethercode delete deploy/aethercode-exec svc/aethercode-exec-svc
+kubectl -n aethercode delete hpa/aethercode-exec-hpa pdb/aethercode-exec-pdb --ignore-not-found
+```
+
+Only one engine may consume the streams: a leftover Go worker grades jobs that the Rust
+worker grades too, and the student sees whichever verdict lands last.
+
+Rolling back is the same in reverse. Set the Go image tag, apply
+`deploy/k8s-overlays/go-legacy/`, then delete the Rust objects by hand. The overlay drops
+them from its render; it cannot remove what is already running, and a Rust HPA left behind
+scales its Deployment straight back up.
+
+Worker autoscaling needs an external metrics adapter serving `ac_queue_age_seconds_max`.
+The deploy path does not install one, and without it the worker HPA holds its minimum
+replicas; `deploy/k8s/hpa.yaml` documents the Prometheus Adapter and KEDA setups.
+
 ### Local Source Compilation
 
 **Go engine** (the earlier engine, no longer released):

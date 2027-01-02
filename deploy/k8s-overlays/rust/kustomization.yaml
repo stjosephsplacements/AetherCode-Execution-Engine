@@ -7,6 +7,6 @@ kind: Kustomization
 resources:
   - ../../k8s
 
-images:
-  - name: ghcr.io/stjosephsplacements/aethercode-exec-rs
-    newTag: SET_ME
+# No `images:` entry here on purpose. The base sets the tag; a `newTag: SET_ME` in the alias
+# would override whatever an operator selected in deploy/k8s/kustomization.yaml, so applying
+# this path would deploy the placeholder and the pods would not pull.

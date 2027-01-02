@@ -163,7 +163,14 @@ spec:
         - protocol: TCP
           port: 6379
 ---
-# go-judge only admits aethercode-exec (Go); additive policy admitting the Rust gateway and workers.
+# The sandbox: admits only the Rust engine, and may reach nothing but cluster DNS.
+#
+# The egress half is not optional. These pods run privileged and execute whatever a caller
+# submits, so a policy that lists Ingress alone leaves them free to open any outbound
+# connection the cluster network allows, including Redis, the database and cloud metadata.
+# The Go engine's policy in deploy/k8s-overlays/go-legacy/ carries the same restriction for
+# the rollback path, which is where this one went missing when the Rust engine became the
+# base: nothing renders that overlay on a normal deploy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -175,6 +182,7 @@ spec:
       app.kubernetes.io/name: go-judge
   policyTypes:
     - Ingress
+    - Egress
   ingress:
     - from:
         - podSelector:
@@ -183,3 +191,16 @@ spec:
       ports:
         - protocol: TCP
           port: 5050
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
