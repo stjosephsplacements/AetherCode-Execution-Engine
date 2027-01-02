@@ -55,7 +55,14 @@ runtime=(--network "$fixture" -e AC_REDIS_ADDR="$fixture-redis:6379"
 docker run -d --name "$fixture-worker" "${runtime[@]}" \
     -e AC_DATABASE_URL="postgres://postgres:$db_password@$fixture-pg:5432/postgres" \
     "$engine_image" --role worker >/dev/null
-docker run -d --name "$fixture-gateway" "${runtime[@]}" \
+# A caller that wants the limiter out of the way for a throughput measurement sets this; the
+# default stays the engine's own, so the verdict run measures the engine as it ships.
+limit_env=()
+if [[ -n ${AC_FIXTURE_RATE_LIMIT_PER_MINUTE:-} ]]; then
+    limit_env=(-e "AC_RATE_LIMIT_PER_MINUTE=$AC_FIXTURE_RATE_LIMIT_PER_MINUTE"
+        -e "AC_RATE_LIMIT_BURST=${AC_FIXTURE_RATE_LIMIT_BURST:-$AC_FIXTURE_RATE_LIMIT_PER_MINUTE}")
+fi
+docker run -d --name "$fixture-gateway" "${runtime[@]}" "${limit_env[@]}" \
     -e AC_DATABASE_URL="postgres://postgres:$db_password@$fixture-pg:5432/postgres" \
     -e AC_GATEWAY_ADDR=0.0.0.0:5100 -e AC_AUTH_ENABLED=false -e AC_API_KEY="$api_key" \
     "$engine_image" --role gateway >/dev/null

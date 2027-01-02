@@ -38,10 +38,12 @@ CASES = [
 
 lock = threading.Lock()
 counts = {}
-# Every attempt's status, so a rejected submission says what rejected it. Without this the
-# only number for a rejected attempt is "client error", which cannot tell a 429 the caller
-# should back off from a 500 the engine has to answer for.
+# Every submit attempt's status, so a refusal says what refused it. Without this the only
+# number for a refused attempt is "client error", which cannot tell a 429 from the rate limiter
+# apart from a 500 from the engine, and that is the difference between a limiter doing its job
+# and the engine dropping load under it.
 attempts = {}
+polls = {}
 retries = 0
 mismatched = []
 lost = []
@@ -70,6 +72,14 @@ def note_status(status):
         attempts[status] = attempts.get(status, 0) + 1
         if status != 201:
             retries += 1
+
+
+def note_poll(status):
+    """Only the polls that did not come back 200 are kept; the total is counted separately."""
+    if status == 200:
+        return
+    with lock:
+        polls[status] = polls.get(status, 0) + 1
 
 
 def submit_with_retry(body, deadline):
@@ -120,6 +130,7 @@ def drain(deadline):
         for job_id, token, want in outstanding:
             query = urlencode({"stream_token": token})
             status, body = call("GET", f"/api/v1/submissions/{job_id}?{query}")
+            note_poll(status)
             if status != 200 or body.get("status") not in {"completed", "failed"}:
                 still.append((job_id, token, want))
                 continue
@@ -162,6 +173,14 @@ def main():
         "submit_attempts": sum(attempts.values()),
         "submit_status_counts": {str(k): v for k, v in sorted(attempts.items())},
         "submit_retries": retries,
+        # A 429 is the rate limiter answering instead of the handler, so the engine never saw
+        # the request. 0 is no answer at all: the connection was refused, dropped or timed out.
+        # Anything 5xx is a server-side failure; 500 is the code the handler itself uses when
+        # something it called failed, the others come from the gateway or a backend in front.
+        "refused_by_the_limiter": attempts.get(429, 0),
+        "no_answer": attempts.get(0, 0),
+        "server_errors": {str(k): v for k, v in sorted(attempts.items()) if k >= 500},
+        "poll_status_counts": {str(k): v for k, v in sorted(polls.items())},
         "languages": sorted({case[0] for case in CASES}),
         "submitted": submitted,
         "verdicts": counts,

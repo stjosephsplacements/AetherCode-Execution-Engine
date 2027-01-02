@@ -5,6 +5,10 @@ engine_image=${1:?Pass the engine image tag}
 judge_image=${2:?Pass the judge image tag}
 concurrency=${3:-400}
 duration=${4:-180}
+# The limiter is raised for this run only, and only here: the default 30 a minute per key with a
+# burst of 10 would answer most of 400 concurrent callers itself and the run would measure the
+# limiter instead of the engine. The verdict run leaves it alone, so what ships is unchanged.
+export AC_FIXTURE_RATE_LIMIT_PER_MINUTE=${AC_FIXTURE_RATE_LIMIT_PER_MINUTE:-1000000}
 # shellcheck source=scripts/e2e/fixture.sh
 . "$(dirname "$0")/fixture.sh"
 
