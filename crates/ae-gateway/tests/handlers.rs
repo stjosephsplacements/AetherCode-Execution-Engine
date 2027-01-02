@@ -594,7 +594,10 @@ async fn admission_sheds_with_retry_after_from_drain_rate() {
         "10",
         "no measured drain rate yet"
     );
-    assert_eq!(error_of(r).await, (429, "queue is full, try again later".into()));
+    assert_eq!(
+        error_of(r).await,
+        (429, "queue is full, try again later".into())
+    );
     // The submit stream is admitted separately.
     let r = post_execute(
         &st,
