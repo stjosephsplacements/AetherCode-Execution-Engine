@@ -186,7 +186,8 @@ impl Worker {
                     if let Some((sub, owner)) = scheduled {
                         let started = Instant::now();
                         let spec = w.inner.bus.get_tests(&sub.id).await;
-                        w.process_attempt(&owner, started, spec, sub).await
+                        w.process_attempt(&owner, started, spec, sub, "scheduled")
+                            .await
                     } else if let Some(d) = delivery {
                         w.process(d).await
                     } else {
@@ -250,7 +251,8 @@ impl Worker {
         let Some(sub) = claim? else {
             return self.inner.bus.ack(&d).await;
         };
-        self.process_attempt(&owner, started, spec, sub).await?;
+        self.process_attempt(&owner, started, spec, sub, &d.stream)
+            .await?;
         self.inner.bus.ack(&d).await
     }
 
@@ -260,8 +262,16 @@ impl Worker {
         started: Instant,
         spec: Result<ae_queue::JobSpec>,
         sub: ae_core::model::Submission,
+        stream: &str,
     ) -> Result<()> {
         let id = sub.id.clone();
+        // Queue wait: accepted at `created_at`, claimed now. A durable claim has no Redis
+        // stream, so the caller names the tier.
+        let waited_ms = (chrono::Utc::now().timestamp_millis() - sub.created_at).max(0);
+        self.inner.opts.observer.queue_wait(
+            stream,
+            Duration::from_millis(u64::try_from(waited_ms).unwrap_or(0)),
+        );
         let traceparent = spec.as_ref().map_or("", |s| s.set.traceparent.as_str());
         let span = job_span(&id, traceparent);
         let lost = CancellationToken::new();

@@ -27,6 +27,8 @@ pub trait JobObserver: Send + Sync {
     fn compiled(&self, _language: &str, _elapsed: Duration, _source: CompileCacheSource) {}
     /// One stage of a job (`claim`, `run`, `persist`, `publish`).
     fn stage(&self, _stage: &str, _elapsed: Duration) {}
+    /// Time between the submission being accepted and a worker claiming it.
+    fn queue_wait(&self, _stream: &str, _waited: Duration) {}
 }
 
 struct Noop;

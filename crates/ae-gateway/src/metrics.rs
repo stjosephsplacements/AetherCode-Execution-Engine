@@ -53,6 +53,7 @@ pub struct Metrics {
     pub poison_messages: IntCounter,
     pub dlq_poison_stream_depth: Gauge,
     pub stage_duration: HistogramVec,
+    pub queue_wait: HistogramVec,
     pub queue_age: GaugeVec,
     pub compile_cache_hits: IntCounter,
     pub compile_cache_l1_hits: IntCounter,
@@ -136,11 +137,19 @@ impl Metrics {
             ))?,
             stage_duration: HistogramVec::new(
                 hopts(
-                    "stage_duration_seconds",
+                    "job_stage_seconds",
                     "Time spent in each stage of processing a job.",
                     STAGE_BUCKETS,
                 ),
                 &["stage"],
+            )?,
+            queue_wait: HistogramVec::new(
+                hopts(
+                    "queue_wait_seconds",
+                    "Time between a submission being accepted and a worker claiming it.",
+                    JOB_BUCKETS,
+                ),
+                &["stream"],
             )?,
             queue_age: GaugeVec::new(
                 opts(
@@ -185,6 +194,7 @@ impl Metrics {
         r.register(Box::new(m.poison_messages.clone()))?;
         r.register(Box::new(m.dlq_poison_stream_depth.clone()))?;
         r.register(Box::new(m.stage_duration.clone()))?;
+        r.register(Box::new(m.queue_wait.clone()))?;
         r.register(Box::new(m.queue_age.clone()))?;
         r.register(Box::new(m.compile_cache_hits.clone()))?;
         r.register(Box::new(m.compile_cache_l1_hits.clone()))?;
@@ -393,6 +403,12 @@ impl JobObserver for WorkerMetrics {
             .stage_duration
             .with_label_values(&[stage])
             .observe(elapsed.as_secs_f64());
+    }
+    fn queue_wait(&self, stream: &str, waited: Duration) {
+        metrics()
+            .queue_wait
+            .with_label_values(&[stream])
+            .observe(waited.as_secs_f64());
     }
 }
 
