@@ -133,9 +133,17 @@ impl Store for ae_db::Db {
         }
         match ae_db::Db::get_submission(self, id).await? {
             Some(sub) if matches!(sub.status, Status::Completed | Status::Failed) => Ok(None),
-            Some(_) => Err(Error::Other(format!(
-                "submission {id} has a live worker lease"
-            ))),
+            // Another worker owns a live lease on it. That is not a failure of this
+            // delivery: acking it keeps a healthy, already-running job out of the reclaimer's
+            // redelivery loop and out of the dead-letter stream. If that worker dies, the
+            // lease expires and the durable dispatcher hands the job out again.
+            Some(_) => {
+                tracing::info!(
+                    submission_id = id,
+                    "skipping a delivery another worker holds"
+                );
+                Ok(None)
+            }
             None => Err(Error::Other(format!("worker: submission {id} not found"))),
         }
     }

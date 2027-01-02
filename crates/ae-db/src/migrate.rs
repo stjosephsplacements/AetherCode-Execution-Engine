@@ -85,6 +85,15 @@ impl Db {
         sql: &'static str,
     ) -> std::result::Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
+        // A migration may legitimately run longer than the pool's statement timeout, and the
+        // wait for the advisory lock is bounded here rather than by the pool default: a second
+        // engine applying migrations should fail loudly instead of hanging startup forever.
+        sqlx::query("SET LOCAL statement_timeout = 0")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL lock_timeout = '30s'")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(LOCK_ID)
             .execute(&mut *tx)
