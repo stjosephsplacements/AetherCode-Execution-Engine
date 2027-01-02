@@ -1139,14 +1139,31 @@ async fn scheduler_stops_redispatching_after_the_retry_limit() {
         .execute(e.db.pool())
         .await
         .unwrap();
-    assert_eq!(
+    let claimed =
         e.db.claim_scheduled(&Uuid::new_v4().to_string())
             .await
-            .unwrap()
-            .unwrap()
-            .id,
-        s.id
-    );
+            .unwrap();
+    if claimed.is_none() {
+        // The panic is the failure; this second call exists only to tell the two causes
+        // apart the next time it happens, because the message alone cannot: a claim that
+        // succeeds immediately afterwards was refused momentarily (the fleet lock), one
+        // that is refused again means the row itself is being filtered out.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let again =
+            e.db.claim_scheduled(&Uuid::new_v4().to_string())
+                .await
+                .unwrap();
+        panic!(
+            "claim_scheduled returned None for a row at execution_attempts = 4 with a lapsed lease; \
+             an immediate retry returned {}",
+            if again.is_some() {
+                "Some, so the first refusal was transient"
+            } else {
+                "None again, so the row is being filtered out"
+            }
+        );
+    }
+    assert_eq!(claimed.unwrap().id, s.id);
 }
 
 /// `update_execution` moves a row only for its owner, only on a live lease, and only
