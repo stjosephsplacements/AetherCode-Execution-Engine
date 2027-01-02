@@ -160,19 +160,24 @@ The Rust engine also supports service-key-only access with `AC_API_KEY` set and 
 Use one active evaluator per database during a Go-to-Rust cutover.
 
 
-- **Kubernetes (Rust gateway and workers on the shared base):** set the image tag in the overlay first.
+- **Kubernetes (Rust gateway and workers):** set the image tag in the kustomization first.
 
 ```bash
-kubectl apply -f deploy/k8s-overlays/rust/migrate-networkpolicy.yaml
-kubectl set image --local -f deploy/k8s-overlays/rust/migrate.yaml "migrate=$ENGINE_IMAGE" -o yaml | kubectl create -f -
+kubectl apply -f deploy/k8s/migrate-networkpolicy.yaml
+kubectl set image --local -f deploy/k8s/migrate.yaml "migrate=$ENGINE_IMAGE" -o yaml | kubectl create -f -
 ```
 
 Wait for the migration Job to complete, then provision the runtime grants and secrets described
-in [deployment secrets](deploy/SECRETS.md). Apply the overlay with the same engine image.
+in [deployment secrets](deploy/SECRETS.md). Apply the manifests with the same engine image.
 
 ```bash
-kubectl apply -k deploy/k8s-overlays/rust/
+kubectl apply -k deploy/k8s/
 ```
+
+`deploy/k8s/` is the deploy path: it renders the Rust gateway and worker Deployments, the shared
+go-judge sandbox, and the namespace, config maps and policies they need. `deploy/k8s-overlays/rust/`
+is kept as an alias for runbooks that still name it. The retired Go engine's own objects live in
+`deploy/k8s-overlays/go-legacy/`, which is nothing a deploy applies: it is the rollback path.
 
 ### Local Source Compilation
 
@@ -238,7 +243,7 @@ go build -o /tmp/loadgen ./cmd/loadgen
 | Role today | Earlier engine, no longer released | Live traffic, published by releases |
 
 - **Shadow:** set `AC_SHADOW_DATABASE_URL` to a read-only connection, then run `docker compose --profile rust-shadow up --build engine-rs-shadow` — compare-only worker; verdicts in `ac:shadow:<job_id>`, no Postgres writes. Diff with `ae-shadowdiff`. Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/benchmarks/rust-vs-go.md`](docs/benchmarks/rust-vs-go.md).
-- **K8s:** `deploy/k8s-overlays/rust/` (the Rust gateway and workers on the shared base).
+- **K8s:** `deploy/k8s/` (the Rust gateway and workers, and the shared go-judge sandbox).
 - The Go engine stays buildable: it is the reference for shadow comparison.
 
 ---
@@ -813,7 +818,7 @@ If queue wait dominates, add capacity; if `run` dominates, look at the language 
 | `api/openapi.yaml` | The HTTP API contract |
 | `migrations/` | Embedded PostgreSQL migrations (shared) |
 | `deploy/systemd/` | systemd units and environment templates |
-| `deploy/k8s/`, `deploy/k8s-overlays/` | Kustomize manifests (Go base + Rust cutover) |
+| `deploy/k8s/`, `deploy/k8s-overlays/` | Kustomize manifests: the Rust engine deploy path, and the retired Go engine for rollback |
 | `deploy/monitoring/` | Prometheus alert rules |
 | `docker/go-judge/` | Sandbox image (go-judge and language toolchains) |
 | `scripts/` | Smoke and end-to-end shell tests |

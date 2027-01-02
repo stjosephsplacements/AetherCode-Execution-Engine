@@ -179,7 +179,7 @@ A drop-in rewrite of the Go engine at the repo root (binary `engine`, crate `ae-
 
 ### Roles
 
-`--role all|gateway|worker` (default `AC_ROLE`, `all`). `gateway` serves HTTP and enqueues; `worker` consumes and runs jobs and serves **no public HTTP**. In Kubernetes they are separate Deployments (`deploy/k8s-overlays/`).
+`--role all|gateway|worker` (default `AC_ROLE`, `all`). `gateway` serves HTTP and enqueues; `worker` consumes and runs jobs and serves **no public HTTP**. In Kubernetes they are separate Deployments (`deploy/k8s/gateway.yaml`, `deploy/k8s/worker.yaml`).
 
 ### Shadow mode
 
@@ -214,7 +214,7 @@ Metrics: all in the table above plus `ac_stage_duration_seconds{stage}`, `ac_que
 
 ### Autoscaling
 
-The worker HPA targets the external metric `ac_queue_age_seconds_max` (target 10 s). It has no label selector (stream names contain `:`, which is not a valid selector value); the stream filter lives in the Prometheus Adapter rule (`metricsQuery: max(ac_queue_age_seconds{stream=~"ac:submissions:(submit|run)"})`) or in a KEDA `ScaledObject` Prometheus trigger. Both snippets are in `deploy/k8s-overlays/rust/hpa.yaml`. The gateway HPA uses CPU.
+The worker HPA targets the external metric `ac_queue_age_seconds_max` (target 10 s). It has no label selector (stream names contain `:`, which is not a valid selector value); the stream filter lives in the Prometheus Adapter rule (`metricsQuery: max(ac_queue_age_seconds{stream=~"ac:submissions:(submit|run)"})`) or in a KEDA `ScaledObject` Prometheus trigger. Both snippets are in `deploy/k8s/hpa.yaml`. The gateway HPA uses CPU.
 
 ### Configuration
 
@@ -233,7 +233,7 @@ Same `AC_*` variables as the Go engine (database, Redis, go-judge, OIDC, streams
 
 ### Deployment assets
 
-`Dockerfile.rs` (distroless, uid 65532, no shell), `docker-compose.yml` (profiles `rust`, `rust-shadow`), `deploy/k8s-overlays/rust/` (gateway and worker Deployments, HPA, PDB, NetworkPolicy; the overlay renders only the Rust engine workloads and reuses the shared judge infrastructure), `deploy/systemd/aethercode-exec-rs.service` with `env-rs.example`.
+`Dockerfile.rs` (distroless, uid 65532, no shell), `docker-compose.yml` (profiles `rust`, `rust-shadow`), `deploy/k8s/` (gateway and worker Deployments, HPA, PDB, NetworkPolicy, plus the shared go-judge infrastructure; `deploy/k8s-overlays/rust/` is an alias for it), `deploy/systemd/aethercode-exec-rs.service` with `env-rs.example`.
 
 
 The [durable execution ADR](adr/0001-durable-execution.md) describes
