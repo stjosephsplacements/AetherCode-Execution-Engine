@@ -425,6 +425,9 @@ async fn run_interactive(
             &tc.input,
             &tc.expected_output,
         );
+        // Serialized before the commands are moved into the run: the status that comes back may
+        // be one this engine cannot map, and the request is the only record of what was sent.
+        let request = json!({ "cmd": cmds, "pipeMapping": pipes });
         let out = tokio::time::timeout_at(spec.deadline, spec.sandbox.run_piped(cmds, pipes)).await;
         let failure = match out {
             Ok(Ok(rs)) if rs.len() >= 2 => Ok(rs),
@@ -460,10 +463,9 @@ async fn run_interactive(
                 exit_status = student.exit_status,
                 interactor_status = %interactor.status,
                 interactor_exit = interactor.exit_status,
-                // The request itself: a status like go-judge's "File Error" says a file entry
-                // was rejected and nothing says which one, and the body is small (two commands
-                // and two pipes).
-                request = %json!({ "cmd": cmds, "pipeMapping": pipes }),
+                // A status like go-judge's "File Error" says a file entry was rejected and
+                // nothing says which one.
+                %request,
                 "interactive sandbox status is not one this engine maps"
             );
             tr.message = truncate(
