@@ -944,7 +944,7 @@ async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
         .await
         .unwrap();
     assert_eq!(r.status(), 401);
-    let r = post_execute_key(&st, body, OTHER).await;
+    let r = post_execute_key(&st, &body, OTHER).await;
     assert_eq!(r.status(), 401);
 }
 
