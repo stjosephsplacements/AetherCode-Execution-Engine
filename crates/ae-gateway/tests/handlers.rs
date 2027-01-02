@@ -881,6 +881,14 @@ async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
     let id = v["job_id"].as_str().unwrap().to_owned();
     let stream_token = v["stream_token"].as_str().unwrap().to_owned();
 
+    // Nothing deduplicates unless the first request recorded a principal, so name the
+    // failure precisely if it did not: a NULL principal means the handler never saw the key.
+    let stored = st.db.submission_principal(&id).await.unwrap();
+    assert!(
+        stored.is_some(),
+        "the API-key caller's submission has no principal_id, so no retry can deduplicate"
+    );
+
     // The retry the platform actually makes: same key, same body, same idempotency key.
     let again = post_execute_key(&st, body, KEY).await;
     assert_eq!(again.status(), 200);
