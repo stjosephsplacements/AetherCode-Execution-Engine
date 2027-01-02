@@ -10,6 +10,8 @@ pub fn judge_output(checker: Checker, actual: &[u8], expected: &[u8]) -> bool {
         Checker::Exact => equal_normalized(expected, actual),
         Checker::Token => judge_token(expected, actual),
         Checker::Float => judge_float(expected, actual, FLOAT_EPSILON),
+        // Nothing to compare: the run's own status decides, so a clean exit is accepted.
+        Checker::None => true,
     }
 }
 

@@ -44,6 +44,8 @@ const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FILES: usize = 10;
 const MAX_FILES_BYTES: usize = 128 << 10;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound on the readiness probe's database round trip.
+const READY_PROBE: Duration = Duration::from_millis(1500);
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(2);
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -57,6 +59,9 @@ pub struct AppState {
     pub admission: Arc<Admission>,
     pub auth: AuthLayer,
     pub rate_limit: RateLimitLayer,
+    /// Per-caller limit on the read and stream routes, so polling cannot be driven as a
+    /// load generator the way `/execute` already cannot.
+    pub read_limit: crate::ratelimit::ReadLimitLayer,
     pub cors: CorsLayer,
     /// Capacity [`INGEST_CONCURRENCY`]; an execute that cannot take a permit gets 429.
     pub ingest: Arc<Semaphore>,
@@ -98,7 +103,11 @@ impl AppState {
             registry,
             admission,
             auth,
-            rate_limit: RateLimitLayer::from_config(cfg, redis),
+            rate_limit: RateLimitLayer::from_config(cfg, redis.clone()),
+            read_limit: crate::ratelimit::ReadLimitLayer::new(
+                redis,
+                crate::middleware::parse_trusted_proxies(&cfg.trusted_proxies),
+            ),
             cors: CorsLayer::new(&cfg.cors_allowed_origins),
             ingest: Arc::new(Semaphore::new(INGEST_CONCURRENCY)),
             ingest_bytes: Arc::new(Semaphore::new(INGEST_BYTE_BUDGET / INGEST_BYTE_UNIT)),
@@ -130,6 +139,20 @@ impl AppState {
     /// once it is cleared (draining for shutdown).
     pub fn set_ready(&self, ready: bool) {
         self.ready.store(ready, Ordering::SeqCst);
+    }
+
+    /// True when PostgreSQL answers within [`READY_PROBE`].
+    ///
+    /// Readiness follows PostgreSQL only. Redis is deliberately not part of it: with Redis
+    /// down a submission is still accepted and stored, the durable dispatcher queues it, and
+    /// results are read from PostgreSQL, so taking every pod out of the Service would turn a
+    /// Redis restart into a total outage. `/api/v1/health` reports Redis as degraded instead.
+    pub async fn dependencies_healthy(&self) -> bool {
+        matches!(
+            tokio::time::timeout(READY_PROBE, sqlx::query("SELECT 1").execute(self.db.pool()))
+                .await,
+            Ok(Ok(_))
+        )
     }
 }
 
@@ -210,6 +233,7 @@ struct ExecuteRequest {
     callback_secret: String,
     #[serde(deserialize_with = "nullable")]
     priority: String,
+    /// `full`, `preview` (also the default for an empty value) or `none`.
     #[serde(deserialize_with = "nullable")]
     output: String,
     /// Only to reject legacy submit-mode requests.
@@ -363,7 +387,7 @@ mod nul_tests {
 }
 
 fn valid_checker(s: &str) -> bool {
-    matches!(s, "" | "exact" | "token" | "float" | "custom")
+    matches!(s, "" | "exact" | "token" | "float" | "none" | "custom")
 }
 
 fn valid_output(s: &str) -> bool {
@@ -1313,11 +1337,15 @@ pub async fn languages(State(st): State<AppState>) -> Response {
     json_response(StatusCode::OK, &list)
 }
 
-/// `GET /readyz`: 200 once [`AppState::set_ready`] is true, 503 before and while draining.
+/// `GET /readyz`: 200 once [`AppState::set_ready`] is true and PostgreSQL answers, 503 before
+/// startup, while draining, and while the database is unreachable.
 pub async fn readyz(State(st): State<AppState>) -> Response {
-    if st.ready.load(Ordering::SeqCst) {
+    if !st.ready.load(Ordering::SeqCst) {
+        return (StatusCode::SERVICE_UNAVAILABLE, "not ready\n").into_response();
+    }
+    if st.dependencies_healthy().await {
         (StatusCode::OK, "ok\n").into_response()
     } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "not ready\n").into_response()
+        (StatusCode::SERVICE_UNAVAILABLE, "database unavailable\n").into_response()
     }
 }

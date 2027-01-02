@@ -256,11 +256,11 @@ where
             h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, OPTIONS"),
+                HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
             );
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static("Content-Type, Authorization"),
+                HeaderValue::from_static("Content-Type, Authorization, X-API-Key"),
             );
             h.insert(
                 header::ACCESS_CONTROL_MAX_AGE,

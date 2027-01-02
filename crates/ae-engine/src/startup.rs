@@ -216,6 +216,21 @@ pub async fn run(s: Settings) -> Result<(), String> {
              sandbox unauthenticated"
         ));
     }
+    // Settings the Go engine has and this one does not use. Saying so once at boot beats an
+    // operator tuning one of them and seeing nothing happen.
+    for key in [
+        "AC_TEST_PARALLELISM",
+        "AC_REDIS_POOL_SIZE",
+        "AC_REDIS_MIN_IDLE_CONNS",
+    ] {
+        if std::env::var(key).is_ok_and(|v| !v.is_empty()) {
+            tracing::warn!(
+                setting = key,
+                "setting has no effect in the Rust engine; it is accepted for compatibility \
+                 with the Go engine's environment"
+            );
+        }
+    }
     // `token`: the signal; stops startup, readiness and consumption. `http_stop`: closes
     // the listeners, only after the workers have drained.
     let token = CancellationToken::new();
@@ -343,11 +358,15 @@ pub async fn run(s: Settings) -> Result<(), String> {
     let debug = bind_debug(&cfg).await?;
     let stop = http_stop.clone().cancelled_owned();
     let debug_ready = ready.clone();
+    let debug_db = db.clone();
     let debug = tokio::spawn(async move {
-        axum::serve(debug, ae_gateway::metrics_router(debug_ready))
-            .with_graceful_shutdown(stop)
-            .await
-            .map_err(|e| format!("debug server: {e}"))
+        axum::serve(
+            debug,
+            ae_gateway::metrics_router_with_deps(debug_ready, debug_db),
+        )
+        .with_graceful_shutdown(stop)
+        .await
+        .map_err(|e| format!("debug server: {e}"))
     });
 
     // Public HTTP: up for probes now, ready only after pre-warm.

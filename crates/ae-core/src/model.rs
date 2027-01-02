@@ -8,6 +8,9 @@ pub enum Checker {
     Exact,
     Token,
     Float,
+    /// No comparison: a run that finishes cleanly is accepted. For callers that grade
+    /// outside the engine and must not be told `wrong_answer` for output nobody compared.
+    None,
 }
 
 impl Checker {
@@ -17,6 +20,7 @@ impl Checker {
         match s {
             "token" => Self::Token,
             "float" => Self::Float,
+            "none" => Self::None,
             _ => Self::Exact,
         }
     }
@@ -160,6 +164,8 @@ mod tests {
         assert_eq!(Checker::from_name(""), Checker::Exact);
         assert_eq!(Checker::from_name("custom"), Checker::Exact);
         assert_eq!(Checker::from_name("token"), Checker::Token);
+        assert_eq!(Checker::from_name("none"), Checker::None);
+        assert_eq!(serde_json::to_string(&Checker::None).unwrap(), "\"none\"");
     }
 
     #[test]

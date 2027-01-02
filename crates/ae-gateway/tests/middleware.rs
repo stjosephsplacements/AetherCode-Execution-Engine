@@ -149,10 +149,13 @@ async fn cors_allowed_origin_gets_headers_and_preflight_204() {
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     let h = resp.headers();
     assert_eq!(h["access-control-allow-origin"], "https://b.test");
-    assert_eq!(h["access-control-allow-methods"], "GET, POST, OPTIONS");
+    assert_eq!(
+        h["access-control-allow-methods"],
+        "GET, POST, DELETE, OPTIONS"
+    );
     assert_eq!(
         h["access-control-allow-headers"],
-        "Content-Type, Authorization"
+        "Content-Type, Authorization, X-API-Key"
     );
     assert_eq!(h["access-control-max-age"], "86400");
     assert_eq!(h["vary"], "Origin");
