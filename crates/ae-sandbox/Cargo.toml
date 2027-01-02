@@ -1,13 +1,13 @@
 [package]
 name = "ae-sandbox"
-version = "0.1.0"
+version = "2.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-ae-core = { version = "0.1.0", path = "../ae-core" }
+ae-core = { version = "2.0.0", path = "../ae-core" }
 async-trait = "0.1.92"
 futures-util = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "multipart"] }

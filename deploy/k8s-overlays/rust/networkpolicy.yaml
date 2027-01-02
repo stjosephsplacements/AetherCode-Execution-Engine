@@ -51,6 +51,21 @@ spec:
       ports:
         - protocol: TCP
           port: 5050
+    # The gateway checks SQL language availability against the execution databases.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exec-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exec-mysql
+      ports:
+        - protocol: TCP
+          port: 3306
     - to:
         - podSelector:
             matchLabels:
@@ -126,6 +141,20 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exec-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exec-mysql
+      ports:
+        - protocol: TCP
+          port: 3306
     - to:
         - podSelector:
             matchLabels:

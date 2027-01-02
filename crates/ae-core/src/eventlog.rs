@@ -84,13 +84,18 @@ fn unix_nanos() -> i64 {
 }
 
 impl Event {
-    /// Builds an event with a process-unique id `"<job>:<epoch ns>-<seq>"` and the current time.
+    /// Builds an event with the current time. Terminal messages share a stable ID
+    /// so a retried publication is recognized across engine restarts.
     #[must_use]
     pub fn new(job_id: &str, kind: EventType, data: Option<Value>) -> Self {
         let epoch = *PROCESS_EPOCH.get_or_init(unix_nanos);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         Self {
-            id: format!("{job_id}:{epoch}-{seq}"),
+            id: if kind == EventType::Verdict {
+                format!("{job_id}:verdict")
+            } else {
+                format!("{job_id}:{epoch}-{seq}")
+            },
             job_id: job_id.to_owned(),
             kind,
             data,

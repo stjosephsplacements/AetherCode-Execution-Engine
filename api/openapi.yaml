@@ -2,21 +2,18 @@ openapi: "3.1.0"
 
 info:
   title: AetherCode Execution Engine API
-  version: "1.0.0"
+  version: "2.0.0"
   description: |
     On-premise distributed code execution engine. Accepts code submissions over HTTP,
     runs them in isolated sandboxes, and streams verdicts back via Server-Sent Events.
 
     ## Authentication
 
-    Endpoints are protected by OIDC Bearer JWT (Zitadel). Pass the token in the
-    `Authorization: Bearer <token>` header.
-
-    - `POST /api/v1/execute` — optional; every new job receives a `stream_token`
-    - `GET /api/v1/stream` — optional; unauthenticated callers must supply `stream_token`
-    - `DELETE /api/v1/submissions/{id}` — optional; unauthenticated callers must supply `stream_token`
-    - `GET /api/v1/health` — public
-    - `GET /api/v1/languages` — public
+    Use an OIDC JWT in `Authorization: Bearer <token>` or a configured Rust
+    service key in `X-API-Key`. Deployments can explicitly allow anonymous submission.
+    A new job receives a `stream_token`. Anonymous and service-key callers must
+    supply that token when streaming, polling or cancelling the job.
+    Health is public. Language discovery requires credentials in service-key-only mode.
 
     ## Rate Limiting
 
@@ -46,6 +43,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: OIDC JWT issued by Zitadel (or any compliant IdP configured via AC_OIDC_ISSUER)
+    serviceKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Shared service credential configured on the Rust gateway.
 
   schemas:
 
@@ -54,20 +56,18 @@ components:
     Language:
       type: string
       enum:
-        - bash
+        # BEGIN GENERATED: language-enum (crates/ae-sandbox/src/languages.toml, cargo run -p ae-sandbox --bin gen-languages; do not edit)
         - c
         - cpp
         - csharp
         - go
         - java
         - javascript
-        - kotlin
         - mysql
         - postgres
         - python
-        - rust
-        - sqlite
         - typescript
+        # END GENERATED: language-enum
       description: Identifier of the programming language / runtime.
 
     Checker:
@@ -213,7 +213,7 @@ components:
           description: |
             Command-line arguments passed to the program on every test, after the
             program's own arguments, as separate argv entries (never through a shell).
-            Up to 16 arguments, 4 KB in total. Not supported for `sqlite`.
+            Up to 16 arguments, 4 KB in total. Not supported for `mysql` or `postgres`.
           example: ["-n", "5"]
 
     ExecuteResponse:
@@ -641,8 +641,9 @@ paths:
       tags:
         - Execution
       security:
-        - {}          # unauthenticated
+        - {}          # explicit anonymous mode
         - bearerAuth: []
+        - serviceKey: []
       requestBody:
         required: true
         content:
@@ -744,8 +745,8 @@ paths:
         for 10 minutes).
 
         **Termination:** the stream closes automatically after the terminal `VERDICT`
-        event. The maximum stream lifetime is 5 minutes; if no verdict arrives within
-        that window, a synthetic `VERDICT` with `verdict=internal_error` is emitted.
+        event. If the five-minute connection lifetime expires before a verdict is
+        available, the server sends a reconnect comment and closes the connection.
 
         **Authentication:** Authenticated callers are verified by JWT ownership
         (tenant + user ID). Unauthenticated callers must pass the `stream_token`
@@ -755,6 +756,7 @@ paths:
       security:
         - {}
         - bearerAuth: []
+        - serviceKey: []
       parameters:
         - name: job_id
           in: query
@@ -846,6 +848,64 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/ws:
+    get:
+      operationId: streamEventsWebSocket
+      summary: Stream job events via WebSocket
+      description: |
+        Upgrades the connection to WebSocket. Each text message carries the
+        same event object as the SSE data field. The server closes after a
+        VERDICT or when the connection lifetime expires. Resume from the last
+        event ID if the connection closes before a verdict.
+      tags:
+        - Execution
+      security:
+        - {}
+        - bearerAuth: []
+        - serviceKey: []
+      parameters:
+        - name: job_id
+          in: query
+          required: true
+          description: Job UUID returned by POST /api/v1/execute.
+          schema:
+            type: string
+            format: uuid
+        - name: stream_token
+          in: query
+          description: Required for unauthenticated callers.
+          schema:
+            type: string
+        - name: Last-Event-ID
+          in: header
+          description: Last received event ID for reconnect replay.
+          schema:
+            type: string
+      responses:
+        "101":
+          description: WebSocket upgrade accepted.
+        "400":
+          description: Missing or invalid job ID, or invalid upgrade request.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: Missing or invalid job capability or bearer credentials.
+          content:
+            text/plain:
+              schema:
+                type: string
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Job is unavailable to this caller.
+          content:
+            text/plain:
+              schema:
+                type: string
+
   /api/v1/health:
     get:
       operationId: health
@@ -917,6 +977,7 @@ paths:
       security:
         - {}
         - bearerAuth: []
+        - serviceKey: []
       parameters:
         - name: id
           in: path
@@ -957,6 +1018,68 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+    delete:
+      operationId: cancelSubmission
+      summary: Cancel a queued submission
+      description: |
+        Records a cancelled verdict for a queued job. A job that has started
+        running or reached a terminal state cannot be cancelled here.
+      tags:
+        - Execution
+      security:
+        - {}
+        - bearerAuth: []
+        - serviceKey: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Submission UUID.
+          schema:
+            type: string
+            format: uuid
+        - name: stream_token
+          in: query
+          description: Required for unauthenticated callers.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Submission cancelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelled]
+                properties:
+                  cancelled:
+                    type: boolean
+                    enum: [true]
+        "400":
+          description: Invalid submission ID format.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing or invalid stream token or bearer credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Submission not found or unavailable to the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Submission is no longer queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/languages:
     get:
       operationId: listLanguages
@@ -964,11 +1087,13 @@ paths:
       description: |
         Returns all languages supported by the engine with their default
         resource limits. Useful for populating language selectors in UIs.
-        No authentication required.
+        Authentication depends on gateway configuration.
       tags:
         - Operations
       security:
         - {}
+        - bearerAuth: []
+        - serviceKey: []
       responses:
         "200":
           description: Array of supported language configurations, sorted alphabetically by ID.
@@ -979,11 +1104,7 @@ paths:
                 items:
                   $ref: "#/components/schemas/LanguageInfo"
               example:
-                - id: bash
-                  compiled: false
-                  default_cpu_limit_ms: 2000
-                  default_memory_limit_kb: 262144
-                  run_proc_limit: 20
+                # BEGIN GENERATED: language-example (crates/ae-sandbox/src/languages.toml, cargo run -p ae-sandbox --bin gen-languages; do not edit)
                 - id: c
                   compiled: true
                   default_cpu_limit_ms: 2000
@@ -994,16 +1115,47 @@ paths:
                   default_cpu_limit_ms: 2000
                   default_memory_limit_kb: 524288
                   run_proc_limit: 10
+                - id: csharp
+                  compiled: true
+                  default_cpu_limit_ms: 2000
+                  default_memory_limit_kb: 524288
+                  run_proc_limit: 64
+                - id: go
+                  compiled: true
+                  default_cpu_limit_ms: 2000
+                  default_memory_limit_kb: 524288
+                  run_proc_limit: 64
+                - id: java
+                  compiled: true
+                  default_cpu_limit_ms: 2000
+                  default_memory_limit_kb: 524288
+                  run_proc_limit: 50
+                - id: javascript
+                  compiled: false
+                  default_cpu_limit_ms: 2000
+                  default_memory_limit_kb: 524288
+                  run_proc_limit: 50
+                - id: mysql
+                  compiled: false
+                  default_cpu_limit_ms: 2000
+                  default_memory_limit_kb: 262144
+                  run_proc_limit: 10
+                - id: postgres
+                  compiled: false
+                  default_cpu_limit_ms: 2000
+                  default_memory_limit_kb: 262144
+                  run_proc_limit: 10
                 - id: python
                   compiled: false
                   default_cpu_limit_ms: 2000
                   default_memory_limit_kb: 524288
                   run_proc_limit: 50
-                - id: rust
-                  compiled: true
+                - id: typescript
+                  compiled: false
                   default_cpu_limit_ms: 2000
                   default_memory_limit_kb: 524288
-                  run_proc_limit: 10
+                  run_proc_limit: 50
+                # END GENERATED: language-example
 
 tags:
   - name: Execution

@@ -12,6 +12,12 @@ on:
       - "api/openapi.yaml"
       - ".github/workflows/openapi.yml"
 
+# Not a required context, so a path filter is safe here: a PR that does not touch
+# the contract simply does not run it.
+concurrency:
+  group: openapi-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -25,4 +31,4 @@ jobs:
           persist-credentials: false
 
       - name: Lint api/openapi.yaml
-        run: npx --yes @redocly/cli@latest lint api/openapi.yaml
+        run: npx --yes @redocly/cli@2.99.0 lint api/openapi.yaml

@@ -3,6 +3,15 @@ kind: DaemonSet
 metadata:
   name: go-judge
   namespace: aethercode
+  annotations:
+    # The sandbox is privileged by design: go-judge creates a namespace, cgroups and a
+    # seccomp profile for every run, which it cannot do unprivileged. These three
+    # suppressions are attached to this object only. kube-linter has no object-scoped
+    # exclude in its config file, so an annotation is the narrow way to say this; a
+    # repository-wide exclude would hide the same findings everywhere else.
+    ignore-check.kube-linter.io/privileged-container: "go-judge confines each submission with namespaces, cgroups v2 and seccomp, which needs a privileged container"
+    ignore-check.kube-linter.io/privilege-escalation-container: "same reason: the sandbox needs the privileges it starts with to build the confinement"
+    ignore-check.kube-linter.io/run-as-non-root: "the sandbox starts as root by design; the submission itself runs as an unprivileged user inside it"
   labels:
     app.kubernetes.io/name: go-judge
     app.kubernetes.io/component: sandbox
@@ -77,9 +86,9 @@ spec:
             timeoutSeconds: 2
       volumes:
         - name: file-store
-          emptyDir: {}
+          emptyDir: {sizeLimit: 4Gi}
         - name: tmp
-          emptyDir: {}
+          emptyDir: {sizeLimit: 1Gi}
         - name: mount-conf
           configMap:
             name: go-judge-config
@@ -100,3 +109,4 @@ spec:
       targetPort: http
       protocol: TCP
   type: ClusterIP
+  internalTrafficPolicy: Local

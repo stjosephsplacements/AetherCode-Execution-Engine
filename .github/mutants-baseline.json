@@ -1,0 +1,4 @@
+{
+  "_comment": "Mutation score floor for ae-core, checked by the `mutants` job in ci.yml. Set ae_core to the score the first scheduled run reports (it prints score=...), then raise it as the suites improve. A drop below this number fails the weekly run.",
+  "ae_core": 0.0
+}

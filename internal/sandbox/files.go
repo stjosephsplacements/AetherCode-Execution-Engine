@@ -6,23 +6,6 @@ import (
 	"strings"
 )
 
-// AllowedCompilerFlags defines permitted compiler flags per language to prevent malicious or unsafe flags.
-var AllowedCompilerFlags = map[string]map[string]bool{
-	"c": {
-		"-O0": true, "-O1": true, "-O2": true, "-O3": true, "-Os": true,
-		"-std=c99": true, "-std=c11": true, "-std=c17": true,
-		"-lm": true, "-Wall": true, "-Wextra": true, "-pedantic": true,
-	},
-	"cpp": {
-		"-O0": true, "-O1": true, "-O2": true, "-O3": true, "-Os": true,
-		"-std=c++11": true, "-std=c++14": true, "-std=c++17": true, "-std=c++20": true, "-std=c++23": true,
-		"-lm": true, "-Wall": true, "-Wextra": true, "-pedantic": true,
-	},
-	"rust": {
-		"-O": true, "--edition=2018": true, "--edition=2021": true,
-	},
-}
-
 // ValidateCompilerFlags checks that every flag in flags is permitted for the given language.
 func ValidateCompilerFlags(language string, flags []string) error {
 	allowed, ok := AllowedCompilerFlags[language]

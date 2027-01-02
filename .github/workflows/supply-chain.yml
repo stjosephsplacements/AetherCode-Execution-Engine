@@ -1,0 +1,137 @@
+name: Supply chain
+
+# Dependency, advisory and image scanning. None of this was running: deny.toml,
+# osv-scanner.toml and .trivyignore.yaml were all committed and unused, and the
+# only Trivy in the repo scanned the filesystem, never the image that ships.
+
+on:
+  push:
+    branches: [development, production]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "go.mod"
+      - "go.sum"
+      - "deny.toml"
+      - "osv-scanner.toml"
+      - ".trivyignore.yaml"
+      - "Dockerfile.rs"
+      - "docker/**"
+      - "crates/**"
+      - "migrations/**"
+      - ".github/workflows/supply-chain.yml"
+  pull_request:
+    branches: [development, production]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "go.mod"
+      - "go.sum"
+      - "deny.toml"
+      - "osv-scanner.toml"
+      - ".trivyignore.yaml"
+      - "Dockerfile.rs"
+      - "docker/**"
+      - "crates/**"
+      - "migrations/**"
+      - ".github/workflows/supply-chain.yml"
+  schedule:
+    - cron: "30 4 * * 1"
+  workflow_dispatch: # re-run after an advisory lands, without waiting for the schedule
+
+concurrency:
+  group: supply-chain-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
+        with:
+          tool: cargo-deny
+
+      # deny.toml is the policy: advisory ignores with reasons, licence allowlist,
+      # wildcard bans, registry pinning. Nothing has ever enforced it in CI.
+      #
+      # No `--all-features`: cargo-deny 0.22 has no such flag on `check`, and it
+      # exited 2 with "unexpected argument" before checking anything.
+      - name: cargo deny check
+        run: cargo deny check
+
+  osv-scanner:
+    name: osv-scanner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The scan prints a table and uploads nothing to code scanning, so it needs no
+    # more than read access to the repository.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # osv-scanner.toml carries the same accepted advisories as deny.toml; the
+      # scanner reads it from the repository root.
+      - name: Scan lockfiles
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        with:
+          scan-args: |-
+            --recursive
+            --config=osv-scanner.toml
+            --format=table
+            ./
+
+  image:
+    name: Trivy (the image that ships)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same Dockerfile, same build args as release.yml, so the image scanned here
+      # is the image a tag publishes.
+      - name: Build the engine image
+        run: |
+          docker build -f Dockerfile.rs --build-arg COMMIT_SHA="${GITHUB_SHA}" \
+            -t aethercode-exec-rs:scan .
+
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_IGNOREFILE: .trivyignore.yaml
+        with:
+          scan-type: image
+          image-ref: aethercode-exec-rs:scan
+          scanners: vuln,secret
+          format: sarif
+          output: trivy-image.sarif
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+
+      - name: Upload SARIF
+        if: always() && hashFiles('trivy-image.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image

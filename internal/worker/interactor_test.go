@@ -13,9 +13,60 @@ import (
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/sandbox"
 )
 
-func TestInteractiveProblems_Workflow(t *testing.T) {
-	// Mock judge server handling interactive execution with PipeMapping
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestInteractiveVerdicts(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		student    string
+		interactor sandbox.Result
+		want       model.Verdict
+	}{
+		{"judge failure", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusInternalErr}, model.VerdictInternalError},
+		{"interactor timeout", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusTimeLimitEx}, model.VerdictInternalError},
+		{"interactor killed", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusSignalled, ExitStatus: 9}, model.VerdictInternalError},
+		{"accepted with a non-zero exit", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusAccepted, ExitStatus: 1}, model.VerdictWrongAnswer},
+		{"rejection", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusNonzeroExit, ExitStatus: 1}, model.VerdictWrongAnswer},
+		{"student timeout takes precedence", sandbox.StatusTimeLimitEx, sandbox.Result{Status: sandbox.StatusInternalErr}, model.VerdictTimeLimitEx},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.interactor.Files = map[string]string{"stderr": "judge diagnostic"}
+			srv := interactiveJudge(sandbox.Result{Status: tc.student}, tc.interactor)
+			defer srv.Close()
+
+			w := New(nil, sandbox.NewClient(srv.URL, "dummy"), nil, nil, 10*time.Second, 1, 5*time.Minute)
+			tests := []testData{{InteractorCode: "code", InteractorLanguage: "cpp"}}
+			results, _, _, passed, verdict, err := w.runTestsBatched(
+				t.Context(), "job", sandbox.Languages["python"], "print(42)", tests, "", sandbox.RunLimits{}, nil, slog.Default(),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(results) != 1 || results[0].Verdict != tc.want || verdict != tc.want || passed != 0 {
+				t.Fatalf("want %v and no passes, got results=%+v, verdict=%v, passed=%d", tc.want, results, verdict, passed)
+			}
+			wantStderr := ""
+			if tc.student == sandbox.StatusAccepted {
+				wantStderr = "judge diagnostic"
+			}
+			if results[0].StderrPreview != wantStderr {
+				t.Errorf("stderr = %q, want %q", results[0].StderrPreview, wantStderr)
+			}
+			wantMessage := ""
+			if tc.want == model.VerdictInternalError {
+				wantMessage = "interactor failed: " + tc.interactor.Status
+			}
+			if results[0].Message != wantMessage {
+				t.Errorf("message = %q, want %q", results[0].Message, wantMessage)
+			}
+		})
+	}
+}
+
+func interactiveJudge(student, interactor sandbox.Result) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		var req sandbox.Request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), 400)
@@ -35,19 +86,7 @@ func TestInteractiveProblems_Workflow(t *testing.T) {
 
 		// Interactive execution: should receive 2 Cmds and 2 PipeMappings
 		if len(req.Cmd) == 2 && len(req.PipeMapping) == 2 {
-			// Cmd 0: student
-			res[0] = sandbox.Result{
-				Status:     sandbox.StatusAccepted,
-				ExitStatus: 0,
-				Time:       1000000,
-				Memory:     1024,
-			}
-			// Cmd 1: interactor
-			res[1] = sandbox.Result{
-				Status:     sandbox.StatusAccepted,
-				ExitStatus: 0,
-				Files:      map[string]string{"stderr": "interactor: all 5 queries answered correctly"},
-			}
+			res[0], res[1] = student, interactor
 			_ = json.NewEncoder(w).Encode(res)
 			return
 		}
@@ -58,10 +97,17 @@ func TestInteractiveProblems_Workflow(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(res)
 	}))
+}
+
+func TestInteractiveProblems_Workflow(t *testing.T) {
+	srv := interactiveJudge(
+		sandbox.Result{Status: sandbox.StatusAccepted, Time: 1000000, Memory: 1024},
+		sandbox.Result{Status: sandbox.StatusAccepted, Files: map[string]string{"stderr": "interactor: all 5 queries answered correctly"}},
+	)
 	defer srv.Close()
 
 	judgeClient := sandbox.NewClient(srv.URL, "dummy")
-	w := New(nil, judgeClient, nil, nil, nil, 10*time.Second, 1, 5*time.Minute)
+	w := New(nil, judgeClient, nil, nil, 10*time.Second, 1, 5*time.Minute)
 
 	ctx := context.Background()
 

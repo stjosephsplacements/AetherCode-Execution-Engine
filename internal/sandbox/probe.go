@@ -11,10 +11,15 @@ import (
 // compiler, if any, and the program that runs it.
 func (lang LangConfig) Binaries() []string {
 	var out []string
-	if lang.Compiled && len(lang.CompileArgs) > 0 {
+	// Probe the declared compiler, not CompileArgs[0]: java's compile command is a
+	// shell wrapper, so its first argument is /bin/sh and the probe would test the
+	// wrong binary.
+	if len(lang.ProbeArgs) > 0 {
+		out = append(out, lang.ProbeArgs[0])
+	} else if lang.Compiled && len(lang.CompileArgs) > 0 {
 		out = append(out, lang.CompileArgs[0])
 	}
-	if len(lang.RunArgs) > 0 && lang.RunArgs[0] != lang.BinaryPath {
+	if len(lang.RunArgs) > 0 && lang.RunArgs[0] != lang.BinaryPath && !slices.Contains(out, lang.RunArgs[0]) {
 		out = append(out, lang.RunArgs[0])
 	}
 	return out

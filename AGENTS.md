@@ -9,7 +9,7 @@ This follows the [agents.md](https://agents.md) convention. `CLAUDE.md` referenc
 
 A high-performance, multi-tenant code execution engine (Rust + Go dual stack after the Pure-Go migration), acting as the pure execution backend for the AetherCode platform:
 
-- **Rust (`crates/`, `Dockerfile.rs`)**: Forward-path rewrite (`ae-engine` binary `engine`) — same HTTP API, Redis streams, Postgres migrations, and Prometheus names; runs beside Go via shadow/cutover.
+- **Rust (`crates/`, `Dockerfile.rs`)**: The live engine (`ae-engine` binary `engine`), published by releases — same HTTP API, Redis streams, Postgres migrations, and Prometheus names; can run beside Go for shadow comparison.
 - **Go ingest (`internal/gateway`)**: `POST /api/v1/execute`, `GET /api/v1/stream` (SSE), `GET /api/v1/submissions/{id}`, `DELETE /api/v1/submissions/{id}`, `GET /api/v1/health`.
 - **Queue (`internal/queue` / `ae-queue`)**: Redis 7 Streams with weighted fair consume, poison-message dead-lettering, stream reclaimer, and orphan reaper.
 - **Worker (`internal/worker` / `ae-worker`)**: Language-aware compilation with SHA-256 compile cache and batched test execution (up to 32 tests per `/run`).
@@ -24,7 +24,7 @@ A high-performance, multi-tenant code execution engine (Rust + Go dual stack aft
 2. **Pure Executor Architecture** — the engine never stores or owns problems, problem versions, or curriculum test cases. The caller always passes tests in the request body.
 3. **Commit Authorship** — always ensure commits are authored by the repository owner (`Shreesh <shreesh.exe22@gmail.com>`).
 4. **Branch Synchronization** — `development` and `production` must remain in sync with 0 lingering branches and 0 open PRs.
-5. **Code Quality & CI Audits** — all PRs must pass `lint`, `test`, `CodeQL`, `secrets-scan`, and race detector checks before squash-merging.
+5. **Code Quality & CI Audits** — all PRs must pass the four required checks before squash-merging: `test`, `lint`, `Target Branch Policy`, `Conventional PR Title`. `test` covers `go build`, `go test ./...` and the Rust workspace tests; `lint` covers `gofmt`, `go vet`, `golangci-lint`, `cargo fmt` and `cargo clippy -D warnings`. CodeQL, TruffleHog, `cargo deny`, osv-scanner, Trivy and the manifest lint run on every PR but are not merge gates.
 
 ---
 
@@ -51,7 +51,7 @@ golangci-lint run ./...
 
 ### Rust engine (workspace at repo root; toolchain pinned in `rust-toolchain.toml`)
 
-Dual-engine repo after the Pure-Go → Rust+Go migration: Rust (`crates/`, `Dockerfile.rs`) is the forward path; Go (`cmd/`, `internal/`, `Dockerfile`) stays live through shadow and cutover — do not remove or break it.
+Dual-engine repo after the Pure-Go → Rust+Go migration: Rust (`crates/`, `Dockerfile.rs`) is live and released; Go (`cmd/`, `internal/`, `Dockerfile`) is the earlier engine, kept as the reference for shadow comparison — do not remove or break it.
 
 ```bash
 cargo fmt --all -- --check

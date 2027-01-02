@@ -1,0 +1,25 @@
+{
+  "_comment": "STAGED, NOT ENABLED. This is greptile.json for this repository, kept under a .staged suffix and in .github/ so Greptile does not read it: the file it reads must be named greptile.json in the repository root. Copy it to greptile.json at the root to enable. JSON has no comment syntax, so the note lives in this _comment key, which Greptile ignores on a file it never loads. Schema: https://www.greptile.com/docs/code-review/greptile-json-reference (read 2027-01-02). Scope: correctness and security only.",
+  "strictness": 1,
+  "commentTypes": [
+    "logic"
+  ],
+  "autoReview": [
+    "open"
+  ],
+  "triggerOnDrafts": false,
+  "includeBranches": [
+    "development",
+    "production"
+  ],
+  "excludeAuthors": [
+    "dependabot[bot]"
+  ],
+  "ignorePatterns": "**/*.md\ndocs/**\ndocs/adr/**\n**/Cargo.lock\n**/go.sum\n**/testdata/**\n**/*.svg",
+  "instructions": "Report defects only. In this repository the defects that matter are: a wrong verdict (WA/TLE/MLE/RE/CE edge cases, output normalisation, exit status mapping, timeout and memory accounting), data loss (an ACK before the write is durable, a submission that never reaches a terminal state, a Redis XAdd failure that drops the payload), sandbox escape (argument injection, path traversal in file staging, a limit not applied, a missing output cap), and auth or isolation failures (JWT claim validation, tenant isolation, RLS bypass, privilege escalation). Do not comment on style, naming, formatting, module layout, test naming or documentation wording. If you find nothing in those categories, say so in one line.",
+  "updateSummaryOnly": false,
+  "includeConfidenceScore": true,
+  "includeSequenceDiagram": false,
+  "statusCheck": true,
+  "shouldUpdateDescription": false
+}

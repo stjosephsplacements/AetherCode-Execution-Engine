@@ -97,8 +97,13 @@ fn java_starts_lean_and_keeps_its_executables() {
         }
     }
     let javac = &l.get("java").unwrap().compile.as_ref().unwrap().args;
-    assert_eq!(javac[0], "/usr/bin/javac");
-    assert!(javac[1].starts_with("-J"));
+    assert!(javac[2].starts_with("/usr/bin/javac -J"));
+    // Helper classes are files of their own, so the cached binary is a jar of all of them.
+    assert!(javac[2].contains("--file=/w/main.jar -C /w/classes ."));
+    assert_eq!(
+        l.get("java").unwrap().placement.binary.as_deref(),
+        Some("/w/main.jar")
+    );
 }
 
 // --- env_test.go ---
@@ -145,8 +150,8 @@ fn validate_env_cases() {
         "JAVA_OPTS",
         "PYTHONSTARTUP",
         "NODE_OPTIONS",
-        "BUN_OPTIONS",
-        "MONO_ENV_OPTIONS",
+        "DOTNET_STARTUP_HOOKS",
+        "NUGET_PACKAGES",
         "RUBYOPT",
         "RUBYLIB",
         "PHPRC",
@@ -234,9 +239,9 @@ fn run_cmd_does_not_alias_language_env() {
 fn validate_compiler_flags_cases() {
     let l = langs();
     let cases: Vec<(&str, Vec<String>, bool)> = vec![
-        ("cpp", s(&["-O3", "-std=c++20"]), false),
+        ("cpp", s(&["-O3", "-std=c++23"]), false),
         ("c", s(&["-O2", "-Wall"]), false),
-        ("c", s(&["-O3", "-std=c11", "-lm"]), false),
+        ("c", s(&["-O3", "-std=c23", "-lm"]), false),
         ("cpp", s(&["-funsafe-flag"]), true),
         ("python", s(&["-O3"]), true),
         ("cpp", s(&["-I/etc/shadow"]), true),
@@ -426,7 +431,7 @@ fn run_cmd_file_placement() {
         Some(&CopyIn::content("print(1)"))
     );
     let sql = run_cmd(
-        l.get("sqlite").unwrap(),
+        l.get("mysql").unwrap(),
         &RunInput {
             source: "SELECT 1;",
             stdin: "CREATE TABLE t(x);",
@@ -458,7 +463,7 @@ fn cache_source_cmd_shape() {
         (1_000_000_000, 2_000_000_000, 4 << 20, 1)
     );
     assert_eq!(cmd.copy_out_cached, s(&["/w/main.py"]));
-    assert!(cache_source_cmd(l.get("sqlite").unwrap(), "").is_none());
+    assert!(cache_source_cmd(l.get("mysql").unwrap(), "").is_none());
 }
 
 #[test]

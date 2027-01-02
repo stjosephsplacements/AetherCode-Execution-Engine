@@ -122,6 +122,12 @@ impl Checker {
     /// Asserts the status is documented for the operation and the body matches its schema.
     async fn check(&mut self, path: &str, method: &str, resp: reqwest::Response) -> Value {
         let code = resp.status().as_u16().to_string();
+        if resp.status() == reqwest::StatusCode::SWITCHING_PROTOCOLS {
+            assert!(self.root["paths"][path][method]["responses"][&code].is_object());
+            assert_eq!(resp.headers()["upgrade"], "websocket");
+            self.seen.insert((path.into(), method.into(), code));
+            return Value::Null;
+        }
         let ct = resp
             .headers()
             .get("content-type")
@@ -147,6 +153,18 @@ impl Checker {
         let body = if content.contains_key("text/event-stream") {
             assert!(ct.starts_with("text/event-stream"), "{ct}");
             Value::String(text)
+        } else if content.contains_key("text/plain") && ct.starts_with("text/plain") {
+            let body = Value::String(text);
+            let mut errs = Vec::new();
+            validate(
+                &self.root,
+                &content["text/plain"]["schema"],
+                &body,
+                "$",
+                &mut errs,
+            );
+            assert!(errs.is_empty(), "{method} {path} {code}: {errs:#?}");
+            body
         } else {
             let schema = content["application/json"]
                 .get("schema")
@@ -310,6 +328,51 @@ async fn openapi_contract() {
         .unwrap();
     c.check(p, "get", r).await;
 
+    // DELETE /api/v1/submissions/{id}
+    for (suffix, status) in [
+        (format!("{id}?stream_token={stoken}"), 200),
+        (format!("{id}?stream_token={stoken}"), 409),
+        ("nope".into(), 400),
+        (id.clone(), 401),
+        (uuid::Uuid::new_v4().to_string(), 404),
+    ] {
+        let r = http()
+            .delete(format!("{base}/{suffix}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), status);
+        c.check(p, "delete", r).await;
+    }
+
+    // GET /api/v1/ws
+    let ws = "/api/v1/ws";
+    let base = format!("{}{ws}", st.url);
+    let client = http();
+    for (request, status) in [
+        (client.get(&base), 400),
+        (client.get(format!("{base}?job_id={id}")), 401),
+        (
+            client
+                .get(format!("{base}?job_id={}", uuid::Uuid::new_v4()))
+                .bearer_auth(&tok),
+            404,
+        ),
+        (
+            client
+                .get(format!("{base}?job_id={id}&stream_token={stoken}"))
+                .header("connection", "upgrade")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            101,
+        ),
+    ] {
+        let r = request.send().await.unwrap();
+        assert_eq!(r.status(), status);
+        c.check(ws, "get", r).await;
+    }
+
     // GET /api/v1/languages
     let l = "/api/v1/languages";
     c.check(
@@ -327,7 +390,9 @@ async fn openapi_contract() {
         http().get(format!("{}{h}", st.url)).send().await.unwrap(),
     )
     .await;
-    st.pg.stop().await.unwrap();
+    if let Some(pg) = &st.pg {
+        pg.stop().await.unwrap();
+    }
     c.check(
         h,
         "get",

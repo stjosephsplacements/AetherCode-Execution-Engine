@@ -17,24 +17,27 @@ const TEST_DATA_TTL: Duration = Duration::from_secs(60 * 60);
 const ENC_SENTINEL: &[u8] = b"enc:\x00";
 const MAX_TEST_COUNT: i64 = 10_000;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestData {
     pub input: String,
     pub expected_output: String,
     /// Optional `KEY=VALUE` entries for this test's run.
+    #[serde(default)]
     pub env: Vec<String>,
 }
 
 /// Everything a job carries besides its source, limits and checker (Go's `TestSet`).
 /// Empty strings mean "absent", as in Go.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestSet {
     pub tests: Vec<TestData>,
     pub checker_code: String,
     pub checker_language: String,
     pub interactor_code: String,
     pub interactor_language: String,
+    #[serde(default)]
     pub files: BTreeMap<String, String>,
+    #[serde(default)]
     pub compiler_flags: Vec<String>,
     pub callback_url: String,
     /// Plaintext; stored encrypted when `AC_WEBHOOK_MASTER_KEY` is set.
@@ -43,15 +46,22 @@ pub struct TestSet {
     pub output_mode: String,
     /// W3C `traceparent` of the request that queued the job (empty when none); the
     /// worker parents its job span on it. Go ignores the extra hash field.
+    #[serde(default)]
     pub traceparent: String,
 }
 
 /// What [`Queue::get_tests`] reads back from `ac:tests:<job>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct JobSpec {
     pub limits: Limits,
     pub checker: Checker,
     pub set: TestSet,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredCallback {
+    url: String,
+    secret: Vec<u8>,
 }
 
 fn encrypt(key: &[u8], plaintext: &str) -> Result<Vec<u8>> {
@@ -214,6 +224,84 @@ fn checker_name(c: Checker, checker_code: &str) -> &'static str {
 }
 
 impl Queue {
+    /// Encodes callback delivery information independently of execution input.
+    ///
+    /// # Errors
+    /// Fails on a callback encoding or encryption error.
+    pub fn encode_callback(&self, set: &TestSet) -> Result<Option<Vec<u8>>> {
+        if set.callback_url.is_empty() {
+            return Ok(None);
+        }
+        if self.master_key.is_none() && !set.callback_secret.is_empty() {
+            return Err(Error::Crypto(
+                "callback_secret requires AC_WEBHOOK_MASTER_KEY".into(),
+            ));
+        }
+        let secret = match &self.master_key {
+            Some(key) if !set.callback_secret.is_empty() => encrypt(key, &set.callback_secret)?,
+            _ => set.callback_secret.as_bytes().to_vec(),
+        };
+        serde_json::to_vec(&StoredCallback {
+            url: set.callback_url.clone(),
+            secret,
+        })
+        .map(Some)
+        .map_err(|e| Error::Corrupt(e.to_string()))
+    }
+
+    /// Decodes a stored callback destination and its credential.
+    ///
+    /// # Errors
+    /// Fails on a malformed payload or invalid credential.
+    pub fn decode_callback(&self, raw: &[u8]) -> Result<(String, String)> {
+        let callback: StoredCallback =
+            serde_json::from_slice(raw).map_err(|e| Error::Corrupt(e.to_string()))?;
+        Ok((
+            callback.url,
+            decrypt(self.master_key.as_deref(), &callback.secret)?,
+        ))
+    }
+
+    /// Serializes execution input with the callback credential protected by the queue key.
+    ///
+    /// # Errors
+    /// Fails if encryption or encoding fails.
+    pub fn encode_execution_input(&self, spec: &mut JobSpec) -> Result<Vec<u8>> {
+        if self.master_key.is_none() && !spec.set.callback_secret.is_empty() {
+            return Err(Error::Crypto(
+                "callback_secret requires AC_WEBHOOK_MASTER_KEY".into(),
+            ));
+        }
+        let encrypted = self
+            .master_key
+            .as_ref()
+            .filter(|_| !spec.set.callback_secret.is_empty())
+            .map(|key| encrypt(key, &spec.set.callback_secret))
+            .transpose()?;
+        let Some(encrypted) = encrypted else {
+            return serde_json::to_vec(spec).map_err(|e| Error::Corrupt(e.to_string()));
+        };
+        let encrypted = String::from_utf8(encrypted).map_err(|e| Error::Corrupt(e.to_string()))?;
+        let secret = std::mem::replace(&mut spec.set.callback_secret, encrypted);
+        let encoded = serde_json::to_vec(spec);
+        spec.set.callback_secret = secret;
+        encoded.map_err(|e| Error::Corrupt(e.to_string()))
+    }
+
+    /// Decodes durable input for the worker.
+    ///
+    /// # Errors
+    /// Fails if the payload or callback credential is invalid.
+    pub fn decode_execution_input(&self, payload: &[u8]) -> Result<JobSpec> {
+        let mut spec: JobSpec =
+            serde_json::from_slice(payload).map_err(|e| Error::Corrupt(e.to_string()))?;
+        spec.set.callback_secret = decrypt(
+            self.master_key.as_deref(),
+            spec.set.callback_secret.as_bytes(),
+        )?;
+        Ok(spec)
+    }
+
     /// Go's `PrepareAndEnqueue`, in one pipeline: stores the test data in `ac:tests:<job>`
     /// (skipped when there are no tests; limits and checker come from `job`), logs and
     /// publishes the QUEUED event, and `XADD`s `submission_id` plus `expires_at` (unix ms,
@@ -228,6 +316,11 @@ impl Queue {
         stream: &str,
     ) -> Result<redis::Pipeline> {
         let id = &job.job_id;
+        if self.master_key.is_none() && !set.callback_secret.is_empty() {
+            return Err(Error::Crypto(
+                "callback_secret requires AC_WEBHOOK_MASTER_KEY".into(),
+            ));
+        }
         let mut pipe = redis::pipe();
         if !set.tests.is_empty() {
             let secret: std::borrow::Cow<'_, [u8]> =
@@ -332,20 +425,36 @@ impl Queue {
         set: &TestSet,
         stream: &str,
     ) -> Result<String> {
-        let mut pipe = self.build_prepare_pipe(job, set, stream)?;
         let token = crate::events::new_stream_token();
+        self.enqueue_with_stream_token(job, set, stream, &token)
+            .await?;
+        Ok(token)
+    }
+
+    /// Projects an accepted job and its credential to Redis.
+    ///
+    /// # Errors
+    /// Fails on a Redis or serialization error.
+    pub async fn enqueue_with_stream_token(
+        &self,
+        job: &Job,
+        set: &TestSet,
+        stream: &str,
+        token: &str,
+    ) -> Result<()> {
+        let mut pipe = self.build_prepare_pipe(job, set, stream)?;
         pipe.cmd("SET")
             .arg(format!(
                 "{}{}",
                 crate::events::STREAM_TOKEN_PREFIX,
                 job.job_id
             ))
-            .arg(&token)
+            .arg(token)
             .arg("EX")
             .arg(crate::events::STREAM_TOKEN_TTL.as_secs())
             .ignore();
         pipe.query_async::<()>(&mut self.conn.clone()).await?;
-        Ok(token)
+        Ok(())
     }
 
     /// Go's `GetTests`: reads `ac:tests:<job>` in one round trip. Fields absent on hashes

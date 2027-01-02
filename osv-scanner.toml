@@ -11,3 +11,9 @@ reason = "humantime is unmaintained, with no known vulnerability; only the load 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0449"
 reason = "unsafe-libyaml is unmaintained; only the gateway's contract test reads YAML with it"
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0111"
+reason = "tokio-tar comes only through testcontainers, a dev-dependency"
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0134"
+reason = "rustls-pemfile is unmaintained, pulled in by a dependency; revisit on upgrade"

@@ -1,8 +1,8 @@
 # REAL CUTOVER overlay: gateway + worker Deployments of the Rust engine.
 #
-# This includes the Go base (../../k8s, unchanged) and adds Rust pods that serve traffic.
-# The Rust workers join the SAME consumer group as the Go workers, so applying this
-# splits real jobs between the two engines. To only compare, use the compose profile rust-shadow instead.
+# This reuses shared go-judge infrastructure from the Go base and renders only Rust engine pods.
+# Drain and scale down an existing Go deployment before switching traffic. Use the separate
+# Compose shadow profile for comparison.
 #
 #   kustomize edit set image ghcr.io/stjosephsplacements/aethercode-exec-rs=ghcr.io/<owner>/aethercode-exec-rs:<tag>
 #   kubectl apply -k deploy/k8s-overlays/rust/
@@ -27,9 +27,46 @@ resources:
   - pdb.yaml
   - hpa.yaml
   - networkpolicy.yaml
+  - migrate-networkpolicy.yaml
 
-# The image is not published by the release workflow yet and there is no default tag:
-# the placeholder below fails the pull until you set the tag you pushed.
+patches:
+  - patch: |
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: aethercode-exec
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: aethercode-exec-svc
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: aethercode-exec-hpa
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: aethercode-exec-pdb
+        namespace: aethercode
+  - patch: |
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: aethercode-exec-network-policy
+        namespace: aethercode
+
+# Select a released Rust image before applying the overlay.
 images:
   - name: ghcr.io/stjosephsplacements/aethercode-exec-rs
     newTag: SET_ME

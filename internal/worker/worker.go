@@ -2,16 +2,17 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/db"
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/eventlog"
@@ -29,9 +30,15 @@ type Worker struct {
 	jobTimeout      time.Duration
 	testParallelism int
 	cc              *compileCache
+	artifactGate    sync.RWMutex
+	toolchainID     string
 }
 
-func New(pool *pgxpool.Pool, judge *sandbox.Client, consumer *queue.DualConsumer, pubsub *queue.PubSub, rdb *redis.Client, jobTimeout time.Duration, testParallelism int, compileCacheTTL time.Duration) *Worker {
+func New(pool *pgxpool.Pool, judge *sandbox.Client, consumer *queue.DualConsumer, pubsub *queue.PubSub, jobTimeout time.Duration, testParallelism int, compileCacheTTL time.Duration) *Worker {
+	toolchain := os.Getenv("AC_JUDGE_TOOLCHAIN_ID")
+	if toolchain == "" {
+		compileCacheTTL = 0
+	}
 	return &Worker{
 		pool:            pool,
 		judge:           judge,
@@ -39,7 +46,8 @@ func New(pool *pgxpool.Pool, judge *sandbox.Client, consumer *queue.DualConsumer
 		pubsub:          pubsub,
 		jobTimeout:      jobTimeout,
 		testParallelism: max(testParallelism, 1),
-		cc:              newCompileCache(compileCacheTTL, rdb),
+		cc:              newCompileCache(compileCacheTTL, nil),
+		toolchainID:     toolchain,
 	}
 }
 
@@ -50,7 +58,7 @@ func (w *Worker) ProcessFunc() func(ctx context.Context, submissionID string) er
 
 func (w *Worker) Start(ctx context.Context, n int, wg *sync.WaitGroup) {
 	for i := range n {
-		consumer := fmt.Sprintf("worker-%d", i)
+		consumer := fmt.Sprintf("go-%d-%d", os.Getpid(), i)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -64,6 +72,7 @@ func (w *Worker) Start(ctx context.Context, n int, wg *sync.WaitGroup) {
 			}
 		}()
 	}
+	wg.Go(func() { w.deliverTerminalEvents(ctx) })
 	if w.cc.ttl > 0 {
 		wg.Add(1)
 		go func() {
@@ -75,12 +84,28 @@ func (w *Worker) Start(ctx context.Context, n int, wg *sync.WaitGroup) {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					w.cc.evictExpired()
+					w.artifactGate.Lock()
+					retired := w.cc.evictExpired()
+					w.artifactGate.Unlock()
+					for _, id := range retired {
+						w.deleteArtifact(ctx, id)
+					}
 				}
 			}
 		}()
 	}
 	slog.Info("workers started", "count", n)
+}
+
+func (w *Worker) deleteArtifact(ctx context.Context, id string) {
+	if id == "" {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := w.judge.DeleteFile(cleanupCtx, id); err != nil {
+		slog.Warn("could not delete judge artifact", "id", id, "err", err)
+	}
 }
 
 func (w *Worker) runWorker(ctx context.Context, consumer string) (panicked bool) {
@@ -108,6 +133,7 @@ type testData struct {
 }
 
 type jobSpec struct {
+	durable        bool
 	tests          []testData
 	limits         sandbox.RunLimits
 	files          map[string]string
@@ -116,6 +142,8 @@ type jobSpec struct {
 	callbackSecret string
 	output         string
 }
+
+var errDurableInputUnavailable = errors.New("durable execution input unavailable")
 
 func isAlreadyTerminal(err error) bool {
 	return strings.Contains(err.Error(), "already terminal")
@@ -159,13 +187,13 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 		return nil
 	}
 
-	// Claim the submission early so orphan reaper won't re-enqueue it.
-	if err := db.UpdateSubmissionStatus(jobCtx, w.pool, id, model.StatusRunning); err != nil {
-		if isAlreadyTerminal(err) {
-			log.Info("submission became terminal before claim", "submission_id", submissionID)
-			return nil
-		}
+	owner := uuid.New()
+	claimed, err := db.ClaimSubmission(jobCtx, w.pool, id, owner)
+	if err != nil {
 		return fmt.Errorf("worker: claim submission: %w", err)
+	}
+	if !claimed {
+		return fmt.Errorf("worker: submission %s is not available for this attempt", id)
 	}
 
 	metrics.JobStageSeconds.WithLabelValues("claim").Observe(time.Since(claimStart).Seconds())
@@ -185,14 +213,18 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 	heartbeatCtx, heartbeatCancel := context.WithCancel(jobCtx)
 	defer heartbeatCancel()
 	go func() {
-		ticker := time.NewTicker(30 * time.Second)
+		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-heartbeatCtx.Done():
 				return
 			case <-ticker.C:
-				db.TouchSubmissionUpdatedAt(heartbeatCtx, w.pool, id) //nolint:errcheck
+				ok, err := db.RenewExecution(heartbeatCtx, w.pool, id, owner)
+				if err != nil || !ok {
+					jobCancel()
+					return
+				}
 			}
 		}
 	}()
@@ -202,30 +234,26 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 	metrics.JobStageSeconds.WithLabelValues("load_tests").Observe(loadedTests.took.Seconds())
 	spec, err := loadedTests.spec, loadedTests.err
 	if err != nil {
-		return w.failSubmission(jobCtx, id, model.VerdictInternalError, fmt.Sprintf("load tests: %v", err), log)
+		if errors.Is(err, errDurableInputUnavailable) {
+			return err
+		}
+		return w.failSubmission(jobCtx, id, owner, model.VerdictInternalError, fmt.Sprintf("load tests: %v", err), log)
 	}
 	if len(spec.tests) == 0 {
-		return w.failSubmission(jobCtx, id, model.VerdictInternalError, "no tests found", log)
+		return w.failSubmission(jobCtx, id, owner, model.VerdictInternalError, "no tests found", log)
 	}
 
 	lang, ok := sandbox.Languages[sub.Language]
 	if !ok {
-		return w.failSubmission(jobCtx, id, model.VerdictInternalError, fmt.Sprintf("unknown language: %s", sub.Language), log)
-	}
-
-	// With batched execution the wall-clock budget is the slowest single test
-	// (they run in parallel), not the sum. Keep the serial budget as a safe upper
-	// bound so the context doesn't expire prematurely on large test sets.
-	if budget := jobBudget(lang, spec.limits, len(spec.tests)); budget > w.jobTimeout {
-		extendedCtx, extendedCancel := context.WithTimeout(ctx, budget)
-		defer extendedCancel()
-		jobCtx = extendedCtx
+		return w.failSubmission(jobCtx, id, owner, model.VerdictInternalError, fmt.Sprintf("unknown language: %s", sub.Language), log)
 	}
 
 	// Compile step (for compiled languages)
+	w.artifactGate.RLock()
+	defer w.artifactGate.RUnlock()
 	var fileID string
 	if lang.Compiled {
-		if err := db.UpdateSubmissionStatus(jobCtx, w.pool, id, model.StatusCompiling); err != nil {
+		if err := db.UpdateSubmissionStatus(jobCtx, w.pool, id, model.StatusCompiling, owner); err != nil {
 			if isAlreadyTerminal(err) {
 				log.Info("submission became terminal before compile")
 				return nil
@@ -236,7 +264,7 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 			log.Warn("failed to publish COMPILING event", "err", err)
 		}
 
-		cacheKey := compileCacheKeyWithOptions(sub.Language, sub.SourceCode, spec.files, spec.compilerFlags)
+		cacheKey := compileCacheKeyWithOptions(w.toolchainID+":"+sub.Language, sub.SourceCode, spec.files, spec.compilerFlags)
 		// Jobs with the same source that arrive together share one compile.
 		outcome, tier, err := w.cc.compile(jobCtx, cacheKey, func() (compileOutcome, error) {
 			compileStart := time.Now()
@@ -262,13 +290,16 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 			return compileOutcome{fileID: compiledID}, nil
 		})
 		if err != nil {
-			return w.failSubmission(jobCtx, id, model.VerdictInternalError, err.Error(), log)
+			return w.failSubmission(jobCtx, id, owner, model.VerdictInternalError, err.Error(), log)
 		}
 		if outcome.failed {
 			finalVerdict = string(model.VerdictCompilationError)
-			return w.failSubmission(jobCtx, id, model.VerdictCompilationError, outcome.stderr, log)
+			return w.failSubmission(jobCtx, id, owner, model.VerdictCompilationError, outcome.stderr, log)
 		}
 		fileID = outcome.fileID
+		if w.cc.ttl == 0 {
+			defer w.deleteArtifact(ctx, fileID)
+		}
 		switch tier {
 		case cacheTierL1, cacheTierShared:
 			metrics.CompileCacheL1HitsTotal.Inc()
@@ -287,7 +318,7 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 	// Run tests — only update status if we went through the compile phase
 	// (interpreted languages are already in StatusRunning from the claim step).
 	if lang.Compiled {
-		if err := db.UpdateSubmissionStatus(jobCtx, w.pool, id, model.StatusRunning); err != nil {
+		if err := db.UpdateSubmissionStatus(jobCtx, w.pool, id, model.StatusRunning, owner); err != nil {
 			if isAlreadyTerminal(err) {
 				log.Info("submission became terminal before test run")
 				return nil
@@ -302,7 +333,7 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 	runStart := time.Now()
 	results, totalCPU, peakMem, passed, overallVerdict, err := w.runTestsBatched(jobCtx, submissionID, lang, sub.SourceCode, spec.tests, fileID, spec.limits, spec.files, log)
 	if err != nil {
-		return w.failSubmission(jobCtx, id, model.VerdictInternalError, fmt.Sprintf("batch run: %v", err), log)
+		return w.failSubmission(jobCtx, id, owner, model.VerdictInternalError, fmt.Sprintf("batch run: %v", err), log)
 	}
 
 	// writeCtx survives signal cancellation so DB writes complete during graceful shutdown.
@@ -311,10 +342,22 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 	defer writeCancel()
 
 	metrics.JobStageSeconds.WithLabelValues("run").Observe(time.Since(runStart).Seconds())
+	eventResults := verdictResultsFor(results, spec.output)
+
+	effectiveCPU, effectiveMem := lang.Effective(spec.limits)
+	verdictData := map[string]any{
+		"verdict":                    overallVerdict,
+		"tests_passed":               passed,
+		"test_count":                 len(results),
+		"cpu_time_ns":                totalCPU,
+		"memory_bytes":               peakMem,
+		"applied_cpu_limit_ns":       effectiveCPU,
+		"applied_memory_limit_bytes": effectiveMem,
+		"results":                    eventResults,
+	}
+	event := eventlog.New(submissionID, eventlog.EventVerdict, verdictData)
 	persistStart := time.Now()
-	if err := db.InsertResultsAndVerdict(writeCtx, w.pool, id, results,
-		model.StatusCompleted, overallVerdict, "",
-		totalCPU, peakMem, len(spec.tests), passed); err != nil {
+	if err := db.FinishExecution(writeCtx, w.pool, id, owner, results, overallVerdict, totalCPU, peakMem, passed, event); err != nil {
 		if strings.Contains(err.Error(), "verdict already written") {
 			log.Warn("duplicate execution detected, verdict already persisted")
 			return nil
@@ -323,26 +366,13 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 	}
 
 	metrics.JobStageSeconds.WithLabelValues("persist").Observe(time.Since(persistStart).Seconds())
-	eventResults := verdictResultsFor(results, spec.output)
-
-	effectiveCPU, effectiveMem := lang.Effective(spec.limits)
-	verdictData := map[string]any{
-		"verdict":                    overallVerdict,
-		"tests_passed":               passed,
-		"test_count":                 len(spec.tests),
-		"cpu_time_ns":                totalCPU,
-		"memory_bytes":               peakMem,
-		"applied_cpu_limit_ns":       effectiveCPU,
-		"applied_memory_limit_bytes": effectiveMem,
-		"results":                    eventResults,
-	}
 	publishStart := time.Now()
-	if err := w.pubsub.PublishEvent(writeCtx, eventlog.New(submissionID, eventlog.EventVerdict, verdictData)); err != nil {
+	if err := w.publishVerdict(writeCtx, id, event); err != nil {
 		log.Error("failed to publish VERDICT event (DB has verdict, SSE client may not)", "err", err)
 	}
 	metrics.JobStageSeconds.WithLabelValues("publish").Observe(time.Since(publishStart).Seconds())
 
-	if spec.callbackURL != "" {
+	if !spec.durable && spec.callbackURL != "" {
 		go dispatchWebhook(context.WithoutCancel(ctx), spec.callbackURL, spec.callbackSecret, WebhookPayload{
 			SubmissionID: submissionID,
 			Verdict:      string(overallVerdict),
@@ -363,7 +393,20 @@ func (w *Worker) process(ctx context.Context, submissionID string) error {
 }
 
 func (w *Worker) loadTests(ctx context.Context, jobID string) (jobSpec, error) {
-	set, err := w.pubsub.GetTests(ctx, jobID)
+	id, err := uuid.Parse(jobID)
+	if err != nil {
+		return jobSpec{}, err
+	}
+	payload, err := db.ExecutionPayload(ctx, w.pool, id)
+	if err != nil {
+		return jobSpec{}, fmt.Errorf("%w: %w", errDurableInputUnavailable, err)
+	}
+	var set queue.TestSet
+	if payload == nil {
+		set, err = w.pubsub.GetTests(ctx, jobID)
+	} else {
+		set, err = w.pubsub.DecodeExecutionInput(payload)
+	}
 	if err != nil {
 		return jobSpec{}, err
 	}
@@ -381,6 +424,7 @@ func (w *Worker) loadTests(ctx context.Context, jobID string) (jobSpec, error) {
 		}
 	}
 	return jobSpec{
+		durable:        payload != nil,
 		tests:          tests,
 		limits:         set.Limits,
 		files:          set.Files,
@@ -485,6 +529,7 @@ func (w *Worker) runTestsBatched(ctx context.Context, jobID string, lang sandbox
 			fileID = firstFileID(cacheResults[0].FileIDs)
 			if fileID != "" {
 				log.Debug("cached interpreted source", "fileId", fileID)
+				defer w.deleteArtifact(ctx, fileID)
 			}
 		}
 		// Non-fatal: falls back to inlining source in each Cmd
@@ -498,6 +543,9 @@ func (w *Worker) runTestsBatched(ctx context.Context, jobID string, lang sandbox
 			return nil, 0, 0, 0, model.VerdictInternalError, fmt.Errorf("custom checker setup: %w", err)
 		}
 		custom = c
+		if w.cc.ttl == 0 {
+			defer w.deleteArtifact(ctx, custom.fileID)
+		}
 	}
 
 	// If interactive interactor is provided, prepare it before running tests.
@@ -508,6 +556,9 @@ func (w *Worker) runTestsBatched(ctx context.Context, jobID string, lang sandbox
 			return nil, 0, 0, 0, model.VerdictInternalError, fmt.Errorf("interactor setup: %w", err)
 		}
 		it = sp
+		if w.cc.ttl == 0 {
+			defer w.deleteArtifact(ctx, it.fileID)
+		}
 	}
 
 	for batchStart := 0; batchStart < len(tests); batchStart += maxBatchSize {
@@ -560,12 +611,19 @@ func (w *Worker) runTestsBatched(ctx context.Context, jobID string, lang sandbox
 
 				switch studentRes.Status {
 				case sandbox.StatusAccepted:
-					// Check interactor status and exit code
 					if interactorRes.Status == sandbox.StatusAccepted && interactorRes.ExitStatus == 0 {
 						tr.Verdict = model.VerdictAccepted
 					} else {
-						tr.Verdict = model.VerdictWrongAnswer
 						tr.StderrPreview = interactorRes.Files["stderr"]
+						switch interactorRes.Status {
+						case sandbox.StatusAccepted, sandbox.StatusNonzeroExit:
+							// A non-zero exit, which the sandbox reports as its own
+							// status, is how an interactor rejects an answer.
+							tr.Verdict = model.VerdictWrongAnswer
+						default:
+							tr.Verdict = model.VerdictInternalError
+							tr.Message = "interactor failed: " + interactorRes.Status
+						}
 					}
 				case sandbox.StatusTimeLimitEx:
 					tr.Verdict = model.VerdictTimeLimitEx
@@ -680,14 +738,14 @@ func judgeResult(r sandbox.Result, testIndex int, expectedOutput, checkerType st
 
 const maxStderrBytes = 4096
 
-func (w *Worker) failSubmission(ctx context.Context, id uuid.UUID, verdict model.Verdict, stderr string, log *slog.Logger) error {
+func (w *Worker) failSubmission(ctx context.Context, id, owner uuid.UUID, verdict model.Verdict, stderr string, log *slog.Logger) error {
 	stderr = db.Truncate(stderr, maxStderrBytes)
 
 	// Detached context so the DB write completes even during graceful shutdown.
 	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer writeCancel()
 
-	if err := db.UpdateSubmissionVerdict(writeCtx, w.pool, id, model.StatusFailed, verdict, stderr, 0, 0, 0, 0); err != nil {
+	if err := db.UpdateSubmissionVerdict(writeCtx, w.pool, id, model.StatusFailed, verdict, stderr, 0, 0, 0, 0, owner); err != nil {
 		if strings.Contains(err.Error(), "verdict already written") {
 			log.Warn("duplicate execution detected in failSubmission, verdict already persisted")
 			return nil
@@ -699,7 +757,7 @@ func (w *Worker) failSubmission(ctx context.Context, id uuid.UUID, verdict model
 		"verdict":        verdict,
 		"compile_stderr": stderr,
 	}
-	if err := w.pubsub.PublishEvent(writeCtx, eventlog.New(id.String(), eventlog.EventVerdict, verdictData)); err != nil {
+	if err := w.publishVerdict(writeCtx, id, eventlog.New(id.String(), eventlog.EventVerdict, verdictData)); err != nil {
 		log.Error("failed to publish VERDICT event for failed submission", "err", err)
 	}
 
@@ -707,4 +765,62 @@ func (w *Worker) failSubmission(ctx context.Context, id uuid.UUID, verdict model
 
 	log.Info("submission failed", "verdict", verdict)
 	return nil
+}
+
+func (w *Worker) publishVerdict(ctx context.Context, id uuid.UUID, event eventlog.Event) error {
+	if err := w.pubsub.PublishEvent(ctx, event); err != nil {
+		return err
+	}
+	return db.MarkTerminalPublished(ctx, w.pool, id)
+}
+
+func (w *Worker) deliverTerminalEvents(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		delivery, err := db.ClaimTerminalDelivery(ctx, w.pool)
+		if err != nil {
+			slog.Warn("terminal delivery lookup failed", "err", err)
+			continue
+		}
+		if delivery == nil {
+			continue
+		}
+		id, err := uuid.Parse(delivery.Event.JobID)
+		if err != nil {
+			slog.Warn("terminal delivery has an invalid ID")
+			continue
+		}
+		if delivery.Publish {
+			notify, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := w.pubsub.PublishEvent(notify, delivery.Event)
+			if err == nil {
+				err = db.MarkTerminalPublished(notify, w.pool, id)
+			}
+			cancel()
+			if err != nil {
+				slog.Warn("terminal event publication failed", "submission_id", id, "err", err)
+			}
+		}
+		if delivery.Callback == nil {
+			continue
+		}
+		url, secret, err := w.pubsub.DecodeCallback(delivery.Callback)
+		delivered := false
+		if err == nil {
+			payload := WebhookPayload{SubmissionID: id.String(), Timestamp: time.UnixMilli(delivery.Event.Timestamp)}
+			data, encodeErr := json.Marshal(delivery.Event.Data)
+			if encodeErr == nil && json.Unmarshal(data, &payload) == nil {
+				delivered = dispatchWebhook(ctx, url, secret, payload, slog.With("submission_id", id), nil)
+			}
+		}
+		if err := db.RecordCallbackAttempt(ctx, w.pool, id, delivered); err != nil {
+			slog.Warn("could not record webhook attempt", "submission_id", id, "err", err)
+		}
+	}
 }

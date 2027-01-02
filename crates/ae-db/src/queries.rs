@@ -1,10 +1,17 @@
 use crate::{Db, Error, Result};
+use ae_core::eventlog::Event;
 use ae_core::model::{Status, Submission, TestResult, Verdict};
-use sqlx::Row;
 use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 const PREVIEW_BYTES: usize = 256;
+
+pub struct TerminalDelivery {
+    pub event: Event,
+    pub publish: bool,
+    pub callback: Option<Vec<u8>>,
+}
 
 /// Cuts `s` to at most `max_bytes` without splitting a character.
 #[must_use]
@@ -17,6 +24,18 @@ pub fn truncate(s: &str, max_bytes: usize) -> &str {
         cut -= 1;
     }
     &s[..cut]
+}
+
+/// [`truncate`] for a `text` column holding program output: PostgreSQL rejects U+0000
+/// (SQLSTATE 22021), so the byte becomes U+FFFD instead of aborting the transaction that
+/// persists the verdict.
+fn preview(s: &str, max_bytes: usize) -> String {
+    let t = truncate(s, max_bytes);
+    if t.contains('\0') {
+        t.replace('\0', "\u{FFFD}")
+    } else {
+        t.to_owned()
+    }
 }
 
 fn id(s: &str) -> Result<Uuid> {
@@ -80,6 +99,20 @@ const GET_SUBMISSION: &str = "SELECT id::text, tenant_id::text, user_id::text, i
     FROM submissions WHERE id = $1";
 
 impl Db {
+    /// Reports the recent completion rate across all authoritative workers.
+    ///
+    /// # Errors
+    /// Fails when PostgreSQL cannot read the terminal submission index.
+    pub async fn terminal_drain_rate(&self) -> Result<f64> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*)::double precision / 10
+             FROM submissions WHERE status IN ('completed', 'failed')
+             AND updated_at > now() - interval '10 seconds'",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// # Errors
     /// Fails on a malformed id or a database error (including FK or unique violations).
     pub async fn insert_submission(&self, s: &Submission) -> Result<()> {
@@ -102,6 +135,11 @@ impl Db {
     /// # Errors
     /// Fails on a malformed id or a database error.
     pub async fn insert_submission_idempotent(&self, s: &Submission) -> Result<(String, bool)> {
+        let mut conn = self.pool.acquire().await?;
+        Self::insert_idempotent(&mut conn, s).await
+    }
+
+    async fn insert_idempotent(conn: &mut PgConnection, s: &Submission) -> Result<(String, bool)> {
         let inserted: Option<String> = sqlx::query_scalar(INSERT_IDEMPOTENT)
             .bind(id(&s.id)?)
             .bind(id(&s.tenant_id)?)
@@ -110,7 +148,7 @@ impl Db {
             .bind(&s.language)
             .bind(&s.source_code)
             .bind(wire(s.status)?)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *conn)
             .await?;
         if let Some(new_id) = inserted {
             return Ok((new_id, true));
@@ -122,9 +160,274 @@ impl Db {
         .bind(id(&s.tenant_id)?)
         .bind(opt_id(s.user_id.as_deref())?)
         .bind(&s.idempotency_key)
-        .fetch_one(&self.pool)
+        .fetch_one(conn)
         .await?;
         Ok((existing, false))
+    }
+
+    /// Commits the submission, executable input, and stream credential together.
+    ///
+    /// # Errors
+    /// Fails when the database cannot commit the complete execution.
+    pub async fn accept_execution(
+        &self,
+        submission: &Submission,
+        payload: &[u8],
+        callback: Option<&[u8]>,
+        stream: &str,
+        expires_at_ms: i64,
+        token: &str,
+    ) -> Result<(String, bool)> {
+        self.accept_with_dispatch(
+            submission,
+            payload,
+            callback,
+            token,
+            crate::Dispatch {
+                stream,
+                expires_at_ms,
+                scheduled: None,
+            },
+        )
+        .await
+    }
+
+    /// Persists a submission and admits its estimated work to the durable tier.
+    ///
+    /// # Errors
+    /// Fails if admitting the cost or committing the execution fails.
+    pub async fn accept_with_dispatch(
+        &self,
+        submission: &Submission,
+        payload: &[u8],
+        callback: Option<&[u8]>,
+        token: &str,
+        dispatch: crate::Dispatch<'_>,
+    ) -> Result<(String, bool)> {
+        let mut tx = self.pool.begin().await?;
+        let accepted = Self::insert_idempotent(&mut tx, submission).await?;
+        if accepted.1 {
+            let sid = id(&accepted.0)?;
+            if let Some(intake) = dispatch.scheduled {
+                intake.reserve(&mut tx, dispatch.stream).await?;
+            }
+            sqlx::query(
+                "INSERT INTO execution_job_payloads (submission_id, payload, callback, stream, expires_at_ms, work_units, tier_weight)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            )
+            .bind(sid)
+            .bind(payload)
+            .bind(callback)
+            .bind(dispatch.stream)
+            .bind(dispatch.expires_at_ms)
+            .bind(dispatch.scheduled.map_or(0, |intake| intake.work_units))
+            .bind(dispatch.scheduled.map_or(1, |intake| intake.tier_weight))
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("UPDATE submissions SET stream_token_hash = sha256($2) WHERE id = $1")
+                .bind(sid)
+                .bind(token.as_bytes())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(accepted)
+    }
+
+    /// Reads the durable input for an active submission.
+    ///
+    /// # Errors
+    /// Fails when the submission ID or database lookup is invalid.
+    pub async fn execution_payload(&self, submission_id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(sqlx::query_scalar(
+            "SELECT payload FROM execution_job_payloads WHERE submission_id = $1",
+        )
+        .bind(id(submission_id)?)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Checks the durable credential. None means the submission predates durable intake.
+    ///
+    /// # Errors
+    /// Fails when the submission ID or database lookup is invalid.
+    pub async fn verify_execution_token(
+        &self,
+        submission_id: &str,
+        token: &str,
+    ) -> Result<Option<bool>> {
+        Ok(sqlx::query_scalar(
+            "SELECT stream_token_hash = sha256($2) AND created_at > now() - interval '30 minutes'
+             FROM submissions WHERE id = $1 AND stream_token_hash IS NOT NULL",
+        )
+        .bind(id(submission_id)?)
+        .bind(token.as_bytes())
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Schedules the next notification attempt before handing out due queued jobs.
+    ///
+    /// # Errors
+    /// Fails when the dispatch batch cannot be read or reserved.
+    pub async fn due_dispatches(&self) -> Result<Vec<(String, String, i64)>> {
+        sqlx::query(
+            "WITH stale AS (
+                SELECT s.id
+                FROM submissions s
+                WHERE s.status IN ('running', 'compiling')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = s.id
+                  )
+                  AND COALESCE(s.execution_lease_until, s.updated_at + interval '45 seconds') <= now()
+                ORDER BY s.updated_at
+                LIMIT 100 FOR UPDATE OF s SKIP LOCKED
+             ),
+             failed AS (
+                UPDATE submissions s
+                SET status = 'failed', verdict = 'internal_error',
+                    compile_stderr = 'execution lease expired before recovery',
+                    updated_at = now()
+                FROM stale
+                WHERE stale.id = s.id
+                  AND s.status IN ('running', 'compiling')
+                RETURNING s.id, s.updated_at
+             )
+             INSERT INTO execution_terminal_deliveries (submission_id, event, next_attempt_at)
+             SELECT f.id, convert_to(jsonb_build_object(
+                 'id', f.id::text || ':verdict', 'job_id', f.id::text,
+                 'type', 'VERDICT', 'ts', (extract(epoch FROM f.updated_at) * 1000)::bigint,
+                 'data', jsonb_build_object(
+                     'verdict', 'internal_error',
+                     'compile_stderr', 'execution lease expired before recovery'
+                 )
+             )::text, 'UTF8'), now()
+             FROM failed f
+             ON CONFLICT (submission_id) DO NOTHING",
+        ).execute(&self.pool).await?;
+        sqlx::query(
+            "WITH exhausted AS (
+                SELECT s.id FROM submissions s JOIN execution_job_payloads p ON p.submission_id = s.id
+                WHERE (s.status = 'queued' AND p.expires_at_ms <= (extract(epoch FROM now()) * 1000)::bigint)
+                   OR (s.status IN ('running', 'compiling') AND s.execution_attempts >= 5
+                       AND s.execution_lease_until <= now())
+                ORDER BY s.updated_at LIMIT 100 FOR UPDATE OF s SKIP LOCKED
+             )
+             UPDATE submissions s
+             SET status = 'failed', verdict = 'internal_error',
+                 compile_stderr = CASE WHEN s.status = 'queued'
+                    THEN 'job expired in the queue before a worker picked it up'
+                    ELSE 'execution retry limit exceeded' END,
+                 updated_at = now()
+             FROM exhausted
+             WHERE exhausted.id = s.id
+               AND (
+                 (s.status = 'queued'
+                  AND EXISTS (
+                      SELECT 1 FROM execution_job_payloads p
+                      WHERE p.submission_id = s.id
+                        AND p.expires_at_ms <= (extract(epoch FROM now()) * 1000)::bigint
+                  ))
+                 OR (
+                   s.status IN ('running', 'compiling')
+                   AND s.execution_attempts >= 5
+                   AND s.execution_lease_until <= now()
+                 )
+               )",
+        ).execute(&self.pool).await?;
+        Ok(sqlx::query_as(
+            "WITH due AS (
+                SELECT p.submission_id
+                FROM execution_job_payloads p JOIN submissions s ON p.submission_id = s.id
+                WHERE p.work_units = 0 AND p.next_dispatch_at <= now() AND
+                      (s.status = 'queued' OR
+                       (s.status IN ('running', 'compiling')
+                        AND COALESCE(s.execution_lease_until, s.updated_at + interval '45 seconds') <= now()))
+                ORDER BY p.next_dispatch_at
+                LIMIT 100 FOR UPDATE OF p SKIP LOCKED
+             )
+             UPDATE execution_job_payloads p
+             SET next_dispatch_at = now() + interval '30 seconds'
+             FROM due WHERE p.submission_id = due.submission_id
+             RETURNING p.submission_id::text, p.stream,
+                CASE WHEN (SELECT status FROM submissions WHERE id = p.submission_id) = 'queued'
+                     THEN p.expires_at_ms ELSE 0 END",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Reserves a terminal delivery for the notification worker.
+    ///
+    /// # Errors
+    /// Fails on a database read or write error.
+    pub async fn claim_terminal_delivery(&self) -> Result<Option<TerminalDelivery>> {
+        let delivery: Option<(Vec<u8>, bool, Option<Vec<u8>>)> = sqlx::query_as(
+            "WITH due AS (
+                SELECT submission_id FROM execution_terminal_deliveries
+                WHERE next_attempt_at <= now() AND (published_at IS NULL OR callback IS NOT NULL)
+                ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED
+             )
+             UPDATE execution_terminal_deliveries d
+             SET next_attempt_at = now() + interval '1 minute'
+             FROM due WHERE d.submission_id = due.submission_id
+             RETURNING d.event, d.published_at IS NULL, d.callback",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        delivery
+            .map(|(event, publish, callback)| {
+                Ok(TerminalDelivery {
+                    event: serde_json::from_slice(&event)
+                        .map_err(|e| Error::Value(e.to_string()))?,
+                    publish,
+                    callback,
+                })
+            })
+            .transpose()
+    }
+
+    /// Marks a terminal event published after Redis acknowledges the write.
+    ///
+    /// # Errors
+    /// Fails on invalid input or a database error.
+    pub async fn mark_terminal_published(&self, submission_id: &str) -> Result<()> {
+        sqlx::query("UPDATE execution_terminal_deliveries SET published_at = now() WHERE submission_id = $1")
+            .bind(id(submission_id)?)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Records a callback result and discards the credential after success or the retry limit.
+    ///
+    /// # Errors
+    /// Fails on invalid input or a database error.
+    pub async fn record_callback_attempt(
+        &self,
+        submission_id: &str,
+        delivered: bool,
+    ) -> Result<()> {
+        let id = id(submission_id)?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE execution_terminal_deliveries
+             SET callback_attempts = callback_attempts + 1,
+                 callback = CASE WHEN $2 OR callback_attempts + 1 >= 8 THEN NULL ELSE callback END
+             WHERE submission_id = $1 AND callback IS NOT NULL",
+        )
+        .bind(id)
+        .bind(delivered)
+        .execute(&mut *tx)
+        .await?;
+        if delivered {
+            sqlx::query("UPDATE submissions SET webhook_delivered_at = now() WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// # Errors
@@ -134,6 +437,28 @@ impl Db {
             .bind(id(sub_id)?)
             .fetch_optional(&self.pool)
             .await?;
+        row.as_ref().map(submission).transpose()
+    }
+
+    /// Reads a public submission owned by the authenticated tenant and user.
+    ///
+    /// # Errors
+    /// Fails on a malformed ID or database error.
+    pub async fn get_owned_submission(
+        &self,
+        sub_id: &str,
+        tenant: Uuid,
+        user: Uuid,
+    ) -> Result<Option<Submission>> {
+        let mut tx = self.caller_tx(tenant, user).await?;
+        let sql = format!("{GET_SUBMISSION} AND tenant_id = $2 AND user_id = $3");
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id(sub_id)?)
+            .bind(tenant)
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?;
+        tx.commit().await?;
         row.as_ref().map(submission).transpose()
     }
 
@@ -180,6 +505,75 @@ impl Db {
         self.set_status(sub_id, Status::Running).await
     }
 
+    /// Claims a queued job or takes over a job whose previous worker lease expired.
+    ///
+    /// # Errors
+    /// Fails on an invalid ID or a database write error.
+    pub async fn claim_execution(&self, sub_id: &str, owner: &str) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE submissions
+             SET status = 'running', execution_owner = $2, execution_lease_until = now() + interval '45 seconds',
+                 execution_attempts = execution_attempts + 1, updated_at = now()
+             WHERE id = $1 AND status NOT IN ('completed', 'failed')
+               AND NOT EXISTS (SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = submissions.id AND p.work_units > 0)
+               AND (execution_lease_until IS NULL OR execution_lease_until <= now())
+               AND (status <> 'queued' OR NOT EXISTS (
+                   SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = submissions.id
+                     AND p.expires_at_ms <= (extract(epoch FROM now()) * 1000)::bigint
+               ))
+               AND (execution_attempts < 5 OR NOT EXISTS (
+                   SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = submissions.id
+               ))",
+        )
+        .bind(id(sub_id)?)
+        .bind(id(owner)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    pub(crate) async fn lease_scheduled_on(
+        conn: &mut PgConnection,
+        id: Uuid,
+        owner: Uuid,
+    ) -> Result<Submission> {
+        sqlx::query(
+            "UPDATE submissions SET status = 'running', execution_owner = $2,
+                 execution_lease_until = now() + interval '45 seconds',
+                 execution_attempts = execution_attempts + 1, updated_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .bind(owner)
+        .execute(&mut *conn)
+        .await?;
+        let row = sqlx::query(GET_SUBMISSION).bind(id).fetch_one(conn).await?;
+        submission(&row)
+    }
+
+    /// Updates an attempt's state and extends its lease while it owns the job.
+    ///
+    /// # Errors
+    /// Fails on an invalid ID, status or database write error.
+    pub async fn update_execution(
+        &self,
+        sub_id: &str,
+        owner: &str,
+        status: Option<Status>,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE submissions SET status = COALESCE($3, status),
+                 execution_lease_until = now() + interval '45 seconds', updated_at = now()
+             WHERE id = $1 AND execution_owner = $2 AND execution_lease_until > now()
+               AND status NOT IN ('completed', 'failed')",
+        )
+        .bind(id(sub_id)?)
+        .bind(id(owner)?)
+        .bind(status.map(wire).transpose()?)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Bumps `updated_at` so the orphan reaper does not re-enqueue a live job.
     ///
     /// # Errors
@@ -223,6 +617,36 @@ impl Db {
         verdict: Verdict,
         results: &[TestResult],
     ) -> Result<bool> {
+        self.finish_execution(sub_id, None, verdict, results).await
+    }
+
+    /// Commits results only for the current execution owner when an owner is provided.
+    ///
+    /// # Errors
+    /// Fails on an invalid ID or an error persisting the result transaction.
+    pub async fn finish_execution(
+        &self,
+        sub_id: &str,
+        owner: Option<&str>,
+        verdict: Verdict,
+        results: &[TestResult],
+    ) -> Result<bool> {
+        self.finish_execution_with_event(sub_id, owner, verdict, results, None)
+            .await
+    }
+
+    /// Commits the winning attempt and its full terminal event together.
+    ///
+    /// # Errors
+    /// Fails if PostgreSQL cannot commit the results and terminal notification.
+    pub async fn finish_execution_with_event(
+        &self,
+        sub_id: &str,
+        owner: Option<&str>,
+        verdict: Verdict,
+        results: &[TestResult],
+        event: Option<&Event>,
+    ) -> Result<bool> {
         let sid = id(sub_id)?;
         let passed = results
             .iter()
@@ -237,7 +661,8 @@ impl Db {
         let finished = sqlx::query(
             "UPDATE submissions SET status = 'completed', verdict = $2, compile_stderr = '', \
              cpu_time_ns = $3, memory_bytes = $4, test_count = $5, tests_passed = $6, \
-             updated_at = now() WHERE id = $1 AND status NOT IN ('completed', 'failed')",
+             updated_at = now() WHERE id = $1 AND status NOT IN ('completed', 'failed') \
+             AND ($7::uuid IS NULL OR (execution_owner = $7 AND execution_lease_until > now()))",
         )
         .bind(sid)
         .bind(wire(verdict)?)
@@ -245,6 +670,7 @@ impl Db {
         .bind(peak)
         .bind(count)
         .bind(passed)
+        .bind(opt_id(owner)?)
         .execute(&mut *tx)
         .await?
         .rows_affected()
@@ -273,15 +699,24 @@ impl Db {
             .bind(
                 results
                     .iter()
-                    .map(|r| truncate(&r.stdout_preview, PREVIEW_BYTES))
+                    .map(|r| preview(&r.stdout_preview, PREVIEW_BYTES))
                     .collect::<Vec<_>>(),
             )
             .bind(
                 results
                     .iter()
-                    .map(|r| truncate(&r.stderr_preview, PREVIEW_BYTES))
+                    .map(|r| preview(&r.stderr_preview, PREVIEW_BYTES))
                     .collect::<Vec<_>>(),
             )
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Some(event) = event {
+            sqlx::query(
+                "UPDATE execution_terminal_deliveries SET event = $2 WHERE submission_id = $1",
+            )
+            .bind(sid)
+            .bind(event.to_json())
             .execute(&mut *tx)
             .await?;
         }
@@ -300,17 +735,84 @@ impl Db {
         verdict: Verdict,
         stderr: &str,
     ) -> Result<bool> {
+        self.fail_execution(sub_id, None, false, verdict, stderr)
+            .await
+    }
+
+    /// Records a failed execution, optionally restricted to its claim or the queued state.
+    ///
+    /// # Errors
+    /// Fails on an invalid ID or a database write error.
+    pub async fn fail_execution(
+        &self,
+        sub_id: &str,
+        owner: Option<&str>,
+        queued_only: bool,
+        verdict: Verdict,
+        stderr: &str,
+    ) -> Result<bool> {
         let n = sqlx::query(
             "UPDATE submissions SET status = 'failed', verdict = $2, compile_stderr = $3, \
              cpu_time_ns = 0, memory_bytes = 0, test_count = 0, tests_passed = 0, \
-             updated_at = now() WHERE id = $1 AND status NOT IN ('completed', 'failed')",
+             updated_at = now() WHERE id = $1 AND status NOT IN ('completed', 'failed') \
+             AND ($4::uuid IS NULL OR (execution_owner = $4 AND execution_lease_until > now())) \
+             AND (NOT $5 OR status = 'queued')",
         )
         .bind(id(sub_id)?)
         .bind(wire(verdict)?)
-        .bind(truncate(stderr, 4096))
+        .bind(preview(stderr, 4096))
+        .bind(opt_id(owner)?)
+        .bind(queued_only)
         .execute(&self.pool)
         .await?
         .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// Recovers a legacy pre-migration submission whose lease or queue expiry has elapsed
+    /// and that has no durable execution payload.
+    pub async fn fail_expired_legacy(
+        &self,
+        sub_id: &str,
+        verdict: Verdict,
+        stderr: &str,
+    ) -> Result<bool> {
+        let n: i64 = sqlx::query_scalar(
+            "WITH failed AS (
+                UPDATE submissions s SET status = 'failed', verdict = $2,
+                 compile_stderr = $3, cpu_time_ns = 0, memory_bytes = 0,
+                 test_count = 0, tests_passed = 0, updated_at = now()
+                 WHERE s.id = $1 AND s.status NOT IN ('completed', 'failed')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM execution_job_payloads p WHERE p.submission_id = s.id
+                   )
+                   AND (
+                       s.status = 'queued'
+                       OR (
+                           s.status IN ('running', 'compiling')
+                           AND COALESCE(s.execution_lease_until, s.updated_at + interval '45 seconds') <= now()
+                       )
+                   )
+                 RETURNING s.id, s.updated_at
+             ),
+             delivered AS (
+                INSERT INTO execution_terminal_deliveries (submission_id, event, next_attempt_at)
+                SELECT f.id, convert_to(jsonb_build_object(
+                    'id', f.id::text || ':verdict', 'job_id', f.id::text,
+                    'type', 'VERDICT', 'ts', (extract(epoch FROM f.updated_at) * 1000)::bigint,
+                    'data', jsonb_build_object('verdict', $2, 'compile_stderr', $3)
+                )::text, 'UTF8'), now()
+                FROM failed f
+                ON CONFLICT (submission_id) DO NOTHING
+                RETURNING submission_id
+             )
+             SELECT count(*) FROM delivered",
+        )
+        .bind(id(sub_id)?)
+        .bind(wire(verdict)?)
+        .bind(preview(stderr, 4096))
+        .fetch_one(&self.pool)
+        .await?;
         Ok(n > 0)
     }
 
@@ -319,13 +821,43 @@ impl Db {
     /// # Errors
     /// Fails on a malformed id or a database error.
     pub async fn get_test_results(&self, sub_id: &str) -> Result<Vec<TestResult>> {
+        let mut conn = self.pool.acquire().await?;
+        Self::read_test_results(&mut conn, id(sub_id)?, None).await
+    }
+
+    /// Reads results in the authenticated caller's tenant transaction.
+    ///
+    /// # Errors
+    /// Fails on a malformed ID or database error.
+    pub async fn get_owned_test_results(
+        &self,
+        sub_id: &str,
+        tenant: Uuid,
+        user: Uuid,
+    ) -> Result<Vec<TestResult>> {
+        let mut tx = self.caller_tx(tenant, user).await?;
+        let results = Self::read_test_results(&mut tx, id(sub_id)?, Some((tenant, user))).await?;
+        tx.commit().await?;
+        Ok(results)
+    }
+
+    async fn read_test_results(
+        conn: &mut PgConnection,
+        sub_id: Uuid,
+        owner: Option<(Uuid, Uuid)>,
+    ) -> Result<Vec<TestResult>> {
         let rows = sqlx::query(
             "SELECT test_index, verdict, cpu_time_ns, memory_bytes, stdout_preview, \
              stderr_preview FROM submission_test_results \
-             WHERE submission_id = $1 ORDER BY test_index",
+             WHERE submission_id = $1
+               AND ($2::uuid IS NULL OR EXISTS (
+                 SELECT 1 FROM submissions WHERE id = $1 AND tenant_id = $2 AND user_id = $3
+               )) ORDER BY test_index",
         )
-        .bind(id(sub_id)?)
-        .fetch_all(&self.pool)
+        .bind(sub_id)
+        .bind(owner.map(|(tenant, _)| tenant))
+        .bind(owner.map(|(_, user)| user))
+        .fetch_all(conn)
         .await?;
         rows.iter()
             .map(|r| {
@@ -357,6 +889,7 @@ impl Db {
         Ok(sqlx::query_scalar(
             "SELECT id::text FROM submissions \
              WHERE status = 'queued' AND updated_at < now() - interval '2 minutes' \
+             AND NOT EXISTS (SELECT 1 FROM execution_job_payloads WHERE submission_id = submissions.id) \
              ORDER BY updated_at LIMIT 100",
         )
         .fetch_all(&self.pool)
@@ -368,12 +901,40 @@ impl Db {
     /// # Errors
     /// Fails on a malformed id or a database error.
     pub async fn cancel_submission(&self, sub_id: &str) -> Result<bool> {
+        let mut conn = self.pool.acquire().await?;
+        Self::cancel_on(&mut conn, id(sub_id)?, None).await
+    }
+
+    /// Cancels queued execution under the caller's tenant scope.
+    ///
+    /// # Errors
+    /// Fails on a malformed ID or database error.
+    pub async fn cancel_owned_submission(
+        &self,
+        sub_id: &str,
+        tenant: Uuid,
+        user: Uuid,
+    ) -> Result<bool> {
+        let mut tx = self.caller_tx(tenant, user).await?;
+        let cancelled = Self::cancel_on(&mut tx, id(sub_id)?, Some((tenant, user))).await?;
+        tx.commit().await?;
+        Ok(cancelled)
+    }
+
+    async fn cancel_on(
+        conn: &mut PgConnection,
+        sub_id: Uuid,
+        owner: Option<(Uuid, Uuid)>,
+    ) -> Result<bool> {
         let n = sqlx::query(
             "UPDATE submissions SET status = 'failed', verdict = 'cancelled', updated_at = now() \
-             WHERE id = $1 AND status = 'queued'",
+             WHERE id = $1 AND status = 'queued'
+               AND ($2::uuid IS NULL OR (tenant_id = $2 AND user_id = $3))",
         )
-        .bind(id(sub_id)?)
-        .execute(&self.pool)
+        .bind(sub_id)
+        .bind(owner.map(|(tenant, _)| tenant))
+        .bind(owner.map(|(_, user)| user))
+        .execute(conn)
         .await?
         .rows_affected();
         Ok(n > 0)
@@ -386,7 +947,8 @@ impl Db {
     pub async fn mark_webhook_delivered(&self, sub_id: &str) -> Result<bool> {
         let n = sqlx::query(
             "UPDATE submissions SET webhook_delivered_at = now() \
-             WHERE id = $1 AND webhook_delivered_at IS NULL",
+             WHERE id = $1 AND webhook_delivered_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM execution_terminal_deliveries WHERE submission_id = $1)",
         )
         .bind(id(sub_id)?)
         .execute(&self.pool)

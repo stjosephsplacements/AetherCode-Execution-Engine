@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/google/uuid"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -85,6 +86,56 @@ func newSub() *model.Submission {
 		Language:   "python",
 		SourceCode: "print('hello')",
 		Status:     model.StatusQueued,
+	}
+}
+
+func TestDurableExecutionRejectsStaleTerminalWrites(t *testing.T) {
+	ctx := t.Context()
+	sub := newSub()
+	id, created, err := db.AcceptExecution(ctx, sharedPool, sub, []byte("input"), []byte("callback"), "ac:submissions:run", time.Now().Add(time.Minute).UnixMilli(), "token")
+	if err != nil || !created || id != sub.ID {
+		t.Fatalf("accept execution: %s %v %v", id, created, err)
+	}
+	if payload, err := db.ExecutionPayload(ctx, sharedPool, id); err != nil || string(payload) != "input" {
+		t.Fatalf("load durable input: %q %v", payload, err)
+	}
+	first, second := uuid.New(), uuid.New()
+	if ok, err := db.ClaimSubmission(ctx, sharedPool, id, first); err != nil || !ok {
+		t.Fatalf("first claim: %v %v", ok, err)
+	}
+	if ok, err := db.ClaimSubmission(ctx, sharedPool, id, second); err != nil || ok {
+		t.Fatalf("duplicate claim: %v %v", ok, err)
+	}
+	if _, err := sharedPool.Exec(ctx, "UPDATE submissions SET execution_lease_until = now() WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.ClaimSubmission(ctx, sharedPool, id, second); err != nil || !ok {
+		t.Fatalf("reclaim: %v %v", ok, err)
+	}
+	failure := []model.TestResult{{TestIndex: 0, Verdict: model.VerdictWrongAnswer}}
+	if err := db.InsertResultsAndVerdict(ctx, sharedPool, id, failure, model.StatusCompleted, model.VerdictWrongAnswer, "", 0, 0, 1, 0, first); err == nil {
+		t.Fatal("stale attempt committed")
+	}
+	success := []model.TestResult{{TestIndex: 0, Verdict: model.VerdictAccepted}}
+	if err := db.InsertResultsAndVerdict(ctx, sharedPool, id, success, model.StatusCompleted, model.VerdictAccepted, "", 0, 0, 1, 1, second); err != nil {
+		t.Fatal(err)
+	}
+	results, err := db.GetTestResults(ctx, sharedPool, id)
+	if err != nil || len(results) != 1 || results[0].Verdict != model.VerdictAccepted {
+		t.Fatalf("stored test results: %v %v", results, err)
+	}
+	if _, err := sharedPool.Exec(ctx, "UPDATE execution_terminal_deliveries SET next_attempt_at = now() WHERE submission_id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := db.ClaimTerminalDelivery(ctx, sharedPool)
+	if err != nil || delivery == nil || delivery.Event.ID != id.String()+":verdict" || !delivery.Publish {
+		t.Fatalf("terminal delivery: %#v %v", delivery, err)
+	}
+	if err := db.RecordCallbackAttempt(ctx, sharedPool, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkTerminalPublished(ctx, sharedPool, id); err != nil {
+		t.Fatal(err)
 	}
 }
 

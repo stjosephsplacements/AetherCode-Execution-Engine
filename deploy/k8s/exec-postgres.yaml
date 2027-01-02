@@ -1,4 +1,4 @@
-# PostgreSQL 18 for the engine's postgres SQL runner. Runs as its own unprivileged user and creates the cluster itself: the image entrypoint hangs on shutdown of its temporary server on kernel 7.x.
+# PostgreSQL 19 for the engine's postgres SQL runner. Runs as its own unprivileged user and creates the cluster itself: the image entrypoint hangs on shutdown of its temporary server on kernel 7.x.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: exec-postgres, namespace: aethercode, labels: {app.kubernetes.io/name: exec-postgres, app.kubernetes.io/part-of: aethercode}}
@@ -11,7 +11,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
       containers:
       - name: postgres
-        image: postgres:18
+        image: postgres:19
         imagePullPolicy: IfNotPresent
         # The campus hosts' default AppArmor profile refuses signals between a pod's own processes. PostgreSQL wakes its
         # sessions with them, so under load every run hung on a lock. Seccomp and dropped capabilities stay on.
@@ -25,7 +25,7 @@ spec:
         args:
         - |
           set -e
-          D=/var/lib/postgresql/18/docker
+          D=/var/lib/postgresql/19/docker
           if [ ! -s "$D/PG_VERSION" ]; then
             echo "$POSTGRES_PASSWORD" > /tmp/pw
             # initdb looks its user up by name; this number is not in the image's /etc/passwd
@@ -34,15 +34,36 @@ spec:
             initdb -D "$D" -U "$POSTGRES_USER" -A scram-sha-256 --pwfile=/tmp/pw >/dev/null
             echo "host all all 0.0.0.0/0 scram-sha-256" >> "$D/pg_hba.conf"
             rm -f /tmp/pw
-            echo "CREATE DATABASE $POSTGRES_DB;" | postgres --single -D "$D" postgres >/dev/null
+            runner_password=$(printf '%s' "$POSTGRES_RUNNER_PASSWORD" | base64 -w0)
+            health_password=$(printf '%s' "${POSTGRES_HEALTH_PASSWORD:-}" | base64 -w0)
+            postgres --single -D "$D" postgres >/dev/null <<SQL
+          DO \$init\$ BEGIN EXECUTE format('CREATE ROLE sandbox_runner LOGIN CREATEROLE PASSWORD %L', convert_from(decode('${runner_password}', 'base64'), 'UTF8')); END \$init\$;
+          CREATE DATABASE sandbox;
+          REVOKE CONNECT ON DATABASE sandbox FROM PUBLIC;
+          CREATE ROLE sandbox_sql_connect NOLOGIN;
+          GRANT CONNECT ON DATABASE sandbox TO sandbox_sql_connect;
+          GRANT CONNECT, CREATE ON DATABASE sandbox TO sandbox_runner;
+          GRANT sandbox_sql_connect TO sandbox_runner WITH ADMIN TRUE;
+          DO \$init\$ BEGIN IF '${health_password}' <> '' THEN EXECUTE format('CREATE ROLE sandbox_health LOGIN PASSWORD %L IN ROLE sandbox_sql_connect', convert_from(decode('${health_password}', 'base64'), 'UTF8')); END IF; END \$init\$;
+          SQL
             unset LD_PRELOAD NSS_WRAPPER_PASSWD NSS_WRAPPER_GROUP
           fi
           exec postgres -D "$D" -c io_method=sync -c listen_addresses='*' -c max_connections=200 -c shared_buffers=64MB -c fsync=off -c synchronous_commit=off -c full_page_writes=off
         env:
         - {name: POSTGRES_USER, value: sandbox_admin}
-        - {name: POSTGRES_PASSWORD, value: sandbox_admin_pass_2026}
-        - {name: POSTGRES_DB, value: sandbox}
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: aethercode-sql-server-secrets, key: POSTGRES_PASSWORD}
+        - name: POSTGRES_RUNNER_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: aethercode-sql-server-secrets, key: POSTGRES_RUNNER_PASSWORD}
+        - name: POSTGRES_HEALTH_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: aethercode-sql-server-secrets, key: POSTGRES_HEALTH_PASSWORD, optional: true}
         ports: [{containerPort: 5432}]
+        # Also keeps the first run after a restart from failing: a pod that gets a recently used address is unreachable for
+        # about 11 s, until the host looks its hardware address up again. The probe makes it do so before the pod gets traffic.
+        readinessProbe: {tcpSocket: {port: 5432}, periodSeconds: 5}
         resources: {limits: {cpu: "2", memory: 2Gi}, requests: {cpu: 250m, memory: 512Mi}}
         volumeMounts: [{name: pgdata, mountPath: /var/lib/postgresql}, {name: tmp, mountPath: /tmp}, {name: run, mountPath: /var/run/postgresql}]
       volumes: [{name: pgdata, emptyDir: {}}, {name: tmp, emptyDir: {}}, {name: run, emptyDir: {}}]

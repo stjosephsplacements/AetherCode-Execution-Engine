@@ -2,6 +2,7 @@
 //!
 //! Commands are argv arrays sent to go-judge; nothing is ever run through a shell.
 
+pub mod codegen;
 mod gojudge;
 mod language;
 mod probe;

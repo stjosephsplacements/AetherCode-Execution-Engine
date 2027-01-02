@@ -192,6 +192,12 @@ async fn admits_under_limit_through_layer() {
 #[tokio::test]
 async fn fails_open_when_redis_is_down() {
     let (c, addr) = redis().await;
+    let Some(c) = c else {
+        eprintln!(
+            "skipping: AC_TEST_REDIS_ADDR points at an external redis that cannot be stopped"
+        );
+        return;
+    };
     let q = queue(&addr).await;
     let a = Admission::new(q, 1, Arc::new(Drain::new()));
     c.stop().await.unwrap();

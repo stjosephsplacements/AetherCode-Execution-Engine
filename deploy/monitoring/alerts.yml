@@ -11,8 +11,8 @@ groups:
           summary: "Dead-lettered submission messages detected"
           description: >
             {{ $value }} message(s) have been dead-lettered in the last 5 minutes.
-            These submissions will never receive a verdict. Check logs for the
-            root cause (sandbox crash, DB write failure, or reclaimer bug).
+            A delivery exhausted its Redis retries. Check whether the durable
+            submission was re-dispatched or reached a terminal state.
 
       # Two rules, because they answer different questions. The poison stream is a
       # forensic record: no consumer reads it and nothing trims it, so its XLEN only
@@ -52,7 +52,7 @@ groups:
 
       # ── Worker stall ────────────────────────────────────────────────────────
       - alert: AllWorkersIdle
-        expr: ac_active_workers == 0 and sum(ac_queue_depth) > 0
+        expr: (sum(ac_active_workers) == 0) and (max(ac_queue_depth) > 0)
         for: 2m
         labels:
           severity: critical

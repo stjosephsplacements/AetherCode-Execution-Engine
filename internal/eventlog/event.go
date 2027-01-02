@@ -52,6 +52,9 @@ var (
 func New(jobID string, typ EventType, data any) Event {
 	seq := seqCounter.Add(1)
 	id := jobID + ":" + strconv.FormatInt(processEpoch, 10) + "-" + strconv.FormatInt(seq, 10)
+	if typ == EventVerdict {
+		id = jobID + ":verdict"
+	}
 	return Event{
 		ID:        id,
 		JobID:     jobID,

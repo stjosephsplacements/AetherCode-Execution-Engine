@@ -34,16 +34,16 @@ const (
 // RunLimits overrides a language's default CPU time (ns) and memory (bytes)
 // limits for one job. Zero fields keep the language default.
 type RunLimits struct {
-	CPU    uint64
-	Memory uint64
+	CPU    uint64 `json:"cpu_ns"`
+	Memory uint64 `json:"mem_bytes"`
 	// Stack is the stack size limit in bytes; zero keeps the sandbox default.
-	Stack uint64
+	Stack uint64 `json:"stack_bytes"`
 	// Procs is the process/thread limit; zero keeps the language default.
-	Procs uint64
+	Procs uint64 `json:"procs"`
 	// Args are command-line arguments passed to the program after its own
 	// arguments (validated by ValidateArgs). They travel with the limits
 	// because both are per-job run settings.
-	Args []string
+	Args []string `json:"args,omitempty"`
 }
 
 // Effective returns the CPU and memory limits a run uses. Memory never drops
@@ -66,7 +66,11 @@ func ClockLimit(cpu uint64) uint64 {
 }
 
 type LangConfig struct {
-	Compiled    bool
+	Compiled bool
+	// ProbeArgs is the command the startup availability probe runs for this
+	// language. It is not always the compile command: java compiles through a
+	// shell wrapper, so probing CompileArgs[0] would test /bin/sh instead of javac.
+	ProbeArgs   []string
 	CompileArgs []string
 	// CompileDefaults are flags appended after CompileArgs unless a caller
 	// flag has the same name (the text before '='), which then replaces it.
@@ -91,214 +95,6 @@ type LangConfig struct {
 	// StdinIsSource means the source is delivered via stdin (files[0])
 	// instead of via copyIn. Used by SQLite.
 	StdinIsSource bool
-}
-
-var Languages = map[string]LangConfig{
-	"c": {
-		Compiled:    true,
-		CompileArgs: []string{"/usr/bin/gcc", "-o", "/w/a.out", "/w/main.c", "-O2", "-pipe", "-lm"},
-		CompileEnv:  []string{"PATH=/usr/bin:/bin"},
-		CompileCPU:  10_000_000_000,
-		CompileMem:  268_435_456,
-		CompileProc: 50,
-		SourcePath:  "/w/main.c",
-		BinaryPath:  "/w/a.out",
-		RunArgs:     []string{"/w/a.out"},
-		RunEnv:      []string{"PATH=/usr/bin:/bin"},
-		RunCPU:      2_000_000_000,
-		RunMem:      536_870_912,
-		RunProc:     10,
-	},
-	"cpp": {
-		Compiled:    true,
-		CompileArgs: []string{"/usr/bin/g++", "-o", "/w/a.out", "/w/main.cpp", "-O2", "-pipe", "-std=c++17"},
-		CompileEnv:  []string{"PATH=/usr/bin:/bin"},
-		CompileCPU:  10_000_000_000,
-		CompileMem:  268_435_456,
-		CompileProc: 50,
-		SourcePath:  "/w/main.cpp",
-		BinaryPath:  "/w/a.out",
-		RunArgs:     []string{"/w/a.out"},
-		RunEnv:      []string{"PATH=/usr/bin:/bin"},
-		RunCPU:      2_000_000_000,
-		RunMem:      536_870_912,
-		RunProc:     10,
-	},
-	"go": {
-		Compiled:    true,
-		CompileArgs: []string{"/usr/bin/go", "build", "-o", "/w/main", "/w/main.go"},
-		CompileEnv:  []string{"PATH=/usr/bin:/bin", "GOROOT=/usr/lib/go-1.22", "HOME=/tmp", "GOCACHE=/tmp/go-cache"},
-		CompileCPU:  30_000_000_000,
-		CompileMem:  1_073_741_824,
-		CompileProc: 512,
-		SourcePath:  "/w/main.go",
-		BinaryPath:  "/w/main",
-		RunArgs:     []string{"/w/main"},
-		RunEnv:      []string{"PATH=/usr/bin:/bin"},
-		RunCPU:      2_000_000_000,
-		RunMem:      536_870_912,
-		RunProc:     20,
-	},
-	"java": {
-		Compiled:    true,
-		CompileArgs: []string{"/usr/bin/javac", "-J-XX:TieredStopAtLevel=1", "-J-XX:+UseSerialGC", "-J-Xshare:auto", "-d", "/w", "/w/Main.java"},
-		CompileEnv:  []string{"PATH=/usr/bin:/bin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64"},
-		CompileCPU:  15_000_000_000,
-		CompileMem:  536_870_912,
-		CompileProc: 50,
-		SourcePath:  "/w/Main.java",
-		BinaryPath:  "/w/Main.class",
-		RunArgs:     []string{"/usr/bin/java", "-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xshare:auto", "-cp", "/w", "Main"},
-		RunEnv:      []string{"PATH=/usr/bin:/bin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64"},
-		RunCPU:      2_000_000_000,
-		RunMem:      536_870_912,
-		RunProc:     50,
-		MinRunMem:   268_435_456,
-	},
-	"python": {
-		Compiled:   false,
-		SourcePath: "/w/main.py",
-		RunArgs:    []string{"/usr/bin/python3", "/w/main.py"},
-		RunEnv:     []string{"PATH=/usr/bin:/bin"},
-		RunCPU:     2_000_000_000,
-		RunMem:     536_870_912,
-		RunProc:    50,
-	},
-	"javascript": {
-		Compiled:   false,
-		SourcePath: "/w/main.js",
-		RunArgs:    []string{"/usr/bin/node", "/w/main.js"},
-		RunEnv:     []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
-		RunCPU:     2_000_000_000,
-		RunMem:     536_870_912,
-		RunProc:    50,
-	},
-	"sqlite": {
-		Compiled:      false,
-		StdinIsSource: true,
-		RunArgs:       []string{"/usr/bin/sqlite3", ":memory:"},
-		RunEnv:        []string{"PATH=/usr/bin:/bin"},
-		RunCPU:        2_000_000_000,
-		RunMem:        536_870_912,
-		RunProc:       10,
-	},
-	"postgres": {
-		Compiled:      false,
-		StdinIsSource: true,
-		RunArgs:       []string{"/usr/local/bin/ae-pg-run"},
-		RunEnv:        []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"},
-		RunCPU:        5_000_000_000,
-		RunMem:        1_073_741_824,
-		RunProc:       64,
-	},
-	"mysql": {
-		Compiled:      false,
-		StdinIsSource: true,
-		RunArgs:       []string{"/usr/local/bin/ae-mysql-run"},
-		RunEnv:        []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"},
-		RunCPU:        5_000_000_000,
-		RunMem:        1_073_741_824,
-		RunProc:       64,
-	},
-	// --- Additional languages ---
-	"bash": {
-		Compiled:   false,
-		SourcePath: "/w/main.sh",
-		RunArgs:    []string{"/bin/bash", "/w/main.sh"},
-		RunEnv:     []string{"PATH=/usr/bin:/bin"},
-		RunCPU:     2_000_000_000,
-		RunMem:     268_435_456,
-		RunProc:    20,
-	},
-	"csharp": {
-		Compiled:    true,
-		CompileArgs: []string{"/usr/bin/mcs", "-out:/w/main.exe", "/w/Main.cs"},
-		CompileEnv:  []string{"PATH=/usr/bin:/bin"},
-		CompileCPU:  15_000_000_000,
-		CompileMem:  536_870_912,
-		CompileProc: 50,
-		SourcePath:  "/w/Main.cs",
-		BinaryPath:  "/w/main.exe",
-		RunArgs:     []string{"/usr/bin/mono", "/w/main.exe"},
-		RunEnv:      []string{"PATH=/usr/bin:/bin"},
-		RunCPU:      2_000_000_000,
-		RunMem:      536_870_912,
-		RunProc:     20,
-		MinRunMem:   134_217_728,
-	},
-	"kotlin": {
-		Compiled: true,
-		// -J flags constrain the kotlinc JVM the same way javac does; without
-		// SerialGC the compiler exhausts ProcLimit and go-judge reports OLE.
-		CompileArgs: []string{
-			"/usr/bin/kotlinc",
-			"-J-XX:TieredStopAtLevel=1",
-			"-J-XX:+UseSerialGC",
-			"-J-Xshare:auto",
-			"-J-Xmx512m",
-			"/w/Main.kt",
-			"-include-runtime",
-			"-d",
-			"/w/Main.jar",
-		},
-		CompileEnv:  []string{"PATH=/usr/bin:/bin", "KOTLIN_HOME=/usr/share/kotlin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64", "HOME=/tmp"},
-		CompileCPU:  20_000_000_000,
-		CompileMem:  1_073_741_824,
-		CompileProc: 128,
-		SourcePath:  "/w/Main.kt",
-		BinaryPath:  "/w/Main.jar",
-		RunArgs:     []string{"/usr/bin/java", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xshare:auto", "-jar", "/w/Main.jar"},
-		RunEnv:      []string{"PATH=/usr/bin:/bin", "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64"},
-		RunCPU:      2_000_000_000,
-		RunMem:      536_870_912,
-		RunProc:     50,
-		MinRunMem:   268_435_456,
-	},
-	"rust": {
-		Compiled:    true,
-		CompileArgs: []string{"/usr/bin/rustc", "-O", "-o", "/w/a.out", "/w/main.rs"},
-		// Without --edition rustc compiles as edition 2015, where TryFrom,
-		// TryInto and FromIterator are not in the prelude.
-		CompileDefaults: []string{"--edition=2021"},
-		CompileEnv:      []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
-		CompileCPU:      20_000_000_000,
-		CompileMem:      536_870_912,
-		CompileProc:     50,
-		SourcePath:      "/w/main.rs",
-		BinaryPath:      "/w/a.out",
-		RunArgs:         []string{"/w/a.out"},
-		RunEnv:          []string{"PATH=/usr/bin:/bin"},
-		RunCPU:          2_000_000_000,
-		RunMem:          536_870_912,
-		RunProc:         10,
-	},
-	"typescript": {
-		Compiled:   false,
-		SourcePath: "/w/main.ts",
-		RunArgs:    []string{"/usr/bin/bun", "run", "/w/main.ts"},
-		RunEnv:     []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
-		RunCPU:     2_000_000_000,
-		RunMem:     536_870_912,
-		RunProc:    50,
-	},
-	"php": {
-		Compiled:   false,
-		SourcePath: "/w/main.php",
-		RunArgs:    []string{"/usr/bin/php", "/w/main.php"},
-		RunEnv:     []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
-		RunCPU:     2_000_000_000,
-		RunMem:     536_870_912,
-		RunProc:    50,
-	},
-	"ruby": {
-		Compiled:   false,
-		SourcePath: "/w/main.rb",
-		RunArgs:    []string{"/usr/bin/ruby", "/w/main.rb"},
-		RunEnv:     []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
-		RunCPU:     2_000_000_000,
-		RunMem:     536_870_912,
-		RunProc:    50,
-	},
 }
 
 // BuildCompileCmd builds the go-judge Cmd for the compilation step.

@@ -12,13 +12,16 @@ on:
     branches: [development, production]
     types: [opened, edited, synchronize, reopened]
 
+concurrency:
+  group: pr-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   branch-policy:
     name: Target Branch Policy
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     steps:
       - name: Enforce development-first PR flow
@@ -39,7 +42,6 @@ jobs:
 
   pr-title:
     name: Conventional PR Title
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     steps:
       - name: Validate PR title format
