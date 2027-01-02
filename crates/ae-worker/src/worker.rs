@@ -80,6 +80,41 @@ struct Inner {
     opts: WorkerOptions,
 }
 
+/// How many times a terminal write is retried, and how long to wait between attempts.
+///
+/// The verdict and the results exist only in this process until the row is written. A write that
+/// fails because the database is briefly unavailable therefore must not be logged and dropped:
+/// the row stays `running`, the lease expires, and the recovery path marks it failed with
+/// "execution lease expired before recovery", throwing away a result that was already computed.
+/// That is a lost submission with a correct answer behind it, which is the worst kind.
+const TERMINAL_WRITE_ATTEMPTS: u32 = 8;
+const TERMINAL_WRITE_BACKOFF: Duration = Duration::from_millis(500);
+
+async fn retry_terminal_write<F, Fut, T>(mut write: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut attempt = 1;
+    loop {
+        match write().await {
+            Ok(value) => return Ok(value),
+            Err(e) if attempt >= TERMINAL_WRITE_ATTEMPTS => return Err(e),
+            Err(e) => {
+                let wait = TERMINAL_WRITE_BACKOFF * attempt;
+                tracing::warn!(
+                    attempt,
+                    retry_in = ?wait,
+                    error = %e,
+                    "terminal write failed; retrying"
+                );
+                tokio::time::sleep(wait).await;
+                attempt += 1;
+            }
+        }
+    }
+}
+
 /// Cheap to clone; clones share the cache and the scheduler.
 #[derive(Clone)]
 pub struct Worker {
@@ -225,41 +260,6 @@ impl Worker {
             jobs.shutdown().await;
         }
     }
-
-    /// How many times a terminal write is retried, and how long to wait between attempts.
-///
-/// The verdict and the results exist only in this process until the row is written. A write that
-/// fails because the database is briefly unavailable therefore must not be logged and dropped:
-/// the row stays `running`, the lease expires, and the recovery path marks it failed with
-/// "execution lease expired before recovery", throwing away a result that was already computed.
-/// That is a lost submission with a correct answer behind it, which is the worst kind.
-const TERMINAL_WRITE_ATTEMPTS: u32 = 8;
-const TERMINAL_WRITE_BACKOFF: Duration = Duration::from_millis(500);
-
-async fn retry_terminal_write<F, Fut, T>(mut write: F) -> Result<T>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
-{
-    let mut attempt = 1;
-    loop {
-        match write().await {
-            Ok(value) => return Ok(value),
-            Err(e) if attempt >= TERMINAL_WRITE_ATTEMPTS => return Err(e),
-            Err(e) => {
-                let wait = TERMINAL_WRITE_BACKOFF * attempt;
-                tracing::warn!(
-                    attempt,
-                    retry_in = ?wait,
-                    error = %e,
-                    "terminal write failed; retrying"
-                );
-                tokio::time::sleep(wait).await;
-                attempt += 1;
-            }
-        }
-    }
-}
 
 /// Processes one delivery and acks it once the outcome is recorded. On error
     /// the message is left pending for redelivery.
