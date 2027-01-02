@@ -50,6 +50,32 @@ Copy or mount [`dlq-poison.json`](dlq-poison.json) into `/var/lib/grafana/dashbo
 | Source Streams Backlog | Time series | `max by (stream) (ac_queue_depth{job=~"$job"})` | Current queue depth per source stream (`ac:submissions:submit`, `ac:submissions:run`, `ac:submissions:bulk`) |
 | Internal Error Verdict Rate | Time series | `(sum(rate(ac_jobs_processed_total{job=~"$job",verdict="internal_error"}[$__rate_interval])) or vector(0)) / (sum(rate(ac_jobs_processed_total{job=~"$job"}[$__rate_interval])) > 0)` | Share of processed jobs ending in `internal_error` (threshold line at 5%) |
 
+### Reading the numbers
+
+Depth and churn answer different questions, and only one of them is a page.
+
+- **Churn** (`ac_poison_messages_total`) counts messages the reclaimer dead-lettered. A rise
+  means poison is being produced right now: that is the alert (`DLQPoisonArrivals`).
+- **Depth** (`ac_dlq_poison_stream_depth`) is the stream's `XLEN`. Nothing consumes or trims
+  the stream, so it never falls on its own and a flat line is not a backlog being worked off.
+  It is the forensic record, and `DLQPoisonRetained` fires only after a day without an
+  inspection.
+
+Inspecting and clearing:
+
+```bash
+# Read the most recent entries; each one carries the submission id and the failure.
+redis-cli XRANGE ac:dlq:poison - + COUNT 10
+# After the incident is written up, drop the entries you have recorded.
+redis-cli XDEL ac:dlq:poison <entry-id> [<entry-id> ...]
+```
+
+Shadow mode: a Rust instance started with `--shadow` dead-letters to `ac:dlq:poison:rust`,
+not `ac:dlq:poison`, and reports that stream's depth under the same metric name. Both engines
+export the same series without a stream label, so use the `job` selector to tell them apart
+and read the instance before assuming which stream an alert is about.
+
 ### Related Alerts
 
-Prometheus alert rules for dead-lettered messages (`PoisonMessages`) and persistent DLQ backlog (`DLQPoisonBacklog`) live in [`../monitoring/alerts.yml`](../monitoring/alerts.yml).
+Prometheus alert rules for dead-lettered messages (`PoisonMessages`, `DLQPoisonArrivals`) and
+retained entries (`DLQPoisonRetained`) live in [`../monitoring/alerts.yml`](../monitoring/alerts.yml).

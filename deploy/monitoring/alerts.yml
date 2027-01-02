@@ -14,17 +14,41 @@ groups:
             These submissions will never receive a verdict. Check logs for the
             root cause (sandbox crash, DB write failure, or reclaimer bug).
 
-      - alert: DLQPoisonBacklog
-        expr: max(ac_dlq_poison_stream_depth) > 0
-        for: 10m
+      # Two rules, because they answer different questions. The poison stream is a
+      # forensic record: no consumer reads it and nothing trims it, so its XLEN only
+      # falls when a human deletes entries. A depth rule therefore stays firing after the
+      # cause is fixed and says nothing about whether poison is still arriving, which is
+      # why arrival is the page and depth is the slow reminder.
+      - alert: DLQPoisonArrivals
+        expr: increase(ac_poison_messages_total[15m]) > 0
         labels:
           severity: warning
         annotations:
-          summary: "DLQ poison stream has retained entries ({{ $value }})"
+          summary: "{{ $value | printf \"%.0f\" }} message(s) dead-lettered to the poison stream in 15m"
           description: >
-            The ac:dlq:poison Redis stream has held {{ $value }} retained entries
-            for more than 10 minutes. Inspect them via Redis CLI
-            (XRANGE ac:dlq:poison - + COUNT 10) and resolve the underlying cause.
+            The reclaimer dead-lettered at least one message that exceeded its delivery
+            count. Read the entries with `XRANGE ac:dlq:poison - + COUNT 10` (Rust shadow
+            runs dead-letter to `ac:dlq:poison:rust` instead) and fix the cause. The
+            entries stay in the stream until they are deleted, so the depth gauge below
+            does not fall back to zero on its own.
+
+      - alert: DLQPoisonRetained
+        expr: max(ac_dlq_poison_stream_depth) > 0
+        for: 24h
+        labels:
+          severity: info
+        annotations:
+          summary: "Poison stream still holds {{ $value }} retained entries"
+          description: >
+            `ac:dlq:poison` is a forensic record, not a backlog of unprocessed work: the
+            gauge is its XLEN, and nothing consumes or trims the stream, so entries stay
+            until someone deletes them. This fires a day after the last inspection rather
+            than as a page. Inspect with `XRANGE ac:dlq:poison - + COUNT 10`, record what
+            you find, then clear the entries with `XDEL` (or `XTRIM ... MAXLEN` once the
+            incident is written up). In shadow mode the Rust engine measures its own
+            dead-letter stream `ac:dlq:poison:rust`, and both engines export the gauge
+            under the same name, so check which instance is firing before assuming the Go
+            stream is the one with entries.
 
       # ── Worker stall ────────────────────────────────────────────────────────
       - alert: AllWorkersIdle

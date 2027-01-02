@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "Dead-letter queue (ac:dlq:poison) depth, dead-letter churn, source stream backlog, and internal_error verdict rate for Go (aethercode-exec) and Rust (aethercode-exec-rs) engines.",
+  "description": "Poison dead-letter inspection. Depth is retained entries (nothing consumes or trims the stream); churn is the arrival rate. A Rust instance running --shadow dead-letters to ac:dlq:poison:rust and reports that stream's depth under the same metric name, so use the job selector to tell the two engines apart.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -27,7 +27,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Current XLEN of the ac:dlq:poison dead-letter stream (sampled every 15s).",
+      "description": "Retained entries (XLEN) of the dead-letter stream, sampled every 15s. Nothing consumes or trims this stream: the number only falls when someone deletes entries, so a flat line is not a backlog that is being worked off.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -165,7 +165,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Historical XLEN of the ac:dlq:poison dead-letter stream.",
+      "description": "Retained entries (XLEN) of the dead-letter stream over time. History here is retained, not outstanding work; pair it with the churn panels to see whether poison is still arriving.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -266,7 +266,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Rate of messages dead-lettered into ac:dlq:poison per minute.",
+      "description": "Messages dead-lettered per minute. This, not the depth, is the signal that poison is still being produced.",
       "fieldConfig": {
         "defaults": {
           "color": {
