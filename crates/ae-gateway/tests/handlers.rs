@@ -133,7 +133,7 @@ async fn languages_lists_unavailable_flag() {
     let mut sorted = ids.clone();
     sorted.sort_unstable();
     assert_eq!(ids, sorted, "sorted by id");
-    for id in ["c", "cpp", "go", "python", "sqlite"] {
+    for id in ["c", "cpp", "go", "python", "postgres"] {
         assert!(ids.contains(&id), "{id} missing");
     }
     let by = |id: &str| langs.iter().find(|l| l["id"] == id).unwrap().clone();
@@ -294,6 +294,13 @@ async fn get_submission_requires_token_or_owner() {
 #[tokio::test]
 async fn execute_validation_matches_go() {
     let st = stack(StackOpts::default()).await;
+    // The worker's SQL runner marks the SQL servers available at startup once it
+    // can reach them (sql_runner.rs). Nothing in this stack starts a worker, so do
+    // it here: without it the registry reports postgres unavailable and the
+    // stdin-source argument check below is never reached.
+    st.state
+        .registry
+        .set_external_availability("postgres", true);
     let cases: &[(&str, u16, &str)] = &[
         (
             r#"{"language":"python","source_code":"print(1)","checker":"regex","tests":[{"input":"","expected_output":"1"}]}"#,
@@ -371,9 +378,9 @@ async fn execute_validation_matches_go() {
             "output must be one of: full, preview, none",
         ),
         (
-            r#"{"language":"sqlite","source_code":"select 1;","args":["x"],"tests":[{"input":"","expected_output":"1"}]}"#,
+            r#"{"language":"postgres","source_code":"select 1;","args":["x"],"tests":[{"input":"","expected_output":"1"}]}"#,
             400,
-            "args are not supported for sqlite",
+            "args are not supported for postgres",
         ),
         (
             r#"{"language":"cobol","source_code":"x","tests":[{"input":"","expected_output":""}]}"#,

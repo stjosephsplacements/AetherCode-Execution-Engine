@@ -139,15 +139,6 @@ const TEMPLATES: &[(u32, Template)] = &[
         ),
     ),
     (
-        20,
-        tpl(
-            "sqlite",
-            "CREATE TABLE t(x INTEGER);\nINSERT INTO t VALUES(1),(2),(3);\nSELECT SUM(x) FROM t;",
-            &[t("", "6\n")],
-            "accepted",
-        ),
-    ),
-    (
         30,
         tpl(
             "go",

@@ -87,19 +87,13 @@ async fn custom_checker_compiles_once_and_judges_by_exit_status() {
 
 #[tokio::test]
 async fn stdin_source_languages_cannot_be_checkers_or_interactors() {
-    // The fake echoes stdin; sqlite's self-test needs "hello", so answer it explicitly.
+    // No sandbox hook: the stdin-source check rejects the language before the
+    // sandbox is asked anything.
     let sb = Arc::new(FakeSandbox::default());
-    sb.set_hook(|c| {
-        (c.args[0] == "/usr/bin/sqlite3").then(|| {
-            let mut r = RunResult {
-                status: STATUS_ACCEPTED.into(),
-                ..RunResult::default()
-            };
-            r.files.insert("stdout".into(), "hello".into());
-            r
-        })
-    });
     let reg = common::registry(&sb).await;
+    // The SQL runner marks the servers available once it reaches them; nothing here
+    // does, and an unavailable language is rejected before the stdin check.
+    reg.set_external_availability("postgres", true);
     let cache = CompileCache::new(
         sb.clone() as Arc<dyn Sandbox>,
         Duration::from_secs(300),
@@ -107,11 +101,8 @@ async fn stdin_source_languages_cannot_be_checkers_or_interactors() {
         None,
     );
     let sbd: Arc<dyn Sandbox> = sb.clone();
-    // mysql and postgres are the languages left that read their source from stdin;
-    // sqlite, the old example here, is no longer a language at all, so looking it up
-    // failed with "unsupported checker language" before the stdin guard could run.
     for kind in ["checker", "interactor"] {
-        let err = prepare_program(&cache, &sbd, &reg, kind, "mysql", "SELECT 1;")
+        let err = prepare_program(&cache, &sbd, &reg, kind, "postgres", "SELECT 1;")
             .await
             .unwrap_err();
         assert!(err.to_string().contains("stdin"), "{err}");

@@ -213,7 +213,7 @@ components:
           description: |
             Command-line arguments passed to the program on every test, after the
             program's own arguments, as separate argv entries (never through a shell).
-            Up to 16 arguments, 4 KB in total. Not supported for `sqlite`.
+            Up to 16 arguments, 4 KB in total. Not supported for `mysql` or `postgres`.
           example: ["-n", "5"]
 
     ExecuteResponse:
