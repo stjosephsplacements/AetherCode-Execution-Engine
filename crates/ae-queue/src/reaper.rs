@@ -6,6 +6,9 @@ use tokio::task::JoinHandle;
 /// Go's `reapOrphans` ticker.
 pub const REAP_INTERVAL: Duration = Duration::from_secs(60);
 const DISPATCH_INTERVAL: Duration = Duration::from_secs(5);
+/// How soon a failed pass is retried. Short, because a failing reaper is a reaper not recovering
+/// anything, and the failures it sees are the ones that matter.
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 
 impl Queue {
     /// Re-enqueues submissions stuck in `queued` (untouched for 2 minutes, see
@@ -60,27 +63,50 @@ impl Queue {
         Ok(())
     }
 
-    /// Runs [`reap_orphans_once`] every 60s for the life of the task.
+    /// Runs [`reap_orphans_once`] every 60s for the life of the task, and retries after
+    /// [`RETRY_AFTER_FAILURE`] when the query fails.
+    ///
+    /// A failed pass used to wait a full minute for the next one, which is exactly wrong: the
+    /// reaper exists to recover work that the queue lost, and the queue is most likely to have
+    /// lost work when the database is unhealthy. In the load run, a Postgres restart left the
+    /// pool timing out for minutes, every reaper pass in that window failed, and the submissions
+    /// waiting to be re-enqueued were still waiting when the run gave up. A short retry keeps a
+    /// recovery mechanism recovering.
     ///
     /// [`reap_orphans_once`]: Queue::reap_orphans_once
     #[must_use]
     pub fn spawn_reaper(&self, db: Db) -> JoinHandle<()> {
         let q = self.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(REAP_INTERVAL);
-            tick.tick().await;
-            let mut dispatch = tokio::time::interval(DISPATCH_INTERVAL);
+            let mut reap_at = tokio::time::Instant::now() + REAP_INTERVAL;
+            let mut dispatch_at = tokio::time::Instant::now() + DISPATCH_INTERVAL;
             loop {
                 tokio::select! {
-                    _ = tick.tick() => {
-                        if let Err(e) = q.reap_orphans_once(&db).await {
-                            tracing::error!(err = %e, "orphan reaper: query failed");
-                        }
+                    _ = tokio::time::sleep_until(reap_at) => {
+                        reap_at = match q.reap_orphans_once(&db).await {
+                            Ok(_) => tokio::time::Instant::now() + REAP_INTERVAL,
+                            Err(e) => {
+                                tracing::error!(
+                                    err = %e,
+                                    retry_in = ?RETRY_AFTER_FAILURE,
+                                    "orphan reaper: query failed"
+                                );
+                                tokio::time::Instant::now() + RETRY_AFTER_FAILURE
+                            }
+                        };
                     }
-                    _ = dispatch.tick() => {
-                        if let Err(e) = q.dispatch_due(&db).await {
-                            tracing::error!(err = %e, "durable dispatch: query failed");
-                        }
+                    _ = tokio::time::sleep_until(dispatch_at) => {
+                        dispatch_at = match q.dispatch_due(&db).await {
+                            Ok(()) => tokio::time::Instant::now() + DISPATCH_INTERVAL,
+                            Err(e) => {
+                                tracing::error!(
+                                    err = %e,
+                                    retry_in = ?RETRY_AFTER_FAILURE,
+                                    "durable dispatch: query failed"
+                                );
+                                tokio::time::Instant::now() + RETRY_AFTER_FAILURE
+                            }
+                        };
                     }
                 }
             }

@@ -39,18 +39,50 @@ const STATEMENT_TIMEOUT: &str = "60s";
 /// Bound on waiting for a lock, so a contended advisory lock fails instead of hanging.
 const LOCK_TIMEOUT: &str = "30s";
 
+/// How long a pooled connection may live before it is replaced.
+///
+/// Postgres restarting kills every connection at once. A connection whose socket died is only
+/// discovered when it is used, and until then it is handed out and fails; recycling on a
+/// lifetime bound is what turns "the database restarted" into a bounded window of failures
+/// instead of one that lasts as long as the pool's own defaults (sqlx uses 30 minutes).
+const MAX_LIFETIME: Duration = Duration::from_secs(300);
+/// How long an idle connection is kept. Shorter than the lifetime so a pool that has been
+/// quiet for a while reconnects before it hands out a connection that died in the meantime.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
 async fn open(url: &str, min: usize, max: usize) -> Result<PgPool> {
     // Bounds are validated or constant, so the narrowing cannot truncate.
     #[allow(clippy::cast_possible_truncation)]
-    Ok(PgPoolOptions::new()
+    let pool = PgPoolOptions::new()
         .min_connections(min as u32)
         .max_connections(max as u32)
+        .max_lifetime(MAX_LIFETIME)
+        .idle_timeout(IDLE_TIMEOUT)
         .acquire_timeout(Duration::from_secs(10))
         .connect_with(PgConnectOptions::from_str(url)?.options([
             ("statement_timeout", STATEMENT_TIMEOUT),
             ("lock_timeout", LOCK_TIMEOUT),
         ]))
-        .await?)
+        .await?;
+    // A pool larger than the server allows is not a bigger pool, it is a queue of connect
+    // attempts that fail: every process adds its own, and the server's `max_connections`
+    // (100 by default) is the real ceiling. Say so once at boot rather than leaving it to be
+    // discovered as acquire timeouts under load.
+    if let Ok(server_max) = sqlx::query_scalar::<_, i32>("SHOW max_connections")
+        .fetch_one(&pool)
+        .await
+    {
+        if i64::try_from(max).unwrap_or(i64::MAX) >= i64::from(server_max) {
+            tracing::warn!(
+                pool_max_connections = max,
+                server_max_connections = server_max,
+                "AC_DB_MAX_CONNS is not smaller than the server's max_connections; every process \
+                 opens its own pool, so the server will refuse connections and callers will see \
+                 acquire timeouts"
+            );
+        }
+    }
+    Ok(pool)
 }
 
 impl Db {
