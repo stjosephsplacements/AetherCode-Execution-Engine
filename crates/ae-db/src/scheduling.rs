@@ -94,6 +94,10 @@ impl Db {
             .fetch_one(&mut *tx)
             .await?;
         if !acquired {
+            // Another claim holds the fleet lock. Release this transaction before returning:
+            // a dropped transaction rolls back asynchronously, and until that rollback lands
+            // the session keeps the advisory lock, so the next poll would refuse too.
+            tx.rollback().await?;
             return Ok(None);
         }
         // The empty key holds the fleet floor. An idle tier rejoins at that floor.
@@ -108,6 +112,10 @@ impl Db {
             .fetch_optional(&mut *tx)
             .await?
         else {
+            // Nothing dispatchable. Commit the read-only transaction so the advisory lock is
+            // released here rather than by a deferred rollback; otherwise an immediate next
+            // poll can see the lock still held and report no work for a row that is ready.
+            tx.commit().await?;
             return Ok(None);
         };
         let submission = Self::lease_scheduled_on(&mut tx, id, owner).await?;
