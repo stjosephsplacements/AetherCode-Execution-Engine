@@ -32,6 +32,11 @@ const JUDGE_SLACK: Duration = Duration::from_secs(30);
 /// Floor of the job timeout used for the go-judge client, so a short or zero `AC_JOB_TIMEOUT`
 /// never cuts a legitimate compile (up to 41 s) that the worker's own deadlines still allow.
 const JUDGE_MIN_JOB: Duration = Duration::from_secs(90);
+/// Shortest `AC_JUDGE_TOKEN` accepted. go-judge is started with the same value; an empty or
+/// trivial token on both sides leaves a privileged sandbox that runs arbitrary code open to
+/// anything that can reach its port.
+const MIN_JUDGE_TOKEN: usize = 16;
+
 /// The pre-warm command: present in every go-judge image, needs no toolchain.
 pub const PREWARM_ARGS: [&str; 3] = ["/usr/bin/test", "-x", "/usr/bin/test"];
 
@@ -204,6 +209,13 @@ pub async fn run(s: Settings) -> Result<(), String> {
         log_format = %cfg.log_format,
         "aethercode-exec starting"
     );
+    if cfg.judge_token.trim().len() < MIN_JUDGE_TOKEN {
+        return Err(format!(
+            "AC_JUDGE_TOKEN must be at least {MIN_JUDGE_TOKEN} characters: go-judge is \
+             started with the same value, and an unset token on both sides leaves the \
+             sandbox unauthenticated"
+        ));
+    }
     // `token`: the signal; stops startup, readiness and consumption. `http_stop`: closes
     // the listeners, only after the workers have drained.
     let token = CancellationToken::new();
