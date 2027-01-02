@@ -64,6 +64,11 @@ gateway_address() {
     docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$fixture-gateway"
 }
 
+# The header promises the caller gets the address; it has to be set here, after the gateway is
+# up, or a caller that trusts the promise fails on an unbound variable with the fixture already
+# built.
+address=$(gateway_address)
+
 # Stops a component and starts it again under the same name, on the same volume, so the engine
 # sees the connection drop and the service come back exactly as it would in an incident.
 restart_component() {
