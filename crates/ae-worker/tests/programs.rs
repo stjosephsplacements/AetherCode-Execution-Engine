@@ -107,8 +107,11 @@ async fn stdin_source_languages_cannot_be_checkers_or_interactors() {
         None,
     );
     let sbd: Arc<dyn Sandbox> = sb.clone();
+    // mysql and postgres are the languages left that read their source from stdin;
+    // sqlite, the old example here, is no longer a language at all, so looking it up
+    // failed with "unsupported checker language" before the stdin guard could run.
     for kind in ["checker", "interactor"] {
-        let err = prepare_program(&cache, &sbd, &reg, kind, "sqlite", "SELECT 1;")
+        let err = prepare_program(&cache, &sbd, &reg, kind, "mysql", "SELECT 1;")
             .await
             .unwrap_err();
         assert!(err.to_string().contains("stdin"), "{err}");
