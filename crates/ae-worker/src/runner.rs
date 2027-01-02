@@ -25,6 +25,10 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
+/// SIGPIPE, as the sandbox reports a signalled death: the interactor writing to a pipe
+/// the student's early exit already closed.
+const SIGPIPE: i32 = 13;
+
 /// Most commands sent in one sandbox call (Go: `maxBatchSize`).
 pub const MAX_BATCH: usize = 32;
 
@@ -136,10 +140,63 @@ fn internal_error(test_index: i32) -> TestResult {
     }
 }
 
-/// Per-test entries of the VERDICT event and webhook. `full` (or empty) carries
-/// the whole output plus 256-byte previews, `preview` only the previews, `none`
-/// no output text.
+/// Program output the VERDICT event may carry in total, across every test.
+///
+/// The event is written to the job's Redis log and to `execution_terminal_deliveries`, so
+/// it has to stay small: with 100 tests at the 8 MB stdout cap an uncapped `full` event is
+/// hundreds of megabytes in one Redis value and one database row. Output past this budget
+/// is cut and the test entry is flagged with `output_truncated`.
+pub const EVENT_OUTPUT_MAX_BYTES: usize = 8 << 20;
+
+/// Escaped size of `s` under the Go-compatible JSON formatter: `<`, `>`, `&`, U+2028 and
+/// U+2029 become six bytes, quotes and backslashes two, and the control characters follow
+/// JSON: `\b`, `\f`, `\n`, `\r` and `\t` have short escapes, every other control
+/// character is written as `\u00XX`, which is six bytes. Charging all controls two bytes
+/// let a test that prints 4 MiB of U+0001 fit an 8 MiB budget while its serialized form
+/// was three times that.
+fn escaped_len(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c {
+            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => 6,
+            '"' | '\\' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
+
+/// The longest prefix of `s` that fits in `budget`, charged against it. The flag says the
+/// value had to be cut, so the caller can mark it truncated.
+fn charge(s: &str, budget: &mut usize) -> (String, bool) {
+    if s.is_empty() {
+        return (String::new(), false);
+    }
+    if *budget == 0 {
+        return (String::new(), true);
+    }
+    let mut used = 0usize;
+    for (i, c) in s.char_indices() {
+        let w = escaped_len(&s[i..i + c.len_utf8()]);
+        if used + w > *budget {
+            *budget -= used;
+            return (s[..i].to_owned(), true);
+        }
+        used += w;
+    }
+    *budget -= used;
+    (s.to_owned(), false)
+}
+
+/// Per-test entries of the VERDICT event and webhook. `full` (also what an empty mode means,
+/// and what the platform relies on) carries the whole output plus 256-byte previews up to
+/// [`EVENT_OUTPUT_MAX_BYTES`], `preview` only the previews, `none` no output text at all.
+///
+/// Output past the budget is cut and the entry is flagged `output_truncated: true`. The
+/// verdict stays the one the comparison produced: truncation is a property of what the event
+/// could carry, not of what was compared, so it is a separate fact, never a verdict.
 pub fn verdict_results_for(results: &[TestResult], mode: &str) -> Vec<Value> {
+    let full = mode != "none" && mode != "preview";
+    let mut budget = EVENT_OUTPUT_MAX_BYTES;
     results
         .iter()
         .map(|r| {
@@ -164,9 +221,14 @@ pub fn verdict_results_for(results: &[TestResult], mode: &str) -> Vec<Value> {
                         truncate(&r.stderr_preview, 256).into(),
                     );
                 }
-                if mode != "none" && mode != "preview" {
-                    m.insert("stdout".into(), r.stdout_preview.clone().into());
-                    m.insert("stderr".into(), r.stderr_preview.clone().into());
+                if full {
+                    let (stdout, cut_out) = charge(&r.stdout_preview, &mut budget);
+                    let (stderr, cut_err) = charge(&r.stderr_preview, &mut budget);
+                    m.insert("stdout".into(), stdout.into());
+                    m.insert("stderr".into(), stderr.into());
+                    if cut_out || cut_err {
+                        m.insert("output_truncated".into(), true.into());
+                    }
                 }
             }
             e
@@ -301,7 +363,14 @@ async fn run_batch(spec: &RunSpec<'_>, from: usize, chunk: &[TestData]) -> Resul
                 "batch run (tests {from}-{to}): job deadline exceeded"
             ))
         })?
-        .map_err(|e| Error::Other(format!("batch run (tests {from}-{to}): {e}")))?;
+        .map_err(|e| {
+            let context = format!("batch run (tests {from}-{to}): {e}");
+            if e.is_transient() {
+                Error::Transient(context)
+            } else {
+                Error::Other(context)
+            }
+        })?;
     if out.len() != chunk.len() {
         return Err(Error::Other(format!(
             "batch run: expected {} results, got {}",
@@ -375,6 +444,33 @@ async fn run_interactive(
         };
         let (student, interactor) = (&rs[0], &rs[1]);
         let mut tr = base_result(student, idx);
+        // A status this engine does not map is the judge failing, and it used to arrive with an
+        // empty message: the verdict said internal_error and nothing said why. Name the status.
+        if matches!(
+            status_verdict(&student.status),
+            Some(Verdict::InternalError)
+        ) {
+            // The message is stored with the test result, and the public result object has no
+            // field for it, so a client sees internal_error and nothing else. Log it where an
+            // operator and the e2e harness can both read it.
+            tracing::warn!(
+                job_id = spec.job_id,
+                test = idx,
+                sandbox_status = %student.status,
+                exit_status = student.exit_status,
+                interactor_status = %interactor.status,
+                interactor_exit = interactor.exit_status,
+                "interactive sandbox status is not one this engine maps"
+            );
+            tr.message = truncate(
+                &format!(
+                    "sandbox status: {} (exit {})",
+                    student.status, student.exit_status
+                ),
+                512,
+            )
+            .to_owned();
+        }
         tr.verdict = match status_verdict(&student.status) {
             Some(v) => v,
             None if interactor.status == STATUS_ACCEPTED && interactor.exit_status == 0 => {
@@ -382,7 +478,30 @@ async fn run_interactive(
             }
             None => {
                 tr.stderr_preview = interactor.files.get("stderr").cloned().unwrap_or_default();
-                Verdict::WrongAnswer
+                // An interactor rejects an answer by exiting non-zero, which the sandbox
+                // reports as its own status. Dying on SIGPIPE is a rejection too: the
+                // student exited without reading its input, so the interactor was killed
+                // writing to the closed pipe (#198). Any other signal is the interactor
+                // crashing on its own, which is the judge failing, not the student.
+                if matches!(
+                    interactor.status.as_str(),
+                    STATUS_ACCEPTED | STATUS_NONZERO_EXIT
+                ) || (interactor.status == STATUS_SIGNALLED && interactor.exit_status == SIGPIPE)
+                {
+                    Verdict::WrongAnswer
+                } else {
+                    tracing::warn!(
+                        job_id = spec.job_id,
+                        test = idx,
+                        interactor_status = %interactor.status,
+                        interactor_exit = interactor.exit_status,
+                        "interactor failed"
+                    );
+                    tr.message =
+                        truncate(&format!("interactor failed: {}", interactor.status), 512)
+                            .to_owned();
+                    Verdict::InternalError
+                }
             }
         };
         results.push(tr);

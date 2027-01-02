@@ -24,7 +24,7 @@ A high-performance, multi-tenant code execution engine (Rust + Go dual stack aft
 2. **Pure Executor Architecture** — the engine never stores or owns problems, problem versions, or curriculum test cases. The caller always passes tests in the request body.
 3. **Commit Authorship** — always ensure commits are authored by the repository owner (`Shreesh <shreesh.exe22@gmail.com>`).
 4. **Branch Synchronization** — `development` and `production` must remain in sync with 0 lingering branches and 0 open PRs.
-5. **Code Quality & CI Audits** — all PRs must pass `lint`, `test`, `CodeQL`, `secrets-scan`, and race detector checks before squash-merging.
+5. **Code Quality & CI Audits** — all PRs must pass the four required checks before squash-merging: `test`, `lint`, `Target Branch Policy`, `Conventional PR Title`. `test` covers `go build`, `go test ./...` and the Rust workspace tests; `lint` covers `gofmt`, `go vet`, `golangci-lint`, `cargo fmt` and `cargo clippy -D warnings`. CodeQL, TruffleHog, `cargo deny`, osv-scanner, Trivy and the manifest lint run on every PR but are not merge gates.
 
 ---
 
@@ -72,4 +72,4 @@ docker compose --profile rust up --build engine-rs
 ## Deployment & Production
 
 - **Docker Compose**: `docker-compose.yml` runs Postgres 18, Redis 7, go-judge, and engine.
-- **Kubernetes**: `deploy/k8s/` contains Kustomize manifests including `aethercode-exec` Deployment, `go-judge` DaemonSet with mount config, and isolating NetworkPolicies.
+- **Kubernetes**: `deploy/k8s/` is the deploy path and renders the Rust engine (`aethercode-exec-rs-gateway` and `-worker` Deployments) on the shared `go-judge` DaemonSet, with isolating NetworkPolicies. The retired Go engine's objects are in `deploy/k8s-overlays/go-legacy/` for rollback only.

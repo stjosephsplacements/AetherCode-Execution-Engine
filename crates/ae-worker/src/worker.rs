@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-const HEARTBEAT: Duration = Duration::from_secs(30);
+const HEARTBEAT: Duration = Duration::from_secs(15);
 const PANIC_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_STDERR_BYTES: usize = 4096;
 /// Streams the queue reads from (submit, run, bulk); the channel holds at least one per stream.
@@ -34,9 +34,9 @@ const MIN_CHANNEL: usize = 3;
 
 #[derive(Debug, Clone)]
 pub struct WorkerOptions {
-    /// Minimum time a job may take (`AC_JOB_TIMEOUT`); raised to the job's
-    /// worst-case budget for large test sets.
+    /// Upper bound for one execution attempt (`AC_JOB_TIMEOUT`).
     pub job_timeout: Duration,
+    pub fair_queue: bool,
     /// Jobs processed at once; also the delivery channel capacity (at least one per stream).
     pub max_inflight: usize,
     /// How long shutdown waits for in-flight jobs.
@@ -57,6 +57,7 @@ impl WorkerOptions {
     pub fn from_config(cfg: &Config) -> Self {
         Self {
             job_timeout: cfg.job_timeout,
+            fair_queue: cfg.fair_queue_max_units > 0,
             max_inflight: (cfg.effective_workers() * 2).max(MIN_CHANNEL),
             shutdown_grace: Duration::from_secs(120),
             budget: Scheduler::budget_for(cfg),
@@ -77,6 +78,41 @@ struct Inner {
     cache: CompileCache,
     scheduler: Scheduler,
     opts: WorkerOptions,
+}
+
+/// How many times a terminal write is retried, and how long to wait between attempts.
+///
+/// The verdict and the results exist only in this process until the row is written. A write that
+/// fails because the database is briefly unavailable therefore must not be logged and dropped:
+/// the row stays `running`, the lease expires, and the recovery path marks it failed with
+/// "execution lease expired before recovery", throwing away a result that was already computed.
+/// That is a lost submission with a correct answer behind it, which is the worst kind.
+const TERMINAL_WRITE_ATTEMPTS: u32 = 8;
+const TERMINAL_WRITE_BACKOFF: Duration = Duration::from_millis(500);
+
+async fn retry_terminal_write<F, Fut, T>(mut write: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut attempt = 1;
+    loop {
+        match write().await {
+            Ok(value) => return Ok(value),
+            Err(e) if attempt >= TERMINAL_WRITE_ATTEMPTS => return Err(e),
+            Err(e) => {
+                let wait = TERMINAL_WRITE_BACKOFF * attempt;
+                tracing::warn!(
+                    attempt,
+                    retry_in = ?wait,
+                    error = %e,
+                    "terminal write failed; retrying"
+                );
+                tokio::time::sleep(wait).await;
+                attempt += 1;
+            }
+        }
+    }
 }
 
 /// Cheap to clone; clones share the cache and the scheduler.
@@ -151,17 +187,48 @@ impl Worker {
                     Err(_) => break,
                 },
             };
-            let d = tokio::select! {
-                () = shutdown.cancelled() => break,
-                d = rx.recv() => match d {
-                    Some(d) => d,
-                    None => break,
-                },
+            // A database claim is not cancellation-safe. Complete the transaction
+            // before racing the legacy stream read against the next poll.
+            let (delivery, scheduled) = loop {
+                if let Ok(d) = rx.try_recv() {
+                    break (Some(d), None);
+                }
+                if shutdown.is_cancelled() {
+                    break (None, None);
+                }
+                if self.inner.opts.fair_queue {
+                    let owner = ae_core::requestid::new_request_id();
+                    match self.inner.store.claim_scheduled(&owner).await {
+                        Ok(Some(sub)) => break (None, Some((sub, owner))),
+                        Ok(None) => (),
+                        Err(error) => tracing::warn!(%error, "durable scheduler claim failed"),
+                    }
+                }
+                tokio::select! {
+                    () = shutdown.cancelled() => break (None, None),
+                    d = rx.recv() => break (d, None),
+                    () = tokio::time::sleep(Duration::from_millis(200)), if self.inner.opts.fair_queue => (),
+                }
+            };
+            let job_id = match (&delivery, &scheduled) {
+                (Some(d), _) => d.job_id.clone(),
+                (_, Some((sub, _))) => sub.id.clone(),
+                _ => break,
             };
             let w = self.clone();
             jobs.spawn(async move {
-                let job_id = d.job_id.clone();
-                match AssertUnwindSafe(w.process(d)).catch_unwind().await {
+                let run = async {
+                    if let Some((sub, owner)) = scheduled {
+                        let started = Instant::now();
+                        let spec = w.inner.bus.get_tests(&sub.id).await;
+                        w.process_attempt(&owner, started, spec, sub).await
+                    } else if let Some(d) = delivery {
+                        w.process(d).await
+                    } else {
+                        Ok(())
+                    }
+                };
+                match AssertUnwindSafe(run).catch_unwind().await {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => tracing::error!(job_id, error = %e, "queue: handler error"),
                     Err(_) => {
@@ -210,39 +277,59 @@ impl Worker {
     pub async fn process(&self, d: Delivery) -> Result<()> {
         let id = d.job_id.as_str();
         let started = Instant::now();
-        // Test data (Redis) and the claim (Postgres) are independent; overlap them.
-        let (spec, claim) = tokio::join!(self.inner.bus.get_tests(id), self.claim(id));
-        let traceparent = spec.as_ref().map_or("", |s| s.set.traceparent.as_str());
-        let span = job_span(id, traceparent);
-        self.handle(id, started, spec, claim)
-            .instrument(span)
-            .await?;
+        let owner = ae_core::requestid::new_request_id();
+        let (spec, claim) = tokio::join!(
+            self.inner.bus.get_tests(id),
+            self.inner.store.claim(id, &owner),
+        );
+        let Some(sub) = claim? else {
+            return self.inner.bus.ack(&d).await;
+        };
+        self.process_attempt(&owner, started, spec, sub).await?;
         self.inner.bus.ack(&d).await
+    }
+
+    async fn process_attempt(
+        &self,
+        owner: &str,
+        started: Instant,
+        spec: Result<ae_queue::JobSpec>,
+        sub: ae_core::model::Submission,
+    ) -> Result<()> {
+        let id = sub.id.clone();
+        let traceparent = spec.as_ref().map_or("", |s| s.set.traceparent.as_str());
+        let span = job_span(&id, traceparent);
+        let lost = CancellationToken::new();
+        let _heartbeat = self.heartbeat(&id, owner, lost.clone());
+        tokio::select! {
+            biased;
+            result = self.handle(&id, owner, started, spec, sub).instrument(span) => result,
+            () = lost.cancelled() => Err(Error::Other("execution lease lost".into())),
+        }
     }
 
     async fn handle(
         &self,
         id: &str,
+        owner: &str,
         started: Instant,
         spec: Result<ae_queue::JobSpec>,
-        claim: Result<Option<ae_core::model::Submission>>,
+        sub: ae_core::model::Submission,
     ) -> Result<()> {
         let inner = &*self.inner;
         let obs = &inner.opts.observer;
-        let Some(sub) = claim? else {
-            return Ok(());
-        };
         obs.stage("claim", started.elapsed());
         let _active = Active::new(obs);
         let lang_id = sub.language.as_str();
-        let _heartbeat = self.heartbeat(id);
 
         let spec = match spec {
             Ok(s) => s,
+            Err(e @ Error::Db(_)) => return Err(e),
             Err(e) => {
                 return self
                     .fail(
                         id,
+                        owner,
                         lang_id,
                         started,
                         Verdict::InternalError,
@@ -255,6 +342,7 @@ impl Worker {
             return self
                 .fail(
                     id,
+                    owner,
                     lang_id,
                     started,
                     Verdict::InternalError,
@@ -265,11 +353,11 @@ impl Worker {
         let Some(lang) = inner.registry.get(&sub.language).cloned() else {
             return if inner.registry.languages().get(&sub.language).is_some() {
                 let msg = format!("language unavailable: {}", sub.language);
-                self.fail(id, lang_id, started, Verdict::CompilationError, &msg)
+                self.fail(id, owner, lang_id, started, Verdict::CompilationError, &msg)
                     .await
             } else {
                 let msg = format!("unknown language: {}", sub.language);
-                self.fail(id, lang_id, started, Verdict::InternalError, &msg)
+                self.fail(id, owner, lang_id, started, Verdict::InternalError, &msg)
                     .await
             };
         };
@@ -282,19 +370,38 @@ impl Worker {
             args: spec.limits.args.clone(),
         };
 
-        let _permit = inner
-            .scheduler
-            .acquire(job_cost(&lang, &limits, set.tests.len()))
-            .await;
         let programs = !set.checker_code.is_empty() || !set.interactor_code.is_empty();
         let budget =
-            job_budget(&lang, &limits, set.tests.len(), programs).max(inner.opts.job_timeout);
-        let deadline = Instant::now() + budget;
+            job_budget(&lang, &limits, set.tests.len(), programs).min(inner.opts.job_timeout);
+        let deadline = started + budget;
+        let Ok(_permit) = tokio::time::timeout_at(
+            deadline,
+            inner
+                .scheduler
+                .acquire(job_cost(&lang, &limits, set.tests.len())),
+        )
+        .await
+        else {
+            return self
+                .fail(
+                    id,
+                    owner,
+                    lang_id,
+                    started,
+                    Verdict::InternalError,
+                    "job deadline exceeded waiting for worker capacity",
+                )
+                .await;
+        };
 
         let mut binary: Option<CachedFile> = None;
         let mut compile_key: Option<CacheKey> = None;
         if lang.is_compiled() {
-            if !inner.store.set_status(id, Status::Compiling).await? {
+            if !inner
+                .store
+                .set_attempt_status(id, owner, Status::Compiling)
+                .await?
+            {
                 tracing::info!(job_id = id, "submission became terminal before compile");
                 return Ok(());
             }
@@ -337,28 +444,48 @@ impl Worker {
                 }
                 Err(Error::Compile(stderr)) => {
                     return self
-                        .fail(id, lang_id, started, Verdict::CompilationError, &stderr)
+                        .fail(
+                            id,
+                            owner,
+                            lang_id,
+                            started,
+                            Verdict::CompilationError,
+                            &stderr,
+                        )
                         .await;
                 }
                 Err(e) => {
-                    return self
-                        .fail(id, lang_id, started, Verdict::InternalError, &e.to_string())
-                        .await;
+                    // A sandbox 5xx or transport error during compile is the same outage as
+                    // one during a run; it retries under the same budget instead of failing
+                    // a valid submission terminally. retry_or_fail records a terminal error
+                    // for anything that is not transient.
+                    return self.retry_or_fail(id, owner, lang_id, started, &e).await;
                 }
             }
-            if !inner.store.set_status(id, Status::Running).await? {
+            if !inner
+                .store
+                .set_attempt_status(id, owner, Status::Running)
+                .await?
+            {
                 tracing::info!(job_id = id, "submission became terminal before test run");
                 return Ok(());
             }
         }
         self.publish(id, EventType::Running, None).await;
 
-        let is_sql_dialect = matches!(lang.id.as_str(), "postgres" | "mysql" | "sqlite");
+        let is_sql_dialect = matches!(lang.id.as_str(), "postgres" | "mysql");
         if is_sql_dialect {
             let mode = crate::sql_policy::SqlMode::from_compiler_flags(&set.compiler_flags);
             if let Err(reason) = crate::sql_policy::validate_sql(&lang.id, &sub.source_code, mode) {
                 return self
-                    .fail(id, lang_id, started, Verdict::CompilationError, &reason)
+                    .fail(
+                        id,
+                        owner,
+                        lang_id,
+                        started,
+                        Verdict::CompilationError,
+                        &reason,
+                    )
                     .await;
             }
         }
@@ -382,7 +509,9 @@ impl Worker {
         }
 
         let run_start = Instant::now();
-        let outcome = if matches!(lang.id.as_str(), "postgres" | "mysql") {
+        let sql_statement_limit = matches!(lang_id, "postgres" | "mysql")
+            .then(|| crate::sql_runner::sql_statement_limit(limits.cpu));
+        let outcome = if let Some(statement_limit) = sql_statement_limit {
             let mode = crate::sql_policy::SqlMode::from_compiler_flags(&set.compiler_flags);
             match crate::sql_runner::run_sql_tests(
                 inner.bus.clone(),
@@ -392,6 +521,7 @@ impl Worker {
                 mode,
                 set.tests.clone(),
                 spec.checker,
+                statement_limit,
                 deadline,
             )
             .await
@@ -401,6 +531,7 @@ impl Worker {
                     return self
                         .fail(
                             id,
+                            owner,
                             lang_id,
                             started,
                             Verdict::InternalError,
@@ -462,45 +593,30 @@ impl Worker {
                                 Ok(o) => o,
                                 Err(e2) => {
                                     return self
-                                        .fail(
-                                            id,
-                                            lang_id,
-                                            started,
-                                            Verdict::InternalError,
-                                            &format!("batch run: {e2}"),
-                                        )
+                                        .retry_or_fail(id, owner, lang_id, started, &e2)
                                         .await;
                                 }
                             }
                         }
                         Err(Error::Compile(stderr)) => {
                             return self
-                                .fail(id, lang_id, started, Verdict::CompilationError, &stderr)
+                                .fail(
+                                    id,
+                                    owner,
+                                    lang_id,
+                                    started,
+                                    Verdict::CompilationError,
+                                    &stderr,
+                                )
                                 .await;
                         }
                         Err(e2) => {
-                            return self
-                                .fail(
-                                    id,
-                                    lang_id,
-                                    started,
-                                    Verdict::InternalError,
-                                    &e2.to_string(),
-                                )
-                                .await;
+                            return self.retry_or_fail(id, owner, lang_id, started, &e2).await;
                         }
                     }
                 }
                 Err(e) => {
-                    return self
-                        .fail(
-                            id,
-                            lang_id,
-                            started,
-                            Verdict::InternalError,
-                            &format!("batch run: {e}"),
-                        )
-                        .await;
+                    return self.retry_or_fail(id, owner, lang_id, started, &e).await;
                 }
             }
         };
@@ -508,52 +624,58 @@ impl Worker {
         drop(binary);
 
         let results = &outcome.results;
-        let persist_start = Instant::now();
-        let persisted = inner
-            .store
-            .finish_with_results(id, outcome.verdict, results)
-            .await?;
-        obs.stage("persist", persist_start.elapsed());
-        if !persisted {
-            tracing::warn!(
-                job_id = id,
-                "duplicate execution detected, verdict already persisted"
-            );
-            return Ok(());
-        }
+        // A test whose output was cut is flagged in the event with `output_truncated` and
+        // keeps the verdict the comparison produced: truncation is a property of what we
+        // could carry, not of what was compared, so it never becomes a verdict.
+        let event_results = verdict_results_for(results, &set.output_mode);
         let passed = results
             .iter()
             .filter(|r| r.verdict == Verdict::Accepted)
             .count();
         let cpu: i64 = results.iter().map(|r| r.cpu_time_ns).sum();
         let peak = results.iter().map(|r| r.memory_bytes).max().unwrap_or(0);
-        let event_results = verdict_results_for(results, &set.output_mode);
-        let (applied_cpu, applied_mem) = lang.effective(&limits);
+        let verdict = outcome.verdict;
+        let mut data = json!({
+            "verdict": verdict,
+            "tests_passed": passed,
+            "test_count": results.len(),
+            "cpu_time_ns": cpu,
+            "memory_bytes": peak,
+            "results": event_results,
+        });
+        if let Some(statement_limit) = sql_statement_limit {
+            data["applied_sql_statement_limit_ms"] = json!(statement_limit.as_millis());
+        } else {
+            let (applied_cpu, applied_mem) = lang.effective(&limits);
+            data["applied_cpu_limit_ns"] = json!(applied_cpu);
+            data["applied_memory_limit_bytes"] = json!(applied_mem);
+        }
+        let event = Event::new(id, EventType::Verdict, Some(data));
+        let persist_start = Instant::now();
+        let persisted = retry_terminal_write(|| {
+            inner
+                .store
+                .finish_attempt(id, owner, verdict, results, &event)
+        })
+        .await?;
+        obs.stage("persist", persist_start.elapsed());
+        if !persisted {
+            tracing::warn!(job_id = id, "verdict write rejected by execution fence");
+            return Ok(());
+        }
         let publish_start = Instant::now();
-        self.publish(
-            id,
-            EventType::Verdict,
-            Some(json!({
-                "verdict": outcome.verdict,
-                "tests_passed": passed,
-                "test_count": results.len(),
-                "cpu_time_ns": cpu,
-                "memory_bytes": peak,
-                "applied_cpu_limit_ns": applied_cpu,
-                "applied_memory_limit_bytes": applied_mem,
-                "results": event_results,
-            })),
-        )
-        .await;
+        if let Err(error) = inner.bus.publish(&event).await {
+            tracing::warn!(job_id = id, %error, "failed to publish verdict");
+        }
         obs.stage("publish", publish_start.elapsed());
-        obs.job_finished(lang_id, outcome.verdict, started.elapsed());
+        obs.job_finished(lang_id, verdict, started.elapsed());
 
         if !set.callback_url.is_empty() && inner.store.webhooks_enabled() {
             match inner.store.mark_webhook_delivered(id).await {
                 Ok(true) => {
                     let payload = WebhookPayload {
                         submission_id: id.to_owned(),
-                        verdict: verdict_name(outcome.verdict),
+                        verdict: verdict_name(verdict),
                         tests_passed: i64::try_from(passed).unwrap_or(i64::MAX),
                         test_count: i64::try_from(results.len()).unwrap_or(i64::MAX),
                         cpu_time_ns: cpu,
@@ -668,35 +790,21 @@ impl Worker {
             .map_err(|_| Error::Other(format!("{kind} setup exceeded the job deadline")))?
     }
 
-    /// Loads the submission and moves it to running so the orphan reaper leaves it
-    /// alone. `None` when it is already finished.
-    async fn claim(&self, id: &str) -> Result<Option<ae_core::model::Submission>> {
-        let store = &self.inner.store;
-        let sub = store
-            .get_submission(id)
-            .await?
-            .ok_or_else(|| Error::Other(format!("worker: submission {id} not found")))?;
-        if matches!(sub.status, Status::Completed | Status::Failed) {
-            tracing::info!(job_id = id, status = ?sub.status, "skipping already-finished submission");
-            return Ok(None);
-        }
-        if !store.set_status(id, Status::Running).await? {
-            tracing::info!(job_id = id, "submission became terminal before claim");
-            return Ok(None);
-        }
-        Ok(Some(sub))
-    }
-
-    /// Bumps `updated_at` every 30 s while the job runs.
-    fn heartbeat(&self, id: &str) -> AbortOnDrop<()> {
-        let (store, id) = (self.inner.store.clone(), id.to_owned());
+    /// Renews the execution lease until the job ends or the store rejects the attempt.
+    fn heartbeat(&self, id: &str, owner: &str, lost: CancellationToken) -> AbortOnDrop<()> {
+        let (store, id, owner) = (self.inner.store.clone(), id.to_owned(), owner.to_owned());
         AbortOnDrop(tokio::spawn(async move {
             let mut tick = tokio::time::interval(HEARTBEAT);
             tick.tick().await;
             loop {
                 tick.tick().await;
-                if let Err(e) = store.touch(&id).await {
-                    tracing::warn!(job_id = id, error = %e, "heartbeat failed");
+                if !matches!(
+                    tokio::time::timeout(HEARTBEAT, store.renew_attempt(&id, &owner)).await,
+                    Ok(Ok(true))
+                ) {
+                    tracing::warn!(job_id = id, "execution lease could not be renewed");
+                    lost.cancel();
+                    return;
                 }
             }
         }))
@@ -708,20 +816,64 @@ impl Worker {
         }
     }
 
+    /// A transient sandbox failure releases the attempt so it is retried (bounded by the
+    /// attempt budget in `release_execution`); anything else records a terminal error.
+    async fn retry_or_fail(
+        &self,
+        id: &str,
+        owner: &str,
+        language: &str,
+        started: Instant,
+        error: &Error,
+    ) -> Result<()> {
+        if error.is_transient() {
+            match self.inner.store.release_attempt(id, owner).await {
+                Ok(true) => {
+                    tracing::warn!(
+                        job_id = id,
+                        error = %error,
+                        "transient sandbox failure; released the attempt for retry"
+                    );
+                    // Unacked on purpose: the reclaimer or the durable dispatcher hands the
+                    // job to a worker again.
+                    return Err(Error::Transient(error.to_string()));
+                }
+                Ok(false) => tracing::warn!(
+                    job_id = id,
+                    error = %error,
+                    "transient sandbox failure but the attempt can no longer be retried"
+                ),
+                Err(release) => tracing::warn!(
+                    job_id = id,
+                    error = %error,
+                    %release,
+                    "transient sandbox failure and the release failed"
+                ),
+            }
+        }
+        self.fail(
+            id,
+            owner,
+            language,
+            started,
+            Verdict::InternalError,
+            &error.to_string(),
+        )
+        .await
+    }
+
     /// Records a failed job and, when this call recorded it, publishes its VERDICT.
     async fn fail(
         &self,
         id: &str,
+        owner: &str,
         language: &str,
         started: Instant,
         verdict: Verdict,
         stderr: &str,
     ) -> Result<()> {
         let stderr = truncate(stderr, MAX_STDERR_BYTES);
-        if !self
-            .inner
-            .store
-            .fail_submission(id, verdict, stderr)
+        if !retry_terminal_write(|| self.inner.store.fail_attempt(id, owner, verdict, stderr))
             .await?
         {
             tracing::warn!(

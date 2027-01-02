@@ -57,6 +57,16 @@ func TestJudgeOutputNormalizesCarriageReturns(t *testing.T) {
 	if JudgeOutput("exact", "1\n2\n", "1\r\n2\r\n") != model.VerdictAccepted {
 		t.Fatal("CRLF output should match LF expected")
 	}
+	// "none" is not a comparison: the caller grades outside the engine, so anything that
+	// ran cleanly is accepted, and the Go engine must agree with the Rust engine that
+	// emits it.
+	if JudgeOutput("none", "expected", "completely different") != model.VerdictAccepted {
+		t.Fatal("checker none must accept a clean run whatever the output")
+	}
+	if JudgeOutput(model.CheckerNone, "", "anything") != model.VerdictAccepted {
+		t.Fatal("checker none must accept a clean run with no expected output")
+	}
+
 	if JudgeOutput("exact", "1\n2", "1\r2") != model.VerdictAccepted {
 		t.Fatal("lone CR should count as a line break")
 	}

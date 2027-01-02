@@ -394,7 +394,7 @@ func TestHandleGetSubmission_NotFound(t *testing.T) {
 	judgeSrv := fakeJudgeServer(t, "1.13.0")
 	judge := sandbox.NewClient(judgeSrv.URL, "test-token")
 	_, rdb := newTestRedis(t)
-	pool := newUnreachablePGPool(t)
+	pool := newFakePGPool(t)
 
 	submitStream := queue.NewStream(rdb, "ac:submissions:submit", "workers")
 	runStream := queue.NewStream(rdb, "ac:submissions:run", "workers")
@@ -656,9 +656,9 @@ func TestHandleExecute_RejectsInvalidRunControls(t *testing.T) {
 		{"unknown output mode",
 			`{"language":"c","source_code":"int main(){}","output":"everything","tests":[{"input":"","expected_output":""}]}`,
 			"output must be one of: full, preview, none"},
-		{"args for sqlite",
-			`{"language":"sqlite","source_code":"select 1;","args":["x"],"tests":[{"input":"","expected_output":"1"}]}`,
-			"args are not supported for sqlite"},
+		{"args for a SQL language",
+			`{"language":"mysql","source_code":"select 1;","args":["x"],"tests":[{"input":"","expected_output":"1"}]}`,
+			"args are not supported for mysql"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -680,7 +680,10 @@ func TestLanguageAvailability(t *testing.T) {
 		results := make([]sandbox.Result, len(req.Cmd))
 		for i, cmd := range req.Cmd {
 			results[i] = sandbox.Result{Status: sandbox.StatusAccepted}
-			if cmd.Args[2] == "/usr/bin/rustc" {
+			// The probe is `/usr/bin/test -x <binary>`, so the binary is the third
+			// argument: matching Args[0] would never fire and the test would fail with
+			// Go still available.
+			if len(cmd.Args) > 2 && cmd.Args[2] == "/usr/bin/go" {
 				results[i] = sandbox.Result{Status: sandbox.StatusNonzeroExit, ExitStatus: 1}
 			}
 		}
@@ -690,17 +693,17 @@ func TestLanguageAvailability(t *testing.T) {
 	_, rdb := newTestRedis(t)
 	h := NewHandler(nil, queue.NewStream(rdb, "ac:submissions:submit", "workers"), queue.NewStream(rdb, "ac:submissions:run", "workers"), queue.NewPubSub(rdb), sandbox.NewClient(judgeSrv.URL, "t"), rdb, nil, nil, 5000, 8, nil)
 
-	if !h.languageAvailable("rust") {
-		t.Fatal("rust must be accepted before the first probe")
+	if !h.languageAvailable("go") {
+		t.Fatal("go must be accepted before the first probe")
 	}
 	if err := h.ProbeLanguages(context.Background()); err != nil {
 		t.Fatalf("ProbeLanguages: %v", err)
 	}
-	if h.languageAvailable("rust") || !h.languageAvailable("python") {
-		t.Fatalf("rust = %v, python = %v, want rust unavailable and python available", h.languageAvailable("rust"), h.languageAvailable("python"))
+	if h.languageAvailable("go") || !h.languageAvailable("python") {
+		t.Fatalf("go = %v, python = %v, want go unavailable and python available", h.languageAvailable("go"), h.languageAvailable("python"))
 	}
-	assertExecuteError(t, postExecute(h, `{"language":"rust","source_code":"fn main(){}","tests":[{"input":"","expected_output":""}]}`),
-		http.StatusBadRequest, "language rust is not installed on this engine")
+	assertExecuteError(t, postExecute(h, `{"language":"go","source_code":"package main\nfunc main() {}","tests":[{"input":"","expected_output":""}]}`),
+		http.StatusBadRequest, "language go is not installed on this engine")
 
 	rec := httptest.NewRecorder()
 	h.HandleLanguages(rec, httptest.NewRequest(http.MethodGet, "/api/v1/languages", nil))
@@ -712,8 +715,8 @@ func TestLanguageAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, l := range listed {
-		if l.ID == "rust" && l.Available {
-			t.Error("GET /languages reports rust available")
+		if l.ID == "go" && l.Available {
+			t.Error("GET /languages reports go available")
 		}
 		if l.ID == "python" && !l.Available {
 			t.Error("GET /languages reports python unavailable")

@@ -15,7 +15,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-aethercode_exec}
     command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=512MB"]
     volumes:
-      - db-rs-data:/var/lib/postgresql/data
+      - db-rs-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-aethercode} -d $${POSTGRES_DB:-aethercode_exec}"]
       interval: 3s
@@ -25,7 +25,9 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "1gb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "1gb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-rs-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -76,11 +78,16 @@ services:
       AC_JUDGE_URL: "http://go-judge:5050"
       AC_JUDGE_TOKEN: "${AC_JUDGE_TOKEN}"
       AC_AUTH_ENABLED: "${AC_AUTH_ENABLED:-false}"
-      AC_ALLOW_UNAUTH: "${AC_ALLOW_UNAUTH:-true}"
+      AC_ALLOW_UNAUTH: "${AC_ALLOW_UNAUTH:-false}"
+      AC_API_KEY: "${AC_API_KEY:-}"
+      AC_OIDC_ISSUER: "${AC_OIDC_ISSUER:-https://sso.example.com}"
+      AC_OIDC_JWKS_URL: "${AC_OIDC_JWKS_URL:-http://127.0.0.1:8087/oauth/v2/keys}"
+      AC_OIDC_AUDIENCE: "${AC_OIDC_AUDIENCE:-}"
+      AC_DATABASE_APP_URL: "${AC_DATABASE_APP_URL:-}"
       AC_JWT_SECRET: "${AC_JWT_SECRET:-}"
       AC_LOG_FORMAT: "json"
     ports:
-      - "5100:5100"
+      - "${AC_GATEWAY_BIND_IP:-127.0.0.1}:5100:5100"
       - "127.0.0.1:6060:6060"
     depends_on:
       db:
@@ -113,4 +120,5 @@ services:
 
 volumes:
   db-rs-data:
+  redis-rs-data:
   gojudge-rs-data:

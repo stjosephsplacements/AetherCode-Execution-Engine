@@ -53,10 +53,44 @@ spec:
             - configMapRef:
                 name: aethercode-exec-rs-config
             - secretRef:
-                name: aethercode-exec-secrets
+                name: aethercode-exec-sql-health
+                optional: true
           env:
             - {name: AC_GATEWAY_ADDR, value: "0.0.0.0:5100"}
             - {name: AC_AUTH_ENABLED, value: "true"}
+            - name: AC_REDIS_ADDR
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_REDIS_ADDR, optional: true}
+            - name: AC_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_REDIS_PASSWORD, optional: true}
+            - name: AC_JUDGE_URL
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_JUDGE_URL, optional: true}
+            - name: AC_JUDGE_TOKEN
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_JUDGE_TOKEN}
+            - name: AC_OIDC_ISSUER
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_OIDC_ISSUER}
+            - name: AC_OIDC_JWKS_URL
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_OIDC_JWKS_URL}
+            - name: AC_OIDC_AUDIENCE
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_OIDC_AUDIENCE}
+            - name: AC_API_KEY
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_API_KEY, optional: true}
+            - name: AC_WEBHOOK_MASTER_KEY
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_WEBHOOK_MASTER_KEY}
+            - name: AC_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-gateway-db, key: AC_DATABASE_URL}
+            - name: AC_DATABASE_APP_URL
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-gateway-db, key: AC_DATABASE_APP_URL}
           resources:
             requests: {cpu: "500m", memory: "256Mi"}
             limits: {cpu: "2000m", memory: "1Gi"}

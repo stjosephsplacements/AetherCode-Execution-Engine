@@ -4,7 +4,7 @@
   <img src="docs/assets/AetherCode.png" alt="AetherCode Execution Engine" width="100%">
 </p>
 
-An enterprise-grade, high-throughput, on-premise distributed code execution and evaluation engine (**Rust + Go** dual stack after the Pure-Go migration). AetherCode ingests untrusted code submissions over HTTP, safely runs them inside hardware-isolated Linux kernel sandboxes (cgroups v2, seccomp-bpf, network namespaces, and tmpfs overlays), and streams real-time execution lifecycle events and test verdicts back to clients via Server-Sent Events (SSE).
+An enterprise-grade, high-throughput, on-premise distributed code execution and evaluation engine (**Rust + Go** dual stack after the Pure-Go migration). AetherCode ingests untrusted code submissions over HTTP, safely runs them inside Linux process sandboxes (cgroups v2, seccomp-bpf, network namespaces, and tmpfs overlays), and streams real-time execution lifecycle events and test verdicts back to clients via Server-Sent Events (SSE).
 
 Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the production engine. Go (`cmd/`, `internal/`, `Dockerfile`) is the earlier engine, no longer released — same HTTP API, Redis stream layout, Postgres migrations, and Prometheus metric names.
 
@@ -85,7 +85,7 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the production engine. Go 
 - **Multi-Tenant Isolation and Sandbox Boundary:** Submissions execute within secure, unprivileged containers backed by `go-judge`. Every execution is bounded by Linux cgroups v2 (CPU time, memory quotas, swap isolation), PID limits, wall-clock watchdog timers, read-only root filesystems, and syscall filters.
 - **Real-Time Streaming Lifecycle via SSE:** Clients receive immediate feedback across state changes (`QUEUED`, `COMPILING`, `RUNNING`, `TEST_RESULT`, `VERDICT`) over an efficient HTTP Server-Sent Events channel with automatic reconnect resilience and replay buffers.
 - **Zero-Allocation & SIMD Output Evaluation:** Output evaluation (`exact`, `token`, `float`) runs through an in-place whitespace scanner with zero heap allocations (`0 B/op`) and SIMD-accelerated fast paths (`33.19 ns` `judge_exact`, `116.96 ns` `judge_token`).
-- **Rust Hot-Path Architecture (`engine-rs`):** Global `mimalloc` allocator, full `[profile.release]` LTO, `TCP_NODELAY` (`ListenerExt::tap_io`), zero-clone Redis `HSET` enqueueing, and parallel `tokio::join!` rate/admission checks for sub-millisecond ingest at 20,000+ concurrency.
+- **Rust Hot-Path Architecture (`engine-rs`):** Global `mimalloc` allocator, full `[profile.release]` LTO, `TCP_NODELAY` (`ListenerExt::tap_io`), bounded HTTP intake and durable PostgreSQL acceptance before Redis notification.
 - **Interactive Problems Support:** Full bidirectional inter-process communication (`pipeMapping`) connects student solutions with reactive interactor binaries live in the sandbox.
 - **Multi-File Projects & Whitelisted Compiler Flags:** Supports multi-file project archives with strict path traversal validation and fine-grained compiler optimization flags (`-O3`, `-std=c++20`).
 - **Custom Interactive Checkers:** Supports special judges and `testlib.h`-style checkers in C++, Python, or Go with SHA-256 binary caching.
@@ -94,8 +94,8 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the production engine. Go 
 - **Dead-Letter Queue (DLQ) Stream Routing:** Failed submissions exceeding maximum retry thresholds are automatically extracted by background reclaimers and deposited into a dedicated `ac:dlq:poison` Redis stream for forensic inspection.
 - **Compilation Artifact Caching:** Compiled binaries (C, C++, Go, Java) are deduplicated by cryptographic SHA-256 hashes and cached across worker nodes, eliminating redundant compile cycles and reducing p95 latency by up to 1,200 ms.
 - **TCP Socket Optimization & SSE Batch Flushing:** Sandbox HTTP transports and SSE client sockets enforce `TCP_NODELAY` to bypass Nagle packet buffering delays, paired with micro-batched event flushes to streamline real-time test event delivery.
-- **3-Tier Weighted Fair Queuing (WFQ):** Redis 7 Streams utilize a weighted consumer model (`ac:submissions:run`, `ac:submissions:submit`, and `ac:submissions:bulk`) preventing background batch workloads from starving interactive user test runs.
-- **Atomic State Persistence:** PostgreSQL 18 state transitions use Compare-And-Swap (CAS) semantics, preventing race conditions, duplicate grading runs, and inconsistent terminal states.
+- **3-Tier Weighted Fair Queuing (WFQ):** Redis 7 Streams schedule message reads across the run, submit and bulk tiers. The weights count messages; sandbox cost varies by job.
+- **Atomic State Persistence:** PostgreSQL owns accepted input and guards terminal writes with a renewable execution lease. A recovered attempt can repeat sandbox work, while a stale attempt cannot commit results.
 
 ---
 
@@ -144,11 +144,77 @@ cp .env.example .env   # set POSTGRES_PASSWORD and AC_JUDGE_TOKEN
 docker compose -f docker-compose.rs.yml up -d --build --scale engine-rs-worker=3
 ```
 
-- **Kubernetes (Rust gateway and workers on the shared base):** set the image tag in the overlay first.
+**Existing Rust Compose installations.** PostgreSQL 18 uses the versioned cluster directory
+`/var/lib/postgresql/18/docker`. The previous Compose file mounted a named volume at
+`/var/lib/postgresql/data`. Before recreating an existing database container, identify the
+mount containing its active cluster, take and verify a PostgreSQL backup, and restore or
+migrate that cluster into the volume mounted at `/var/lib/postgresql`. Verify the restored
+submissions and results before recreating the original service. A new empty project can
+use the corrected Compose file directly.
+
+Compose binds the gateway to host loopback by default. Set `AC_GATEWAY_BIND_IP` for a
+deliberately exposed listener and configure its authentication first. With OIDC enabled,
+execution requires credentials unless `AC_ALLOW_UNAUTH=true` is explicitly set. The local
+`.env.example` enables anonymous access. Set `AC_ALLOW_UNAUTH=false` when enabling OIDC.
+The Rust engine also supports service-key-only access with `AC_API_KEY` set and OIDC disabled.
+Set `AC_API_KEY_ID` alongside it, to a stable name for that key: idempotency and the key's
+read access are scoped by it, so naming the key is what lets you rotate `AC_API_KEY` without
+every in-flight job losing its owner and every retry creating a second submission. Without an
+id the principal is the key's digest, which changes with the key.
+Use one active evaluator per database during a Go-to-Rust cutover.
+
+
+- **Kubernetes (Rust gateway and workers):** set the image tag in the kustomization first.
 
 ```bash
-kubectl apply -k deploy/k8s-overlays/rust/
+kubectl apply -f deploy/k8s/migrate-networkpolicy.yaml
+kubectl set image --local -f deploy/k8s/migrate.yaml "migrate=$ENGINE_IMAGE" -o yaml | kubectl create -f -
 ```
+
+Wait for the migration Job to complete, then provision the runtime grants and secrets described
+in [deployment secrets](deploy/SECRETS.md). Apply the manifests with the same engine image.
+
+```bash
+kubectl apply -k deploy/k8s/
+```
+
+`deploy/k8s/` is the deploy path: it renders the Rust gateway and worker Deployments, the shared
+go-judge sandbox, and the namespace, config maps and policies they need. `deploy/k8s-overlays/rust/`
+is kept as an alias for runbooks that still name it. The retired Go engine's own objects live in
+`deploy/k8s-overlays/go-legacy/`, which is nothing a deploy applies: it is the rollback path.
+
+#### Upgrading an installation that still runs the Go engine
+
+`kubectl apply -k` creates and updates what the render contains; it does not delete objects
+that dropped out of it. An installation that already runs the Go engine therefore keeps
+`aethercode-exec` and `aethercode-exec-svc` running beside the Rust engine after the apply,
+still consuming the shared Redis streams and still reachable through the old Service.
+Finish the cutover by hand, in this order:
+
+```bash
+# 1. Confirm the Rust Service before moving any caller.
+kubectl -n aethercode get svc aethercode-exec-rs-svc
+
+# 2. Drain the Go workers, then the Go gateway.
+kubectl -n aethercode scale deploy/aethercode-exec --replicas=0
+kubectl -n aethercode get pods -l app.kubernetes.io/name=aethercode-exec
+
+# 3. Delete the objects the base no longer renders.
+kubectl -n aethercode delete deploy/aethercode-exec svc/aethercode-exec-svc
+kubectl -n aethercode delete hpa/aethercode-exec-hpa pdb/aethercode-exec-pdb --ignore-not-found
+```
+
+Only one engine may consume the streams: a leftover Go worker grades jobs that the Rust
+worker grades too, and the student sees whichever verdict lands last.
+
+Rolling back is the same in reverse. Set the Go image tag, apply
+`deploy/k8s-overlays/go-legacy/`, then delete the Rust objects by hand. The overlay drops
+them from its render; it cannot remove what is already running, and a Rust HPA left behind
+scales its Deployment straight back up.
+
+Worker autoscaling needs an external metrics adapter serving `ac_queue_age_seconds_max`.
+The deploy path does not install one, and without it the worker HPA holds its minimum
+replicas; `deploy/k8s/hpa.yaml` documents the Prometheus Adapter and KEDA setups.
 
 ### Local Source Compilation
 
@@ -213,8 +279,8 @@ go build -o /tmp/loadgen ./cmd/loadgen
 | Compose | `engine` (default) | `engine-rs` (`--profile rust`) |
 | Role today | Earlier engine, no longer released | Live traffic, published by releases |
 
-- **Shadow:** `docker compose --profile rust-shadow up --build engine-rs-shadow` — compare-only worker; verdicts in `ac:shadow:<job_id>`, no Postgres writes. Diff with `ae-shadowdiff`. Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/benchmarks/rust-vs-go.md`](docs/benchmarks/rust-vs-go.md).
-- **K8s:** `deploy/k8s-overlays/rust/` (the Rust gateway and workers on the shared base).
+- **Shadow:** set `AC_SHADOW_DATABASE_URL` to a read-only connection, then run `docker compose --profile rust-shadow up --build engine-rs-shadow` — compare-only worker; verdicts in `ac:shadow:<job_id>`, no Postgres writes. Diff with `ae-shadowdiff`. Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/benchmarks/rust-vs-go.md`](docs/benchmarks/rust-vs-go.md).
+- **K8s:** `deploy/k8s/` (the Rust gateway and workers, and the shared go-judge sandbox).
 - The Go engine stays buildable: it is the reference for shadow comparison.
 
 ---
@@ -251,7 +317,7 @@ The `DualConsumer` driver executes weighted fair queuing: it processes configure
 - **Orphan Job Reaper:** A background monitor periodically inspects PostgreSQL for submissions remaining in `queued` state longer than two minutes, re-enqueuing lost jobs into Redis.
 - **Automatic Stream Reclaimer (`XAUTOCLAIM`):** If a worker node experiences sudden hardware failure or crash, unacknowledged pending messages idle for over 30 seconds are reclaimed and transferred to surviving workers.
 - **Poison Message Dead-Letter Queue (DLQ):** Messages exceeding 5 failed processing attempts are flagged as poison messages, acknowledged out of the main stream, and published to `ac:dlq:poison` with complete diagnostic metadata.
-- **Compare-And-Swap (CAS) Writes:** All PostgreSQL updates employ `WHERE status NOT IN ('completed', 'failed')` conditional queries, safeguarding state integrity against double execution.
+- **Compare-And-Swap (CAS) Writes:** All PostgreSQL updates employ `WHERE status NOT IN ('completed', 'failed')` conditional queries, protecting terminal state on redelivery.
 - **Crash Recovery:** Worker threads and reclaimer loops wrap top-level handlers with panic recovery and backoff restart procedures.
 
 ### Zero-Allocation Judge Evaluator
@@ -280,11 +346,14 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_REDIS_PASSWORD` | _(empty)_ | Redis password, when the server requires one |
 | `AC_JUDGE_URL` | `http://127.0.0.1:5050` | go-judge sandbox REST API endpoint |
 | `AC_JUDGE_TOKEN` | *(Required)* | Secret bearer token authenticating requests to go-judge |
-| `AC_WORKER_COUNT` | `8` | Total concurrent worker execution goroutines |
+| `AC_WORKERS` | `0` (a quarter of the cores, minimum 1) | Concurrency budget per worker pod. The Rust engine reads this; `AC_WORKER_COUNT` is the Go engine's name for the same budget and is used as the fallback when this is unset |
+| `AC_WORKER_COUNT` | `8` | Total concurrent worker execution goroutines (Go engine). The Rust engine accepts it as the fallback for `AC_WORKERS` |
 | `AC_JOB_TIMEOUT` | `90s` | Maximum default execution budget per submission |
 | `AC_LOG_LEVEL` | `info` | Logging verbosity: `debug`, `info`, `warn`, `error` |
 | `AC_LOG_FORMAT` | `json` | Logging format: `json` (production), `text` (development), `gcp` (Google Cloud Logging keys `severity`/`message`), or `cloudwatch` (AWS keys `level`/`message`/`timestamp`) |
-| `AC_AUTH_ENABLED` | `false` | Enable Zitadel OIDC JWT token verification |
+| `AC_AUTH_ENABLED` | `true` | Enable Zitadel OIDC JWT token verification. With it on, the gateway refuses to start unless `AC_OIDC_ISSUER`, `AC_OIDC_JWKS_URL` and `AC_OIDC_AUDIENCE` are set; `AC_ALLOW_UNAUTH` does not bypass that. For an anonymous local run set this to `false` **and** either `AC_ALLOW_UNAUTH=true` or a 24+ character `AC_API_KEY`, which is what the disabled path requires |
+| `AC_DB_SEPARATE_ROLES` | `false` | Rust split deployments require the migration Job and restricted runtime logins when enabled |
+| `AC_FAIR_QUEUE_MAX_UNITS` | `0` | Rust per-tier outstanding work budget in estimated 100 ms CPU units. A zero value uses Redis dispatch |
 | `AC_OIDC_ISSUER` | `https://sso.example.com` | Expected OIDC identity issuer URL |
 | `AC_OIDC_JWKS_URL` | `http://127.0.0.1:8087/oauth/v2/keys` | Internal JWKS public key endpoint |
 | `AC_OIDC_AUDIENCE` | *(Required if auth enabled)* | Target application client ID |
@@ -292,7 +361,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_RATE_LIMIT_BURST` | `10` | Maximum token burst capacity per user |
 | `AC_RATE_LIMIT_UNAUTH_PER_MINUTE` | `0` | Per-IP rate limit for unauthenticated callers (0 disables) |
 | `AC_RATE_LIMIT_UNAUTH_BURST` | `5` | Burst allowance for unauthenticated IP calls |
-| `AC_ADMISSION_MAX_QUEUE_DEPTH` | `5000` | Stream depth ceiling beyond which new jobs are rejected with 429 |
+| `AC_ADMISSION_MAX_QUEUE_DEPTH` | `0` (workers × 2), required for `--role gateway` | Stream depth ceiling beyond which new jobs are rejected with 429. It is a queue depth, not a concurrency limit: set it to at least the concurrent submissions expected at peak. `0` means twice the effective worker count, which is only meaningful when this process runs workers; a gateway that runs none refuses to start without it |
 | `AC_SUBMIT_WEIGHT` | `3` | Fair queuing weight of submit queue relative to run queue |
 | `AC_CORS_ALLOWED_ORIGINS` | *(Empty, disabled)* | Comma-delimited list of accepted browser origins |
 | `AC_STREAM_NAME` | `ac:submissions` | Legacy single-stream fallback key |
@@ -300,7 +369,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_RUN_STREAM` | `ac:submissions:run` | Redis stream key for run jobs |
 | `AC_CONSUMER_GROUP` | `workers` | Redis Stream consumer group name |
 | `AC_TEST_PARALLELISM` | `4` | Concurrency factor for batched test case runs |
-| `AC_COMPILE_CACHE_TTL` | `60s` | In-memory compilation artifact cache expiration |
+| `AC_COMPILE_CACHE_TTL` | `300s` | In-memory compilation artifact cache expiration |
 | `AC_BLOCK_READ_TIMEOUT` | `500ms` | Timeout for blocking reads on empty streams |
 | `AC_GOGC` | `200` | Garbage collection target percentage for Go runtime |
 | `AC_SANDBOX_STDOUT_MAX_BYTES` | `8388608` (8 MB) | Maximum standard output captured per test |
@@ -312,7 +381,7 @@ Configuration parameters are loaded from environment variables on startup. Refer
 - [ ] **Secret Authentication:** Change `AC_JUDGE_TOKEN` to a cryptographically secure random string.
 - [ ] **Identity Integration:** Activate `AC_AUTH_ENABLED=true` and configure matching `AC_OIDC_AUDIENCE` credentials.
 - [ ] **Worker Sizing:** Align `AC_WORKER_COUNT` with host CPU core density and go-judge container parallelism (for example, 64 workers on 64 physical cores).
-- [ ] **Queue Capacity:** Adjust `AC_ADMISSION_MAX_QUEUE_DEPTH` to `20000` or higher when handling high-concurrency contest events.
+- [ ] **Queue Capacity:** `AC_ADMISSION_MAX_QUEUE_DEPTH` is required on a gateway that runs no workers and should be at least the expected concurrent submissions at peak, `20000` or higher for high-concurrency contest events. Too small a depth answers students with 429 "server is busy" while the engine has capacity.
 - [ ] **Cross-Origin Protection:** Restrict `AC_CORS_ALLOWED_ORIGINS` strictly to authorized web app domains.
 
 ---
@@ -331,7 +400,7 @@ Submit code for evaluation against test cases.
 
 **Request Headers:**
 - `Content-Type: application/json` (Required)
-- `Authorization: Bearer <token>` (Optional; provides caller identity for user rate-limiting and access policies)
+- `Authorization: Bearer <token>` for OIDC requests, or `X-API-Key` for configured Rust service callers. Anonymous execution requires an explicit opt-in.
 - `Idempotency-Key: <string>` (Optional; deduplicates retry attempts up to 255 characters)
 
 **Request Body Schema:**
@@ -360,7 +429,7 @@ Submit code for evaluation against test cases.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `language` | string | Yes | Supported language key: `c`, `cpp`, `java`, `go`, `python`, `javascript`, `sqlite`, etc. |
+| `language` | string | Yes | Supported language key: one of the nine in [Supported Languages and Runtime Limits](#supported-languages-and-runtime-limits). |
 | `source_code` | string | Yes | Primary source text up to 64 KB |
 | `tests` | array | Yes | Array of 1 to 100 test objects |
 | `tests[].input` | string | Yes | Test standard input (max 8 MB per test) |
@@ -382,7 +451,7 @@ Submit code for evaluation against test cases.
 | `output` | string | No | How much output each test's result carries: `full` (default; stdout and stderr in full plus 256-byte previews), `preview` (previews only) or `none` |
 | `stack_limit_kb` | integer | No | Per-test stack size limit in kilobytes (1024 to 1048576) |
 | `max_processes` | integer | No | Per-test process/thread limit (1 to 512); the language default otherwise |
-| `args` | array | No | Command-line arguments passed to the program on every test, as separate argv entries, never through a shell (max 16, 4 KB in total; not for `sqlite`) |
+| `args` | array | No | Command-line arguments passed to the program on every test, as separate argv entries, never through a shell (max 16, 4 KB in total; not for `postgres` or `mysql`) |
 | `idempotency_key` | string | No | Client key; duplicate submissions return the original job identifier |
 
 **Successful Response (`201 Created`):**
@@ -491,7 +560,7 @@ data: {
 | `wrong_answer` | Execution finished within limits, but actual output did not match expected output. |
 | `time_limit` | Process exceeded allocated CPU duration limit or wall-clock watchdog ceiling. |
 | `memory_limit` | Process was terminated by cgroup memory quota enforcement. |
-| `output_limit` | Standard output generated exceeded 8 MB buffer threshold. |
+| `output_limit` | The program wrote more output than the sandbox captures; go-judge reports Output Limit Exceeded. Separate from the 8 MiB event budget: output past that budget is cut and the test carries `output_truncated`, while its verdict stays the one the comparison produced. |
 | `runtime_error` | Process exited with non-zero status code or received an unhandled POSIX signal. |
 | `compilation_error` | Compiler returned non-zero status. Diagnostic details provided in `compile_stderr`. |
 | `cancelled` | Submission was cancelled via HTTP DELETE request prior to execution completion. |
@@ -499,13 +568,13 @@ data: {
 
 **Stream Maintenance Signals:**
 - **Heartbeat:** To keep intermediate proxies and firewalls alive, a comment ping (`: heartbeat`) is emitted every 15 seconds.
-- **Auto-Reconnection (`: reconnect`):** If backend communication drops temporarily, the server issues a reconnect directive before closing, prompting browser `EventSource` clients to reconnect with stored `Last-Event-ID`.
+- **Auto-Reconnection (`: reconnect`):** If the backend disconnects or the five-minute connection lifetime expires before a verdict is available, the server sends a reconnect comment and closes the stream. Reconnect with the last received event ID.
 
 ---
 
 ### GET /api/v1/ws
 
-WebSocket alternative to `/api/v1/stream`. Uses the same query parameters (`job_id`, `stream_token`), headers (`Last-Event-ID`, `Authorization`), ownership checks, event-log replay, and live subscription. Each WebSocket **text** message is the JSON event object (equivalent to an SSE `data:` payload). Server keepalive uses WebSocket ping/pong (15s). The connection closes after a terminal `VERDICT` event or the same 5-minute lifetime fallback as SSE.
+WebSocket alternative to `/api/v1/stream`. Uses the same query parameters (`job_id`, `stream_token`), headers (`Last-Event-ID`, `Authorization`), ownership checks, event-log replay, and live subscription. Each WebSocket **text** message is the JSON event object (equivalent to an SSE `data:` payload). Server keepalive uses WebSocket ping/pong (15s). The connection closes after a terminal `VERDICT` event or when the five-minute connection lifetime expires. Reconnect with `Last-Event-ID` if the connection closes before a verdict arrives.
 
 ---
 
@@ -560,34 +629,37 @@ Cancels an active or queued submission. Marks the submission record as `failed` 
 
 ## Supported Languages and Runtime Limits
 
-The Rust engine, which releases publish, runs `c`, `cpp`, `java`, `go`, `python`, `javascript`, `typescript`, `sqlite`, `postgres` and `mysql`. The others below are in the Go engine only.
+Seven submission languages and two SQL databases. `crates/ae-sandbox/src/languages.toml` is the only
+file that names a language or pins a version: the OpenAPI `Language` enum, the table below and the Go
+engine's table are generated from it with `cargo run -p ae-sandbox --bin gen-languages`, and
+`crates/ae-sandbox/tests/source_of_truth.rs` fails if the table, the sandbox image and the enum ever
+disagree.
 
-| Language Identifier | Compiler / Runtime Environment | Compilation Step | Default CPU Limit | Default Memory Quota |
-|---|---|---|---|---|
-| `c` | GCC 13.3 (`-O2 -pipe -lm`) | Yes | 2.0 s | 512 MB |
-| `cpp` | G++ 16 (`-O2 -pipe -std=c++23`) | Yes | 2.0 s | 512 MB |
-| `java` | OpenJDK 21 (TieredCompilation level 1) | Yes | 2.0 s | 512 MB (Min 256 MB) |
-| `go` | Go 1.22 (`go build -o main`) | Yes | 2.0 s | 512 MB |
-| `python` | CPython 3.12 | No | 2.0 s | 512 MB |
-| `javascript` | Node.js 24 LTS | No | 2.0 s | 512 MB |
-| `sqlite` | SQLite 3.45 (`sqlite3 -batch`) | No | 2.0 s | 512 MB |
-| `postgres` | PostgreSQL (`@electric-sql/pglite` via `ae-pg-run`) | No | 5.0 s | 1 GB |
-| `mysql` | MySQL 26.10 (own server, `deploy/k8s/exec-mysql.yaml`) | No | 5.0 s | 1 GB |
-| `bash` | Bash | No | 2.0 s | 256 MB |
-| `rust` | rustc 1.85 (`-O --edition=2021`) | Yes | 2.0 s | 512 MB |
-| `csharp` | Mono (`mcs`, `mono`) | Yes | 2.0 s | 512 MB (Min 128 MB) |
-| `php` | PHP CLI | No | 2.0 s | 512 MB |
-| `ruby` | Ruby | No | 2.0 s | 512 MB |
-| `kotlin` | `kotlinc` and OpenJDK 21 | Yes | 2.0 s | 512 MB (Min 256 MB) |
-| `typescript` | Bun | No | 2.0 s | 512 MB |
+<!-- BEGIN GENERATED: languages -->
+<!-- from crates/ae-sandbox/src/languages.toml, cargo run -p ae-sandbox --bin gen-languages; do not edit -->
+| Language | Version | Runtime image | Compiled | Default CPU | Default memory | Support |
+|---|---|---|---|---|---|---|
+| `c` | C23 (ISO/IEC 9899:2024) | `gcc:16` | Yes | 2.0 s | 512 MB | No LTS model |
+| `cpp` | C++23 (ISO/IEC 14882:2024) | `gcc:16` | Yes | 2.0 s | 512 MB | No LTS model |
+| `go` | 1.27.5 | `golang:1.27.5-trixie` | Yes | 2.0 s | 512 MB | No LTS model |
+| `java` | JDK 25 (Java SE 25) | `eclipse-temurin:25-jdk` | Yes | 2.0 s | 512 MB (min 256 MB) | LTS; Oracle release announcement of 16 September 2025 |
+| `javascript` | 26.15.1 | `node:26.15.1-trixie-slim` | No | 2.0 s | 512 MB | Node 26 Active LTS; supported to April 2029 |
+| `mysql` | 9.7 | `mysql:9.7` | No | 2.0 s | 256 MB | LTS; premier support to April 2031, extended support to April 2034 |
+| `postgres` | 19 | `postgres:19` | No | 2.0 s | 256 MB | Supported to November 2031 |
+| `python` | 3.15.3 | `python:3.15.3-slim-trixie` | No | 2.0 s | 512 MB | No LTS model; 3.15 supported to October 2031 |
+| `typescript` | 26.15.1 | `node:26.15.1-trixie-slim` | No | 2.0 s | 512 MB | Node 26 Active LTS; Node strips types itself. Erasable syntax only: enum, namespace and parameter properties need a build step and are not supported |
+<!-- END GENERATED: languages -->
 
-The bundled sandbox image (`docker/go-judge`) installs every language above except `typescript` (Bun has no Debian package). Kotlin ships as a pinned JetBrains `kotlinc` (`KOTLIN_VERSION` in the Dockerfile). At startup, and every five minutes, the engine checks that each language's compiler and runtime exist in the sandbox: `GET /api/v1/languages` reports `available`, and `POST /api/v1/execute` answers `400` for a language that is not installed.
+At startup, and every five minutes, the engine checks that each language's compiler and runtime exist
+in the sandbox: `GET /api/v1/languages` reports `available`, and `POST /api/v1/execute` answers `400`
+for a language that is not installed.
 
-- **Live k3s Verification (12/16 `accepted` out-of-the-box):** `c`, `cpp`, `java`, `go`, `python`, `javascript`, `sqlite`, `bash`, `rust`, `php`, `ruby`, and `kotlin` all pass end-to-end execution (`accepted`).
-- **`csharp` (`mcs`/`mono`):** `crates/ae-sandbox/src/languages.toml` sets `HOME=/tmp` so Mono's startup probe succeeds inside read-only/sandboxed environments (rebuild `engine-rs` to pick up if running an older image).
-- **`postgres`, `mysql`:** run on their own servers. Apply `deploy/k8s/exec-postgres.yaml` and `deploy/k8s/exec-mysql.yaml` yourself; the kustomization does not include them. The Go engine does not use these servers: it needs `ae-pg-run` and `ae-mysql-run` in the sandbox image. **`typescript`** needs `bun` in the `go-judge` sandbox image; otherwise `GET /api/v1/languages` reports `available: false`.
+`postgres` and `mysql` do not run in the sandbox image. Their SQL runs on their own servers: apply
+`deploy/k8s/exec-postgres.yaml` and `deploy/k8s/exec-mysql.yaml` yourself; the kustomization does not
+include them.
 
-Compilation phase limits: C and C++ allow 10 s CPU and 256 MB RAM; Java allows 15 s CPU and 512 MB RAM; Go allows 30 s CPU and 1 GB RAM.
+Compilation phase limits: C and C++ allow 10 s CPU and 256 MB RAM; Java allows 15 s CPU and 512 MB
+RAM; Go allows 60 s CPU and 2 GB RAM.
 
 ---
 
@@ -621,6 +693,9 @@ Instrumentation metrics are served on a separate administrative HTTP port at `ht
 | `ac_queue_depth{stream}` | Gauge | Live message depth sampled every 15 seconds across streams |
 | `ac_rate_limit_rejections_total{type}` | Counter | Rate limit denials categorized by user or IP address |
 | `ac_poison_messages_total` | Counter | Cumulative messages routed to dead-letter queue |
+| `ac_dlq_poison_stream_depth` | Gauge | Current `XLEN` of the configured dead-letter stream (`ac:dlq:poison`; `ac:dlq:poison:rust` in Rust shadow mode) sampled every 15 seconds |
+
+For monitoring, import the DLQ poison Grafana dashboard at [`deploy/grafana/dlq-poison.json`](deploy/grafana/dlq-poison.json) ([setup guide](deploy/grafana/README.md)) and configure the Prometheus alert rules in [`deploy/monitoring/alerts.yml`](deploy/monitoring/alerts.yml).
 
 ### Continuous Profiling (pprof)
 
@@ -763,13 +838,13 @@ If queue wait dominates, add capacity; if `run` dominates, look at the language 
 - On a multi-socket host, run one engine plus one go-judge per NUMA node (for example `numactl --cpunodebind=0 --membind=0` for each pair, each with its own listen address and `-parallelism` set to that node's physical cores) rather than one pair on one node. The published benchmark used a single node of a 256-thread host.
 - Raise go-judge's `-pre-fork` toward its parallelism so a burst does not wait for sandbox creation.
 
-**Pools.** The database pool defaults to 128 connections (`AC_DB_MAX_CONNS`) and the Redis pool to 256 (`AC_REDIS_POOL_SIZE`, with `AC_REDIS_MIN_IDLE_CONNS` kept open). Ingest can use up to 512 database connections at once, so under heavy submission traffic raise `AC_DB_MAX_CONNS` (and PostgreSQL's `max_connections`) first; watch `ac_job_stage_seconds{stage="claim"}` and `{stage="persist"}`.
+**Pools.** The database pool defaults to 32 connections (`AC_DB_MAX_CONNS`) and the Redis pool to 256 (`AC_REDIS_POOL_SIZE`, with `AC_REDIS_MIN_IDLE_CONNS` kept open). Ingest can use up to 512 database connections at once, so under heavy submission traffic raise `AC_DB_MAX_CONNS` (and PostgreSQL's `max_connections`) first; watch `ac_job_stage_seconds{stage="claim"}` and `{stage="persist"}`. The engine refuses to start when `AC_DB_MAX_CONNS` is not smaller than the server's `max_connections`, because every process opens its own pool and a pool larger than the database allows loses accepted submissions rather than serving them.
 
 **Compiles.** Jobs with the same source, language, files and flags that arrive together share one compile (the rest wait for it), and later ones hit the compile cache (`AC_COMPILE_CACHE_TTL`). A caller that submits one job per test of the same program therefore compiles once, but a single job with all the tests is cheaper still: one queue entry, one event stream and one compile.
 
 **Output.** A job's full stdout and stderr go through Redis, the event log and every SSE client. Send `"output": "preview"` or `"none"` when only verdicts matter.
 
-**Overload.** `AC_ADMISSION_MAX_QUEUE_DEPTH` bounds how long a job can wait. A job admitted at the limit waits about depth ÷ completion rate, so lower the limit if that exceeds your verdict SLO. Rejected callers receive `Retry-After` computed from the measured completion rate.
+**Overload.** `AC_ADMISSION_MAX_QUEUE_DEPTH` bounds how long a job can wait. A job admitted at the limit waits about depth ÷ completion rate, so lower the limit if that exceeds your verdict SLO. Rejected callers receive `Retry-After` computed from the measured completion rate. The other direction matters more in an exam: a depth smaller than the burst sheds students who would have been served a few seconds later, and the answer they get is indistinguishable from an engine failure. A gateway that runs no workers has no way to derive the number from its own core count and refuses to start without it.
 
 ## Repository layout
 
@@ -783,7 +858,7 @@ If queue wait dominates, add capacity; if `run` dominates, look at the language 
 | `api/openapi.yaml` | The HTTP API contract |
 | `migrations/` | Embedded PostgreSQL migrations (shared) |
 | `deploy/systemd/` | systemd units and environment templates |
-| `deploy/k8s/`, `deploy/k8s-overlays/` | Kustomize manifests (Go base + Rust cutover) |
+| `deploy/k8s/`, `deploy/k8s-overlays/` | Kustomize manifests: the Rust engine deploy path, and the retired Go engine for rollback |
 | `deploy/monitoring/` | Prometheus alert rules |
 | `docker/go-judge/` | Sandbox image (go-judge and language toolchains) |
 | `scripts/` | Smoke and end-to-end shell tests |

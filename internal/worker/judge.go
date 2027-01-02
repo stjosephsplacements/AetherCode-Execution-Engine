@@ -9,12 +9,17 @@ import (
 )
 
 // JudgeOutput compares expected and actual output using the specified checker type.
-// Supported types: "exact" (default), "token", "float".
+// Supported types: "exact" (default), "token", "float", "none".
 func JudgeOutput(checkerType, expected, actual string) model.Verdict {
 	switch checkerType {
-	case "token":
+	case model.CheckerNone:
+		// Nothing to compare. The caller grades outside the engine, so a run that got
+		// here (its own status was accepted) is accepted; the Rust engine reads "none"
+		// the same way, and both engines share one queue.
+		return model.VerdictAccepted
+	case model.CheckerToken:
 		return judgeToken(expected, actual)
-	case "float":
+	case model.CheckerFloat:
 		return judgeFloat(expected, actual, 1e-6)
 	default: // "exact" or empty
 		return judgeExact(expected, actual)

@@ -72,6 +72,9 @@ const (
 	CheckerExact = "exact"
 	CheckerToken = "token"
 	CheckerFloat = "float"
+	// CheckerNone compares nothing: a clean exit is accepted. The Rust engine emits this
+	// for callers that grade outside the engine, so the Go engine must read it the same way.
+	CheckerNone = "none"
 )
 
 // Priority tier names for multi-tiered job streams.
@@ -111,7 +114,7 @@ func ValidOutputMode(s string) bool {
 // is valid and means exact. Custom checkers can be specified as "custom" or when checker code is provided.
 func ValidChecker(s string) bool {
 	switch s {
-	case "", CheckerExact, CheckerToken, CheckerFloat, "custom":
+	case "", CheckerExact, CheckerToken, CheckerFloat, CheckerNone, "custom":
 		return true
 	}
 	return false

@@ -32,6 +32,11 @@ const JUDGE_SLACK: Duration = Duration::from_secs(30);
 /// Floor of the job timeout used for the go-judge client, so a short or zero `AC_JOB_TIMEOUT`
 /// never cuts a legitimate compile (up to 41 s) that the worker's own deadlines still allow.
 const JUDGE_MIN_JOB: Duration = Duration::from_secs(90);
+/// Shortest `AC_JUDGE_TOKEN` accepted. go-judge is started with the same value; an empty or
+/// trivial token on both sides leaves a privileged sandbox that runs arbitrary code open to
+/// anything that can reach its port.
+const MIN_JUDGE_TOKEN: usize = 16;
+
 /// The pre-warm command: present in every go-judge image, needs no toolchain.
 pub const PREWARM_ARGS: [&str; 3] = ["/usr/bin/test", "-x", "/usr/bin/test"];
 
@@ -184,6 +189,27 @@ async fn or_stop<T>(token: &CancellationToken, fut: impl Future<Output = T>) -> 
     }
 }
 
+/// A gateway that runs no workers cannot derive a queue depth from its own core count.
+///
+/// `AC_ADMISSION_MAX_QUEUE_DEPTH` unset means `effective_workers() * 2`, and a gateway-only
+/// process has no workers, so the derivation is about the wrong machine: on a four-core gateway
+/// in front of a thirty-two worker fleet it admits two queued jobs and answers "server is busy"
+/// to everyone else, which during an exam sheds the assessment and looks like a slow judge.
+/// Guessing there is worse than not starting, so the gateway role requires the number.
+fn check_admission_depth(role: crate::Role, cfg: &Config) -> Result<(), String> {
+    if role == crate::Role::Gateway && cfg.admission_max_queue_depth == 0 {
+        return Err(
+            "AC_ADMISSION_MAX_QUEUE_DEPTH must be set when the gateway runs without workers: \
+             unset means twice the local worker count, and a gateway has none, so the queue \
+             depth would be derived from its own core count rather than the fleet. Set it to at \
+             least the concurrent submissions expected at peak (the shipped manifest uses 10000). \
+             It is a queue depth, not a concurrency limit."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 /// Runs the engine until shutdown. `Err` is fatal (non-zero exit).
 ///
 /// A signal during startup stops it at the current step and exits 0: nothing has been
@@ -204,6 +230,29 @@ pub async fn run(s: Settings) -> Result<(), String> {
         log_format = %cfg.log_format,
         "aethercode-exec starting"
     );
+    check_admission_depth(role, &cfg)?;
+    if cfg.judge_token.trim().len() < MIN_JUDGE_TOKEN {
+        return Err(format!(
+            "AC_JUDGE_TOKEN must be at least {MIN_JUDGE_TOKEN} characters: go-judge is \
+             started with the same value, and an unset token on both sides leaves the \
+             sandbox unauthenticated"
+        ));
+    }
+    // Settings the Go engine has and this one does not use. Saying so once at boot beats an
+    // operator tuning one of them and seeing nothing happen.
+    for key in [
+        "AC_TEST_PARALLELISM",
+        "AC_REDIS_POOL_SIZE",
+        "AC_REDIS_MIN_IDLE_CONNS",
+    ] {
+        if std::env::var(key).is_ok_and(|v| !v.is_empty()) {
+            tracing::warn!(
+                setting = key,
+                "setting has no effect in the Rust engine; it is accepted for compatibility \
+                 with the Go engine's environment"
+            );
+        }
+    }
     // `token`: the signal; stops startup, readiness and consumption. `http_stop`: closes
     // the listeners, only after the workers have drained.
     let token = CancellationToken::new();
@@ -220,8 +269,37 @@ pub async fn run(s: Settings) -> Result<(), String> {
     };
     let db = db.map_err(|e| format!("database connection failed: {e}"))?;
     tracing::info!("database connected");
+    // Weighted rows are served only by the worker's fair-queue poll. A worker that starts with
+    // the fair queue off while the database still holds weighted rows would leave every one of
+    // them to expire and fail, which looks like the engine dropping submissions. Refuse instead.
+    if role.worker() && cfg.fair_queue_max_units == 0 {
+        match db.has_queued_weighted_work().await {
+            Ok(true) => {
+                return Err(
+                    "AC_FAIR_QUEUE_MAX_UNITS is 0 but the database holds queued work with \
+                     work_units > 0, written while the fair queue was enabled. Those rows are \
+                     dispatched only by the fair-queue poll, so with it off they expire and fail. \
+                     Set AC_FAIR_QUEUE_MAX_UNITS to the same value the gateway used, or drain \
+                     them first."
+                        .to_owned(),
+                );
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "could not check for queued weighted work"),
+        }
+    }
     if shadow {
         tracing::info!("shadow mode: migrations left to the authoritative engine");
+    } else if cfg.db_separate_roles {
+        if role.gateway() && role.worker() {
+            return Err("AC_DB_SEPARATE_ROLES requires a dedicated gateway or worker".to_owned());
+        }
+        db.require_current_schema()
+            .await
+            .map_err(|e| e.to_string())?;
+        db.require_runtime_roles(role.gateway())
+            .await
+            .map_err(|e| e.to_string())?;
     } else {
         let Some(m) = or_stop(&token, db.migrate()).await else {
             return interrupted();
@@ -258,14 +336,6 @@ pub async fn run(s: Settings) -> Result<(), String> {
         group = if shadow { shadow::group(&cfg.consumer_group) } else { cfg.consumer_group.clone() },
         "redis connected"
     );
-    // The streams are shared with the authoritative engine in shadow mode: never trim them.
-    if !shadow {
-        queue
-            .trim_stale(cfg.job_timeout)
-            .await
-            .map_err(|e| format!("purge stale queue entries: {e}"))?;
-    }
-
     // Sandbox health and language self-tests.
     let judge = GoJudge::with_request_timeout(&cfg, judge_request_timeout(&cfg))
         .map_err(|e| e.to_string())?;
@@ -279,6 +349,7 @@ pub async fn run(s: Settings) -> Result<(), String> {
         }
         e => format!("language registry: {e}"),
     })?);
+    ae_worker::probe_sql_execution(&registry).await;
     let (up, down): (Vec<_>, Vec<_>) = registry.catalogue().into_iter().partition(|l| l.available);
     tracing::info!(
         available = ?up.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
@@ -287,6 +358,13 @@ pub async fn run(s: Settings) -> Result<(), String> {
     );
 
     let mut sup = Supervisor::default();
+    let sql_registry = registry.clone();
+    sup.spawn("SQL execution availability", async move {
+        loop {
+            tokio::time::sleep(REFRESH_INTERVAL).await;
+            ae_worker::probe_sql_execution(&sql_registry).await;
+        }
+    });
     sup.adopt(
         "language refresher",
         registry
@@ -295,9 +373,18 @@ pub async fn run(s: Settings) -> Result<(), String> {
     );
     sup.adopt(
         "queue sampler",
-        spawn_queue_sampler(queue.clone(), QUEUE_SAMPLE),
+        spawn_queue_sampler(
+            queue.clone(),
+            // The sampler also exports ac_webhook_callbacks_dropped, which the alert on it
+            // depends on, so it gets the database in every configuration and not only when
+            // the fair queue is on. `scheduled_metrics` stays harmless with the fair queue
+            // off: it only counts payload rows with work_units > 0, and those are written
+            // for scheduled intakes, which this path does not use.
+            (!shadow).then(|| db.clone()),
+            QUEUE_SAMPLE,
+        ),
     );
-    if !shadow && cfg.db_retention_days > 0 {
+    if !shadow && role.worker() && cfg.db_retention_days > 0 {
         sup.adopt(
             "retention pruner",
             crate::retention::spawn_retention_pruner(
@@ -312,11 +399,15 @@ pub async fn run(s: Settings) -> Result<(), String> {
     let debug = bind_debug(&cfg).await?;
     let stop = http_stop.clone().cancelled_owned();
     let debug_ready = ready.clone();
+    let debug_db = db.clone();
     let debug = tokio::spawn(async move {
-        axum::serve(debug, ae_gateway::metrics_router(debug_ready))
-            .with_graceful_shutdown(stop)
-            .await
-            .map_err(|e| format!("debug server: {e}"))
+        axum::serve(
+            debug,
+            ae_gateway::metrics_router_with_deps(debug_ready, debug_db),
+        )
+        .with_graceful_shutdown(stop)
+        .await
+        .map_err(|e| format!("debug server: {e}"))
     });
 
     // Public HTTP: up for probes now, ready only after pre-warm.
@@ -335,6 +426,21 @@ pub async fn run(s: Settings) -> Result<(), String> {
             redis.clone(),
         );
         state.ready = ready.clone();
+        if !role.worker() {
+            let drain = state.drain().clone();
+            let db = db.clone();
+            sup.spawn("gateway completion rate", async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(5));
+                loop {
+                    tick.tick().await;
+                    if let Ok(Ok(rate)) =
+                        tokio::time::timeout(Duration::from_secs(2), db.terminal_drain_rate()).await
+                    {
+                        drain.record_shared_rate(rate);
+                    }
+                }
+            });
+        }
         let listener = tokio::net::TcpListener::bind(&cfg.gateway_addr)
             .await
             .map_err(|e| format!("gateway listen {}: {e}", cfg.gateway_addr))?;
@@ -372,10 +478,15 @@ pub async fn run(s: Settings) -> Result<(), String> {
                 }),
                 Arc::new(ShadowBus(queue.clone())),
             ),
-            None => (Arc::new(db.clone()), Arc::new(queue.clone())),
+            None => (
+                Arc::new(db.clone()),
+                Arc::new(ae_worker::DurableBus {
+                    db: db.clone(),
+                    queue: queue.clone(),
+                }),
+            ),
         };
         let mut opts = WorkerOptions::from_config(&cfg);
-        opts.compile_cache_redis = Some(queue.redis_conn());
         opts.shutdown_grace = DRAIN_GRACE;
         opts.observer = match &state {
             Some(st) => st.worker_observer(),
@@ -386,7 +497,23 @@ pub async fn run(s: Settings) -> Result<(), String> {
         let worker = Worker::new(store, bus, sandbox.clone(), registry.clone(), opts);
         sup.spawn("scheduler budget gauge", budget_gauge(worker.clone()));
         if !shadow {
+            if ["EXEC_MYSQL_URL", "EXEC_POSTGRES_URL"]
+                .into_iter()
+                .any(|key| std::env::var(key).is_ok_and(|url| !url.is_empty()))
+            {
+                sup.adopt(
+                    "SQL scope reaper",
+                    tokio::spawn(ae_worker::sql_runner::reap_sql_scopes()),
+                );
+            }
             sup.adopt("orphan reaper", queue.spawn_reaper(db.clone()));
+            sup.adopt(
+                "terminal delivery",
+                tokio::spawn(ae_worker::dispatch_terminal_deliveries(
+                    db.clone(),
+                    queue.clone(),
+                )),
+            );
             draining.push(spawn_legacy_drain(
                 queue.clone(),
                 worker.clone(),
@@ -464,6 +591,27 @@ async fn finished(slot: &mut Option<JoinHandle<Result<(), String>>>) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_gateway_without_workers_must_be_given_a_queue_depth() {
+        let m: HashMap<String, String> = HashMap::new();
+        let cfg = Config::from_map(&m).unwrap();
+        let err = check_admission_depth(crate::Role::Gateway, &cfg).unwrap_err();
+        assert!(
+            err.contains("AC_ADMISSION_MAX_QUEUE_DEPTH"),
+            "the error has to name the setting: {err}"
+        );
+        // The single-process role does run workers, so deriving the depth from them is a
+        // statement about this process and stays allowed.
+        assert!(check_admission_depth(crate::Role::All, &cfg).is_ok());
+        let m: HashMap<String, String> = [(
+            "AC_ADMISSION_MAX_QUEUE_DEPTH".to_owned(),
+            "10000".to_owned(),
+        )]
+        .into();
+        let cfg = Config::from_map(&m).unwrap();
+        assert!(check_admission_depth(crate::Role::Gateway, &cfg).is_ok());
+    }
 
     #[test]
     fn judge_timeout_follows_job_timeout_above_the_floor() {

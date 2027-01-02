@@ -11,12 +11,64 @@ groups:
           summary: "Dead-lettered submission messages detected"
           description: >
             {{ $value }} message(s) have been dead-lettered in the last 5 minutes.
-            These submissions will never receive a verdict. Check logs for the
-            root cause (sandbox crash, DB write failure, or reclaimer bug).
+            A delivery exhausted its Redis retries. Check whether the durable
+            submission was re-dispatched or reached a terminal state.
+
+      # Two rules, because they answer different questions. The poison stream is a
+      # forensic record: no consumer reads it and nothing trims it, so its XLEN only
+      # falls when a human deletes entries. A depth rule therefore stays firing after the
+      # cause is fixed and says nothing about whether poison is still arriving, which is
+      # why arrival is the page and depth is the slow reminder.
+      - alert: DLQPoisonArrivals
+        expr: increase(ac_poison_messages_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} message(s) dead-lettered to the poison stream in 15m"
+          description: >
+            The reclaimer dead-lettered at least one message that exceeded its delivery
+            count. Read the entries with `XRANGE ac:dlq:poison - + COUNT 10` (Rust shadow
+            runs dead-letter to `ac:dlq:poison:rust` instead) and fix the cause. The
+            entries stay in the stream until they are deleted, so the depth gauge below
+            does not fall back to zero on its own.
+
+      - alert: DLQPoisonRetained
+        expr: max by (job) (ac_dlq_poison_stream_depth) > 0
+        for: 24h
+        labels:
+          severity: info
+        annotations:
+          summary: "Poison stream for {{ $labels.job }} still holds {{ $value }} retained entries"
+          description: >
+            `ac:dlq:poison` is a forensic record, not a backlog of unprocessed work: the
+            gauge is its XLEN and nothing consumes the stream, so entries stay until
+            someone deletes them. Both engines cap it at about 10,000 entries
+            (`XADD ... MAXLEN ~ 10000`), so during a large incident the oldest records are
+            discarded as new ones arrive: record what you find rather than assuming it will
+            still be there tomorrow. This fires a day after the last inspection rather than
+            as a page. Read the newest entries with `XREVRANGE ac:dlq:poison + - COUNT 10`
+            (each carries `submission_id`, `source_stream` and `orig_msg_id`, not the
+            failure), then clear the ones you have written up with `XDEL`. In shadow mode
+            the Rust engine measures its own stream `ac:dlq:poison:rust`, and both engines
+            export the gauge under the same name, which is why this rule keeps the job
+            label: read it before assuming the Go stream is the one with entries.
+      # ── Verdict callbacks given up on ───────────────────────────────────────
+      - alert: WebhookCallbacksDropped
+        expr: ac_webhook_callbacks_dropped > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} verdict callback(s) dropped in the last hour"
+          description: >
+            A terminal verdict reached its retry limit and its callback credential was
+            discarded, so the caller that asked for a webhook was never told. The verdict
+            itself is in PostgreSQL and readable through the API. Check the callback target
+            and whether the caller can reconcile from GET /api/v1/submissions/{id}.
 
       # ── Worker stall ────────────────────────────────────────────────────────
       - alert: AllWorkersIdle
-        expr: ac_active_workers == 0 and sum(ac_queue_depth) > 0
+        expr: (sum(ac_active_workers) == 0) and (max(ac_queue_depth) > 0)
         for: 2m
         labels:
           severity: critical
@@ -189,5 +241,7 @@ groups:
           summary: "{{ $labels.resource }} scheduler budget above 95% on {{ $labels.instance }}"
           description: >
             The worker has used its whole {{ $labels.resource }} budget for 10
-            minutes; jobs queue behind it. Raise AC_WORKERS and the pod limits,
-            or add replicas.
+            minutes; jobs queue behind it. The sandbox is the ceiling: go-judge runs
+            -parallelism=8 per node, so raising AC_WORKERS past that only counts more
+            slots busy while they wait. Raise go-judge's parallelism with the node size
+            (and AC_WORKERS with it, and the pod limits), or add nodes.

@@ -26,6 +26,7 @@ struct DrainState {
     rate: f64,
     window: Option<Instant>,
     count: u64,
+    remote: Option<(f64, Instant)>,
 }
 
 /// Smoothed job completions per second. Workers call [`Drain::complete`].
@@ -54,6 +55,7 @@ impl Drain {
                 rate: 0.0,
                 window: None,
                 count: 0,
+                remote: None,
             }),
         }
     }
@@ -69,7 +71,14 @@ impl Drain {
     pub fn rate(&self) -> f64 {
         let mut s = self.lock();
         self.advance(&mut s);
-        s.rate
+        s.remote
+            .filter(|(_, at)| (self.now)().saturating_duration_since(*at) < Duration::from_secs(15))
+            .map_or(s.rate, |(rate, _)| rate)
+    }
+
+    /// Updates a gateway-only process with the fleet completion rate.
+    pub fn record_shared_rate(&self, rate: f64) {
+        self.lock().remote = Some((rate, (self.now)()));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, DrainState> {
@@ -114,9 +123,13 @@ pub struct Shed {
 
 impl IntoResponse for Shed {
     fn into_response(self) -> Response {
+        // Distinct from the ingest guard's wording on purpose. Both answer 429 with a
+        // Retry-After, and with one string an operator cannot tell a queue at capacity from a
+        // gateway that is out of ingest capacity, and neither can a load test. The load pass
+        // spent two runs unable to name which guard was refusing 95 percent of the traffic.
         let mut r = json_error(
             StatusCode::TOO_MANY_REQUESTS,
-            "server is busy, try again later",
+            "queue is full, try again later",
         );
         r.headers_mut()
             .insert(header::RETRY_AFTER, retry_after_header(self.retry_after));

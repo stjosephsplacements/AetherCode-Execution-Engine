@@ -17,7 +17,8 @@ pub(crate) const STREAM_TOKEN_PREFIX: &str = "ac:stoken:";
 /// Matches the SSE max lifetime with margin (Go: 30m).
 pub(crate) const STREAM_TOKEN_TTL: Duration = Duration::from_secs(30 * 60);
 
-pub(crate) fn new_stream_token() -> String {
+#[must_use]
+pub fn new_stream_token() -> String {
     let mut b = [0u8; 20];
     rand::rng().fill_bytes(&mut b);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)

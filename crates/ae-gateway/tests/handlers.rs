@@ -93,7 +93,9 @@ async fn health_reports_checks_versions_workers_and_queues() {
 #[tokio::test]
 async fn health_is_unhealthy_503_when_database_down() {
     let st = stack(StackOpts::default()).await;
-    st.pg.stop().await.unwrap();
+    if let Some(pg) = &st.pg {
+        pg.stop().await.unwrap();
+    }
     let start = std::time::Instant::now();
     let r = http()
         .get(format!("{}/api/v1/health", st.url))
@@ -131,7 +133,7 @@ async fn languages_lists_unavailable_flag() {
     let mut sorted = ids.clone();
     sorted.sort_unstable();
     assert_eq!(ids, sorted, "sorted by id");
-    for id in ["c", "cpp", "go", "python", "sqlite"] {
+    for id in ["c", "cpp", "go", "python", "postgres"] {
         assert!(ids.contains(&id), "{id} missing");
     }
     let by = |id: &str| langs.iter().find(|l| l["id"] == id).unwrap().clone();
@@ -292,6 +294,13 @@ async fn get_submission_requires_token_or_owner() {
 #[tokio::test]
 async fn execute_validation_matches_go() {
     let st = stack(StackOpts::default()).await;
+    // The worker's SQL runner marks the SQL servers available at startup once it
+    // can reach them (sql_runner.rs). Nothing in this stack starts a worker, so do
+    // it here: without it the registry reports postgres unavailable and the
+    // stdin-source argument check below is never reached.
+    st.state
+        .registry
+        .set_external_availability("postgres", true);
     let cases: &[(&str, u16, &str)] = &[
         (
             r#"{"language":"python","source_code":"print(1)","checker":"regex","tests":[{"input":"","expected_output":"1"}]}"#,
@@ -369,9 +378,9 @@ async fn execute_validation_matches_go() {
             "output must be one of: full, preview, none",
         ),
         (
-            r#"{"language":"sqlite","source_code":"select 1;","args":["x"],"tests":[{"input":"","expected_output":"1"}]}"#,
+            r#"{"language":"postgres","source_code":"select 1;","args":["x"],"tests":[{"input":"","expected_output":"1"}]}"#,
             400,
-            "args are not supported for sqlite",
+            "args are not supported for postgres",
         ),
         (
             r#"{"language":"cobol","source_code":"x","tests":[{"input":"","expected_output":""}]}"#,
@@ -587,7 +596,7 @@ async fn admission_sheds_with_retry_after_from_drain_rate() {
     );
     assert_eq!(
         error_of(r).await,
-        (429, "server is busy, try again later".into())
+        (429, "queue is full, try again later".into())
     );
     // The submit stream is admitted separately.
     let r = post_execute(
@@ -676,7 +685,7 @@ async fn livez_readyz_and_metrics() {
     assert_eq!(st.state.drain().rate(), 0.0);
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert!(st.state.drain().rate() > 0.0, "job_ended feeds the drain");
-    ae_gateway::metrics::sample_queues(&st.queue).await;
+    ae_gateway::metrics::sample_queues(&st.queue, None).await;
     let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let m = ae_gateway::metrics_router(ready.clone());
     for (flag, want) in [(false, 503), (true, 200)] {
@@ -742,11 +751,10 @@ async fn only_execute_is_rate_limited() {
         ..StackOpts::default()
     })
     .await;
-    // Invalid requests are rejected before the limiter and spend no budget (Go order).
-    for _ in 0..5 {
-        let r = post_execute(&st, r#"{"language":"python","source_code":"x"}"#, None).await;
-        assert_eq!(r.status(), 400);
-    }
+    // Invalid requests still spend execution intake budget because the gateway
+    // rate limits before reading the body.
+    let invalid = post_execute(&st, r#"{"language":"python","source_code":"x"}"#, None).await;
+    assert_eq!(invalid.status(), 400);
     let r = post_execute(&st, &run_body("3", ""), None).await;
     assert_eq!(r.status(), 201);
     let v: Value = r.json().await.unwrap();
@@ -777,10 +785,6 @@ async fn only_execute_is_rate_limited() {
             let _ = r.bytes().await;
         }
     }
-    assert_eq!(
-        post_execute(&st, &run_body("3", ""), None).await.status(),
-        201
-    );
     let r = post_execute(&st, &run_body("3", ""), None).await;
     assert!(r.headers().contains_key("retry-after"));
     assert_eq!(error_of(r).await, (429, "rate limit exceeded".into()));
@@ -802,4 +806,155 @@ async fn unknown_methods_are_labelled_other() {
     let text = String::from_utf8(ae_gateway::metrics::metrics().render()).unwrap();
     assert!(!text.contains("BREW"), "raw method leaked into labels");
     assert!(text.contains(r#"method="other""#));
+}
+
+#[tokio::test]
+async fn a_job_waits_the_queue_wait_timeout_before_it_expires() {
+    let st = stack(StackOpts::default()).await;
+    let resp = post_execute(&st, &run_body("1\n", "exact"), None).await;
+    assert_eq!(resp.status(), 201);
+    let job_id = resp.json::<Value>().await.unwrap()["job_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let expires: i64 = sqlx::query_scalar(
+        "SELECT expires_at_ms FROM execution_job_payloads WHERE submission_id = $1::uuid",
+    )
+    .bind(&job_id)
+    .fetch_one(st.db.pool())
+    .await
+    .unwrap();
+    let wait_ms = expires - common::now() * 1000;
+    assert!(
+        (29 * 60 * 1000..=30 * 60 * 1000 + 5_000).contains(&wait_ms),
+        "expires_at must be the 30m queue-wait timeout, not the 90s execution budget: {wait_ms}ms"
+    );
+}
+
+#[tokio::test]
+async fn stalled_chunked_uploads_do_not_hold_the_ingest_byte_budget() {
+    use std::io::Write;
+    let st = stack(StackOpts::default()).await;
+    let addr = st.url.trim_start_matches("http://").to_owned();
+    // Four chunked uploads that send one chunk and then stall. Without a Content-Length the
+    // gateway cannot know how large they will be.
+    let mut stalled = Vec::new();
+    for _ in 0..4 {
+        let mut s = std::net::TcpStream::connect(&addr).unwrap();
+        s.write_all(
+            b"POST /api/v1/execute HTTP/1.1\r\nHost: localhost\r\n\
+              Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n\
+              b\r\n{\"language\"\r\n",
+        )
+        .unwrap();
+        s.flush().unwrap();
+        stalled.push(s);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let resp = post_execute(&st, &run_body("1\n", "exact"), None).await;
+    let status = resp.status().as_u16();
+    drop(stalled);
+    assert_eq!(
+        status, 201,
+        "a normal submit must not be refused while chunked uploads stall"
+    );
+}
+
+/// The platform authenticates with one API key and retries a POST when the network blinks
+/// mid-exam. The key has no user id, and the old unique index was scoped by user id, which
+/// PostgreSQL never matches for NULL, so the retry ran the unit twice.
+#[tokio::test]
+async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
+    const KEY: &str = "platform-key-0123456789abcdef";
+    const OTHER: &str = "another-key-fedcba9876543210";
+    let st = stack(StackOpts {
+        auth: true,
+        env: vec![("AC_API_KEY", KEY)],
+        ..StackOpts::default()
+    })
+    .await;
+    let body = r#"{"language":"python","source_code":"print(1)","idempotency_key":"exam-42","tests":[{"input":"","expected_output":"1"}]}"#;
+
+    let first = post_execute_key(&st, body, KEY).await;
+    assert_eq!(first.status(), 201);
+    let v: Value = first.json().await.unwrap();
+    let id = v["job_id"].as_str().unwrap().to_owned();
+    let stream_token = v["stream_token"].as_str().unwrap().to_owned();
+
+    // Nothing deduplicates unless the first request recorded a principal, so name the
+    // failure precisely if it did not: a NULL principal means the handler never saw the key.
+    let stored = st.db.submission_principal(&id).await.unwrap();
+    assert!(
+        stored.is_some(),
+        "the API-key caller's submission has no principal_id, so no retry can deduplicate"
+    );
+
+    // The retry the platform actually makes: same key, same body, same idempotency key.
+    let again = post_execute_key(&st, body, KEY).await;
+    assert_eq!(again.status(), 200);
+    assert_eq!(
+        again.text().await.unwrap(),
+        format!("{{\"job_id\":\"{id}\"}}\n"),
+        "the retry gets the job it already created, not a second one"
+    );
+    assert_eq!(xlen(&st, "ac:submissions:run").await, 1, "enqueued once");
+
+    // The token from the first response still works after the retry: the platform keeps using
+    // it, so a dedupe hit must not disturb it.
+    let url = format!("{}/api/v1/submissions/{id}", st.url);
+    // A deployment that configures AC_API_KEY requires it on every route, probes aside, so the
+    // platform sends both its key and the job's token. Only the key-less variant would be
+    // refused, by the middleware, before ownership is even considered.
+    let r = http()
+        .get(format!("{url}?stream_token={stream_token}"))
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let body = r.text().await.unwrap();
+    assert_eq!(
+        status, 200,
+        "the first stream token stopped working: {status} {body}"
+    );
+
+    // And the retrying caller can read the job with nothing but its key, which is the
+    // property the whole change exists for: a retry must not need the first response.
+    let r = http()
+        .get(&url)
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let body = r.text().await.unwrap();
+    assert_eq!(
+        status, 200,
+        "reading with the key alone returned {status}: {body}"
+    );
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["job_id"], id);
+
+    // A deployment configures one key, so a different one is not a second principal: it is
+    // unauthenticated and can neither read this job nor submit under this key's scope.
+    let r = http()
+        .get(&url)
+        .header("x-api-key", OTHER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = post_execute_key(&st, &body, OTHER).await;
+    assert_eq!(r.status(), 401);
+}
+
+async fn post_execute_key(st: &common::Stack, body: &str, key: &str) -> reqwest::Response {
+    http()
+        .post(format!("{}/api/v1/execute", st.url))
+        .header("content-type", "application/json")
+        .header("x-api-key", key)
+        .body(body.to_owned())
+        .send()
+        .await
+        .unwrap()
 }

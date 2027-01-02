@@ -116,7 +116,7 @@ func main() {
 
 	// Workers (dual-consumer weighted fair queuing)
 	var workerWg sync.WaitGroup
-	w := worker.New(pool, judge, dualConsumer, pubsub, rdb, cfg.JobTimeout, cfg.TestParallelism, cfg.CompileCacheTTL)
+	w := worker.New(pool, judge, dualConsumer, pubsub, cfg.JobTimeout, cfg.TestParallelism, cfg.CompileCacheTTL)
 	w.Start(ctx, cfg.WorkerCount, &workerWg)
 
 	// Reclaimer — picks up stuck messages every 30s
@@ -137,7 +137,7 @@ func main() {
 	bgWg.Add(1)
 	go func() {
 		defer bgWg.Done()
-		reapOrphans(ctx, pool, runStream)
+		reapOrphans(ctx, pool, rdb, runStream)
 	}()
 
 	if cfg.DBRetentionDays > 0 {
@@ -164,6 +164,7 @@ func main() {
 	// HTTP Gateway
 	mux := http.NewServeMux()
 	h := gateway.NewTieredHandler(pool, submitStream, runStream, bulkStream, pubsub, judge, rdb, rl, unauthRL, cfg.AdmissionMaxQueueDepth, cfg.WorkerCount, trustedProxies)
+	h.SetExecutionPolicy(cfg.AuthEnabled && !cfg.AllowUnauth, cfg.JobTimeout)
 	h.Register(mux)
 	h.StartLanguageProbe(ctx, 5*time.Minute)
 
@@ -180,7 +181,8 @@ func main() {
 				os.Exit(1)
 			}
 			defer appPool.Close()
-			slog.Info("app-role pool connected (RLS active)", "url_prefix", cfg.DatabaseAppURL[:min(len(cfg.DatabaseAppURL), 30)])
+			h.SetAppPool(appPool)
+			slog.Info("app-role pool connected")
 		}
 		authMw, err := auth.NewMiddleware(cfg.OIDCIssuer, cfg.OIDCJWKSURL, cfg.OIDCAudience, pool, appPool)
 		if err != nil {
@@ -330,13 +332,27 @@ func pruneRetention(ctx context.Context, pool *pgxpool.Pool, retentionDays int) 
 	}
 }
 
-func reapOrphans(ctx context.Context, pool *pgxpool.Pool, runStream *queue.Stream) {
+func reapOrphans(ctx context.Context, pool *pgxpool.Pool, rdb *redis.Client, runStream *queue.Stream) {
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
+	dispatchTicker := time.NewTicker(5 * time.Second)
+	defer dispatchTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-dispatchTicker.C:
+			due, err := db.DueDispatches(ctx, pool)
+			if err != nil {
+				slog.Warn("durable dispatch lookup failed", "err", err)
+				continue
+			}
+			for _, job := range due {
+				stream := queue.NewStream(rdb, job.Stream, runStream.GroupName())
+				if err := stream.Enqueue(ctx, job.ID); err != nil {
+					slog.Warn("durable dispatch failed", "submission_id", job.ID, "err", err)
+				}
+			}
 		case <-ticker.C:
 			orphans, err := db.OrphanedSubmissions(ctx, pool)
 			if err != nil {
@@ -359,22 +375,23 @@ func reapOrphans(ctx context.Context, pool *pgxpool.Pool, runStream *queue.Strea
 	}
 }
 
-func scrapeQueueDepth(ctx context.Context, rdb *redis.Client, streams ...string) {
-	scrape := func() {
-		for _, stream := range streams {
-			if stream == "" {
-				continue
-			}
-			length, err := rdb.XLen(ctx, stream).Result()
-			if err == nil {
-				metrics.QueueDepth.WithLabelValues(stream).Set(float64(length))
-			}
+func sampleQueueDepth(ctx context.Context, rdb *redis.Client, streams ...string) {
+	for _, stream := range streams {
+		if stream == "" {
+			continue
 		}
-		if length, err := rdb.XLen(ctx, "ac:dlq:poison").Result(); err == nil {
-			metrics.DLQPoisonStreamDepth.Set(float64(length))
+		length, err := rdb.XLen(ctx, stream).Result()
+		if err == nil {
+			metrics.QueueDepth.WithLabelValues(stream).Set(float64(length))
 		}
 	}
-	scrape() // immediate first reading
+	if length, err := rdb.XLen(ctx, "ac:dlq:poison").Result(); err == nil {
+		metrics.DLQPoisonStreamDepth.Set(float64(length))
+	}
+}
+
+func scrapeQueueDepth(ctx context.Context, rdb *redis.Client, streams ...string) {
+	sampleQueueDepth(ctx, rdb, streams...) // immediate first reading
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -382,7 +399,7 @@ func scrapeQueueDepth(ctx context.Context, rdb *redis.Client, streams ...string)
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			scrape()
+			sampleQueueDepth(ctx, rdb, streams...)
 		}
 	}
 }

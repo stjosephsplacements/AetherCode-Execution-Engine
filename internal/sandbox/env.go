@@ -31,14 +31,17 @@ var deniedEnvPrefixes = []string{
 	"MALLOC_", // glibc allocator tuning
 	"PYTHON",  // python3: PYTHONSTARTUP, PYTHONPATH, ...
 	"NODE_",   // node: NODE_OPTIONS=--require, NODE_PATH
-	"BUN_",    // bun (typescript): BUN_OPTIONS=--preload
-	"JAVA_",   // java, kotlin: JAVA_TOOL_OPTIONS, JAVA_OPTS
-	"_JAVA_",  // java, kotlin: _JAVA_OPTIONS
-	"JDK_",    // java, kotlin: JDK_JAVA_OPTIONS
-	"MONO_",   // mono (csharp): MONO_ENV_OPTIONS, MONO_PATH
-	"RUBY",    // ruby: RUBYOPT=-r, RUBYLIB
-	"PHP",     // php: PHPRC, PHP_INI_SCAN_DIR (auto_prepend_file)
-	"BASH",    // bash: BASH_ENV, BASHOPTS
+	"JAVA_",   // java: JAVA_TOOL_OPTIONS, JAVA_OPTS
+	"_JAVA_",  // java: _JAVA_OPTIONS
+	"JDK_",    // java: JDK_JAVA_OPTIONS
+	// No .NET language is offered any more, but the prefixes stay blocked: they are the
+	// ones that run code before a submission (DOTNET_STARTUP_HOOKS, NUGET restore hooks),
+	// and a language that comes back should not bring that hole with it.
+	"DOTNET_",
+	"NUGET_",
+	"RUBY", // ruby: RUBYOPT=-r, RUBYLIB
+	"PHP",  // php: PHPRC, PHP_INI_SCAN_DIR (auto_prepend_file)
+	"BASH", // bash: BASH_ENV, BASHOPTS
 }
 
 var deniedEnvKeys = map[string]bool{
@@ -56,6 +59,7 @@ var deniedEnvKeys = map[string]bool{
 	"GOMEMLIMIT":     true,
 	"GOMAXPROCS":     true,
 	"GOTRACEBACK":    true,
+	"GOROOT":         true, // go toolchain root; no language sets it, so a caller must not either
 }
 
 // reservedEnvKeys are the keys the engine itself sets for any language

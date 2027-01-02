@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/redis/go-redis/v9"
@@ -41,16 +43,22 @@ const streamTokenKeyPrefix = "ac:stoken:"
 // it in Redis keyed to the job ID. Unauthenticated callers must present it to
 // open the SSE stream, preventing UUIDv7-guessing attacks.
 func newStreamToken(ctx context.Context, rdb *redis.Client, jobID string) (string, error) {
+	token, err := generateStreamToken()
+	if err != nil {
+		return "", err
+	}
+	if err := rdb.Set(ctx, streamTokenKeyPrefix+jobID, token, streamTokenTTL).Err(); err != nil {
+		return "", fmt.Errorf("stream token: store: %w", err)
+	}
+	return token, nil
+}
+
+func generateStreamToken() (string, error) {
 	b := make([]byte, 20)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("stream token: generate: %w", err)
 	}
-	token := base64.RawURLEncoding.EncodeToString(b)
-	key := streamTokenKeyPrefix + jobID
-	if err := rdb.Set(ctx, key, token, streamTokenTTL).Err(); err != nil {
-		return "", fmt.Errorf("stream token: store: %w", err)
-	}
-	return token, nil
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 // verifyStreamToken checks that token matches the stored token for jobID.
@@ -66,10 +74,15 @@ func verifyStreamToken(ctx context.Context, rdb *redis.Client, jobID, token stri
 	return subtle.ConstantTimeCompare([]byte(stored), []byte(token)) == 1
 }
 
+func (h *Handler) verifyJobToken(ctx context.Context, id uuid.UUID, token string) bool {
+	return token != "" && (verifyStreamToken(ctx, h.rdb, id.String(), token) ||
+		h.pool != nil && db.VerifyExecutionToken(ctx, h.pool, id, token))
+}
+
 // checkOwnership verifies that the caller owns sub. For authenticated callers it
 // checks tenant and user ID; for unauthenticated callers it verifies the stream_token.
 // Writes the appropriate error response and returns false when access is denied.
-func checkOwnership(ctx context.Context, w http.ResponseWriter, rdb *redis.Client, sub *model.Submission, identity auth.Identity, hasAuth bool, jobID, streamToken string) bool {
+func (h *Handler) checkOwnership(ctx context.Context, w http.ResponseWriter, sub *model.Submission, identity auth.Identity, hasAuth bool, streamToken string) bool {
 	if hasAuth {
 		if sub.TenantID != identity.TenantID || sub.UserID == nil || *sub.UserID != identity.UserID {
 			jsonError(w, "not found", http.StatusNotFound)
@@ -78,7 +91,7 @@ func checkOwnership(ctx context.Context, w http.ResponseWriter, rdb *redis.Clien
 		return true
 	}
 	tokenCtx, tokenCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	valid := verifyStreamToken(tokenCtx, rdb, jobID, streamToken)
+	valid := h.verifyJobToken(tokenCtx, sub.ID, streamToken)
 	tokenCancel()
 	if !valid {
 		jsonError(w, "invalid or missing stream_token", http.StatusUnauthorized)
@@ -92,6 +105,7 @@ var Version = "dev"
 
 type Handler struct {
 	pool                   *pgxpool.Pool
+	appPool                *pgxpool.Pool
 	submitStream           *queue.Stream
 	runStream              *queue.Stream
 	bulkStream             *queue.Stream
@@ -112,7 +126,42 @@ type Handler struct {
 	// available is the last language probe: language id to whether its
 	// executables exist in the sandbox. Nil until the first probe succeeds, in
 	// which case every language is accepted.
-	available atomic.Pointer[map[string]bool]
+	available                atomic.Pointer[map[string]bool]
+	requireExecutionIdentity bool
+	jobTimeout               time.Duration
+}
+
+// SetExecutionPolicy configures the execution route before serving.
+func (h *Handler) SetExecutionPolicy(required bool, timeout time.Duration) {
+	h.requireExecutionIdentity = required
+	h.jobTimeout = timeout
+}
+
+func (h *Handler) SetAppPool(pool *pgxpool.Pool) {
+	h.appPool = pool
+}
+
+func (h *Handler) publicSubmission(ctx context.Context, id uuid.UUID, identity auth.Identity, authenticated bool) (*model.Submission, error) {
+	if authenticated && h.appPool != nil {
+		return db.GetOwnedSubmission(ctx, h.appPool, id, identity.TenantID, identity.UserID)
+	}
+	return db.GetSubmission(ctx, h.pool, id)
+}
+
+func (h *Handler) publicTestResults(ctx context.Context, id uuid.UUID, identity auth.Identity, authenticated bool) ([]model.TestResult, error) {
+	if !authenticated || h.appPool == nil {
+		return db.GetTestResults(ctx, h.pool, id)
+	}
+	tx, err := db.CallerTransaction(ctx, h.appPool, identity.TenantID, identity.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	results, err := db.GetTestResults(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	return results, tx.Commit(ctx)
 }
 
 func NewHandler(pool *pgxpool.Pool, submitStream, runStream *queue.Stream, pubsub *queue.PubSub, judge *sandbox.Client, rdb *redis.Client, rateLimiter *ratelimit.Limiter, unauthLimiter *ratelimit.Limiter, admissionMaxQueueDepth int, workerCount int, trustedProxies []*net.IPNet) *Handler {
@@ -135,6 +184,7 @@ func NewTieredHandler(pool *pgxpool.Pool, submitStream, runStream, bulkStream *q
 		ingestSem:              make(chan struct{}, 512),
 		startTime:              time.Now(),
 		workerCount:            workerCount,
+		jobTimeout:             90 * time.Second,
 		trustedProxies:         trustedProxies,
 	}
 }
@@ -218,6 +268,11 @@ const maxIdempotencyKeyLen = 255 // bytes; matches typical DB index page size
 const maxCallbackSecretLen = 256 // bytes; cap to prevent DoS via oversized secrets
 
 func (h *Handler) HandleExecute(w http.ResponseWriter, r *http.Request) {
+	identity, hasAuth := auth.GetIdentity(r.Context())
+	if h.requireExecutionIdentity && !hasAuth {
+		jsonError(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
 	ct := r.Header.Get("Content-Type")
 	if ct == "" || !strings.HasPrefix(ct, "application/json") {
 		jsonError(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
@@ -265,7 +320,6 @@ func (h *Handler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	identity, hasAuth := auth.GetIdentity(ctx)
 
 	if len(req.Tests) == 0 {
 		jsonError(w, "at least one test is required", http.StatusBadRequest)
@@ -491,38 +545,11 @@ func (h *Handler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 		sub.IdempotencyKey = req.IdempotencyKey
 	}
 
-	// Idempotency check
-	var jobID uuid.UUID
-	if sub.IdempotencyKey != nil && sub.UserID != nil {
-		existingID, isNew, err := db.InsertSubmissionIdempotent(ctx, h.pool, sub)
-		if err != nil {
-			slog.Error("idempotent insert failed", "err", err)
-			jsonError(w, "internal error", http.StatusInternalServerError)
-			return
-		}
-		if !isNew {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			json.NewEncoder(w).Encode(executeResponse{JobID: existingID.String()}) //nolint:errcheck // best-effort: write the idempotent response
-			return
-		}
-		jobID = existingID
-	} else {
-		if err := db.InsertSubmission(ctx, h.pool, sub); err != nil {
-			slog.Error("insert submission failed", "err", err)
-			jsonError(w, "internal error", http.StatusInternalServerError)
-			return
-		}
-		jobID = id
-	}
-
-	// Store tests + publish QUEUED event + enqueue in a single Redis pipeline
 	tests := make([]queue.TestData, len(req.Tests))
 	for i, t := range req.Tests {
 		tests[i] = queue.TestData{Input: t.Input, ExpectedOutput: t.ExpectedOutput, Env: testEnvs[i]}
 	}
 
-	queuedEvt := eventlog.New(jobID.String(), eventlog.EventQueued, nil)
 	testSet := queue.TestSet{
 		Tests:              tests,
 		Limits:             limits,
@@ -539,24 +566,40 @@ func (h *Handler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 		CallbackSecret: req.CallbackSecret,
 		Output:         req.Output,
 	}
-	if err := h.pubsub.PrepareAndEnqueue(ctx, jobID.String(), testSet, queuedEvt, targetStream.StreamName()); err != nil {
-		slog.Error("enqueue failed", "submission_id", jobID, "err", err)
+	payload, callback, err := h.pubsub.EncodeExecutionInput(testSet)
+	if err != nil {
+		slog.Error("encode execution input failed", "err", err)
 		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-
-	resp := executeResponse{JobID: jobID.String()}
-
-	// Issue a stream token for every new job. Unauthenticated callers need it to
-	// open the SSE stream or cancel the job; authenticated callers may use their
-	// JWT instead.
-	tok, err := newStreamToken(ctx, h.rdb, jobID.String())
+	token, err := generateStreamToken()
 	if err != nil {
-		slog.Warn("failed to generate stream token", "job_id", jobID, "err", err)
-		// Non-fatal: the client will need auth to stream, but the job is queued.
-	} else {
-		resp.StreamToken = tok
+		jsonError(w, "internal error", http.StatusInternalServerError)
+		return
 	}
+	expiresAt := time.Now().Add(h.jobTimeout).UnixMilli()
+	jobID, inserted, err := db.AcceptExecution(ctx, h.pool, sub, payload, callback, targetStream.StreamName(), expiresAt, token)
+	if err != nil {
+		slog.Error("accept execution failed", "err", err)
+		jsonError(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !inserted {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(executeResponse{JobID: jobID.String()}) //nolint:errcheck
+		return
+	}
+	queuedEvt := eventlog.New(jobID.String(), eventlog.EventQueued, nil)
+	notifyCtx, notifyCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer notifyCancel()
+	if err := h.pubsub.PrepareAndEnqueue(notifyCtx, jobID.String(), testSet, queuedEvt, targetStream.StreamName()); err != nil {
+		slog.Warn("Redis notification failed; durable dispatch will retry", "submission_id", jobID, "err", err)
+	}
+	if err := h.rdb.Set(notifyCtx, streamTokenKeyPrefix+jobID.String(), token, streamTokenTTL).Err(); err != nil {
+		slog.Warn("could not cache stream token", "submission_id", jobID, "err", err)
+	}
+	resp := executeResponse{JobID: jobID.String(), StreamToken: token}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -717,17 +760,22 @@ func (h *Handler) HandleCancel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	identity, hasAuth := auth.GetIdentity(ctx)
 
-	sub, err := db.GetSubmission(ctx, h.pool, parsedID)
+	sub, err := h.publicSubmission(ctx, parsedID, identity, hasAuth)
 	if err != nil {
 		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
 
-	if !checkOwnership(ctx, w, h.rdb, sub, identity, hasAuth, parsedID.String(), r.URL.Query().Get("stream_token")) {
+	if !h.checkOwnership(ctx, w, sub, identity, hasAuth, r.URL.Query().Get("stream_token")) {
 		return
 	}
 
-	if err := db.CancelSubmission(ctx, h.pool, parsedID); err != nil {
+	if hasAuth && h.appPool != nil {
+		err = db.CancelOwnedSubmission(ctx, h.appPool, parsedID, identity.TenantID, identity.UserID)
+	} else {
+		err = db.CancelSubmission(ctx, h.pool, parsedID)
+	}
+	if err != nil {
 		// Already terminal — return 409 Conflict
 		jsonError(w, "submission is not cancellable (already terminal or not found)", http.StatusConflict)
 		return
@@ -785,13 +833,13 @@ func (h *Handler) HandleGetSubmission(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	identity, hasAuth := auth.GetIdentity(ctx)
 
-	sub, err := db.GetSubmission(ctx, h.pool, parsedID)
+	sub, err := h.publicSubmission(ctx, parsedID, identity, hasAuth)
 	if err != nil {
-		jsonError(w, "not found", http.StatusNotFound)
+		writeSubmissionReadError(w, err)
 		return
 	}
 
-	if !checkOwnership(ctx, w, h.rdb, sub, identity, hasAuth, parsedID.String(), r.URL.Query().Get("stream_token")) {
+	if !h.checkOwnership(ctx, w, sub, identity, hasAuth, r.URL.Query().Get("stream_token")) {
 		return
 	}
 
@@ -808,8 +856,15 @@ func (h *Handler) HandleGetSubmission(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:     sub.CreatedAt,
 	}
 
-	testResults, err := db.GetTestResults(ctx, h.pool, parsedID)
-	if err == nil && len(testResults) > 0 {
+	if (sub.Status == model.StatusCompleted || sub.Status == model.StatusFailed) && sub.TestCount > 0 {
+		testResults, err := h.publicTestResults(ctx, parsedID, identity, hasAuth)
+		if err == nil && len(testResults) == 0 {
+			_, err = h.publicSubmission(ctx, parsedID, identity, hasAuth)
+		}
+		if err != nil {
+			writeSubmissionReadError(w, err)
+			return
+		}
 		resp.Results = make([]testResultOutput, len(testResults))
 		for i, tr := range testResults {
 			resp.Results[i] = testResultOutput{
@@ -826,6 +881,15 @@ func (h *Handler) HandleGetSubmission(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(resp) //nolint:errcheck
+}
+
+func writeSubmissionReadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		jsonError(w, "not found", http.StatusNotFound)
+		return
+	}
+	slog.Warn("submission lookup failed", "err", err)
+	jsonError(w, "internal error", http.StatusInternalServerError)
 }
 
 // languageAvailable reports whether the last probe found the language's

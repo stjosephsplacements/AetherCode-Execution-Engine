@@ -109,12 +109,6 @@ submit_and_check "JS accepted" \
   '{"language":"javascript","source_code":"const readline = require(\"readline\");\nconst rl = readline.createInterface({ input: process.stdin });\nrl.on(\"line\", (line) => { console.log(parseInt(line) * 2); rl.close(); });","tests":[{"input":"21\n","expected_output":"42\n"}]}' \
   "accepted"
 
-# ── SQLite ──
-echo "── SQLite ──"
-submit_and_check "SQLite accepted" \
-  '{"language":"sqlite","source_code":"CREATE TABLE t(x INTEGER);\nINSERT INTO t VALUES(1),(2),(3);\nSELECT SUM(x) FROM t;","tests":[{"input":"","expected_output":"6\n"}]}' \
-  "accepted"
-
 # ── Go ──
 echo "── Go ──"
 submit_and_check "Go accepted" \

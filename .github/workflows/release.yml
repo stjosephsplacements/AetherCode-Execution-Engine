@@ -59,6 +59,11 @@ jobs:
           tar -C dist/pkg -czf dist/aethercode-exec-rs_linux_amd64.tar.gz .
           (cd dist && sha256sum ./*.tar.gz > checksums.txt)
 
+      - name: Verify the engine image against the judge image
+        run: |
+          docker build -t aethercode-go-judge:release-check docker/go-judge
+          bash scripts/release/smoke.sh "$IMAGE:$TAG" aethercode-go-judge:release-check
+
       - name: Push the image
         id: push
         run: |
@@ -66,6 +71,23 @@ jobs:
           docker push "$IMAGE:latest"
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")
           echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
+
+      # The image that ships is the image that gets scanned: this runs on the
+      # pushed digest, not on a rebuild. supply-chain.yml scans the same
+      # Dockerfile on every PR; this is the check that the released bytes are
+      # the ones that passed.
+      - name: Trivy scan of the published digest
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_IGNOREFILE: .trivyignore.yaml
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          scanners: vuln,secret
+          format: table
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          exit-code: "1"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -79,7 +101,19 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
+      - name: Generate the published image SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: dist/engine-image.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" dist/*.tar.gz dist/checksums.txt --verify-tag --title "$TAG" --notes-file notes.md
+        run: |
+          (cd dist && sha256sum engine-image.spdx.json >> checksums.txt)
+          gh release create "$TAG" dist/*.tar.gz dist/checksums.txt dist/engine-image.spdx.json \
+            --verify-tag --title "$TAG" --notes-file notes.md

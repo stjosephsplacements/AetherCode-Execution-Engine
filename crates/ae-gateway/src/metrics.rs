@@ -52,6 +52,7 @@ pub struct Metrics {
     pub rate_limit_rejections: IntCounterVec,
     pub poison_messages: IntCounter,
     pub dlq_poison_stream_depth: Gauge,
+    pub webhook_callbacks_dropped: Gauge,
     pub stage_duration: HistogramVec,
     pub queue_age: GaugeVec,
     pub compile_cache_hits: IntCounter,
@@ -134,6 +135,10 @@ impl Metrics {
                 "dlq_poison_stream_depth",
                 "Current XLEN of the ac:dlq:poison dead-letter stream.",
             ))?,
+            webhook_callbacks_dropped: Gauge::with_opts(opts(
+                "webhook_callbacks_dropped",
+                "Verdict callbacks dropped in the last hour after exhausting their retries.",
+            ))?,
             stage_duration: HistogramVec::new(
                 hopts(
                     "stage_duration_seconds",
@@ -184,6 +189,7 @@ impl Metrics {
         r.register(Box::new(m.rate_limit_rejections.clone()))?;
         r.register(Box::new(m.poison_messages.clone()))?;
         r.register(Box::new(m.dlq_poison_stream_depth.clone()))?;
+        r.register(Box::new(m.webhook_callbacks_dropped.clone()))?;
         r.register(Box::new(m.stage_duration.clone()))?;
         r.register(Box::new(m.queue_age.clone()))?;
         r.register(Box::new(m.compile_cache_hits.clone()))?;
@@ -237,6 +243,58 @@ pub fn verdict_label(v: Verdict) -> String {
 /// plus `/livez` (always 200) and `/readyz` (200 while `ready` is set, else 503), so
 /// worker-only pods, which serve no public HTTP, have probe endpoints. Nothing else.
 pub fn metrics_router(ready: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Router {
+    probe_router().route(
+        "/readyz",
+        get(move || {
+            let ready = ready.clone();
+            async move {
+                if ready.load(std::sync::atomic::Ordering::SeqCst) {
+                    (StatusCode::OK, "ok\n").into_response()
+                } else {
+                    (StatusCode::SERVICE_UNAVAILABLE, "not ready\n").into_response()
+                }
+            }
+        }),
+    )
+}
+
+/// [`metrics_router`] whose `/readyz` also requires PostgreSQL to answer, so a worker pod
+/// with an unreachable database leaves the deployment instead of reporting ready.
+///
+/// Redis is not part of it: with Redis down a worker still claims durable jobs from
+/// PostgreSQL, and gating on it would turn a Redis restart into a total outage.
+pub fn metrics_router_with_deps(
+    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    db: ae_db::Db,
+) -> Router {
+    probe_router().route(
+        "/readyz",
+        get(move || {
+            let (ready, db) = (ready.clone(), db.clone());
+            async move {
+                if !ready.load(std::sync::atomic::Ordering::SeqCst) {
+                    return (StatusCode::SERVICE_UNAVAILABLE, "not ready\n").into_response();
+                }
+                let ok = matches!(
+                    tokio::time::timeout(
+                        Duration::from_millis(1500),
+                        sqlx::query("SELECT 1").execute(db.pool()),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
+                if ok {
+                    (StatusCode::OK, "ok\n").into_response()
+                } else {
+                    (StatusCode::SERVICE_UNAVAILABLE, "database unavailable\n").into_response()
+                }
+            }
+        }),
+    )
+}
+
+/// `/metrics` and `/livez`, shared by both probe routers.
+fn probe_router() -> Router {
     Router::new()
         .route(
             "/metrics",
@@ -251,16 +309,6 @@ pub fn metrics_router(ready: std::sync::Arc<std::sync::atomic::AtomicBool>) -> R
             }),
         )
         .route("/livez", get(livez))
-        .route(
-            "/readyz",
-            get(move || async move {
-                if ready.load(std::sync::atomic::Ordering::SeqCst) {
-                    (StatusCode::OK, "ok\n").into_response()
-                } else {
-                    (StatusCode::SERVICE_UNAVAILABLE, "not ready\n").into_response()
-                }
-            }),
-        )
 }
 
 /// Records `ac_http_requests_total` and `ac_http_request_duration_seconds` with the route
@@ -356,15 +404,36 @@ impl JobObserver for WorkerMetrics {
 
 /// One reading of `ac_queue_depth`, `ac_queue_age_seconds`, `ac_poison_messages_total`
 /// and `ac_dlq_poison_stream_depth` (the poison counter follows the queue's dead-letter count).
-pub async fn sample_queues(queue: &Queue) {
+pub async fn sample_queues(queue: &Queue, database: Option<&ae_db::Db>) {
     let m = metrics();
     for s in queue.streams() {
+        let scheduled = if let Some(db) = database {
+            match tokio::time::timeout(Duration::from_secs(2), db.scheduled_metrics(s)).await {
+                Ok(Ok(sample)) => Some(sample),
+                _ => None,
+            }
+        } else {
+            Some((0, 0.0))
+        };
         if let Ok(d) = queue.depth(s).await {
             #[allow(clippy::cast_precision_loss)]
-            m.queue_depth.with_label_values(&[s]).set(d as f64);
+            m.queue_depth
+                .with_label_values(&[s])
+                .set(d as f64 + scheduled.map_or(0, |(count, _)| count) as f64);
+        } else if let Some((count, _)) = scheduled.filter(|_| database.is_some()) {
+            #[allow(clippy::cast_precision_loss)]
+            m.queue_depth.with_label_values(&[s]).set(count as f64);
+        } else {
+            let _ = m.queue_depth.remove_label_values(&[s]);
         }
         if let Ok(age) = queue.oldest_age(s).await {
-            m.queue_age.with_label_values(&[s]).set(age.as_secs_f64());
+            m.queue_age
+                .with_label_values(&[s])
+                .set(age.as_secs_f64().max(scheduled.map_or(0.0, |(_, age)| age)));
+        } else if let Some((_, age)) = scheduled.filter(|_| database.is_some()) {
+            m.queue_age.with_label_values(&[s]).set(age);
+        } else {
+            let _ = m.queue_age.remove_label_values(&[s]);
         }
     }
     let poisoned = queue.poisoned();
@@ -376,15 +445,26 @@ pub async fn sample_queues(queue: &Queue) {
         #[allow(clippy::cast_precision_loss)]
         m.dlq_poison_stream_depth.set(d as f64);
     }
+    if let Some(db) = database
+        && let Ok(Ok(dropped)) =
+            tokio::time::timeout(Duration::from_secs(2), db.dropped_callbacks()).await
+    {
+        #[allow(clippy::cast_precision_loss)]
+        m.webhook_callbacks_dropped.set(dropped as f64);
+    }
 }
 
 /// Samples the queues now and then every `every` (Go: `scrapeQueueDepth`, 15 s).
-pub fn spawn_queue_sampler(queue: Queue, every: Duration) -> tokio::task::JoinHandle<()> {
+pub fn spawn_queue_sampler(
+    queue: Queue,
+    database: Option<ae_db::Db>,
+    every: Duration,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(every);
         loop {
             tick.tick().await;
-            sample_queues(&queue).await;
+            sample_queues(&queue, database.as_ref()).await;
         }
     })
 }

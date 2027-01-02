@@ -4,9 +4,8 @@
 //! stream, so a client disconnect drops it at once.
 
 use crate::auth::Identity;
-use crate::delivery::Delivered;
+use crate::delivery::{Delivered, terminal_event};
 use crate::handlers::{AppState, verify_token};
-use ae_core::eventlog::{Event, EventType};
 use ae_queue::Subscription;
 use axum::Extension;
 use axum::body::{Body, Bytes};
@@ -19,7 +18,7 @@ use std::pin::Pin;
 use std::time::Duration;
 use tokio::time::{Instant, Interval, Sleep};
 
-/// Longest a stream stays open; then a stored or synthetic VERDICT ends it.
+/// Longest a connection stays open before it returns a verdict or asks the client to reconnect.
 pub const SSE_MAX_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// Keepalive comment interval.
 pub const SSE_HEARTBEAT: Duration = Duration::from_secs(15);
@@ -70,7 +69,8 @@ impl Live {
             tokio::select! {
                 () = &mut self.deadline => {
                     self.done = true;
-                    break self.deadline_frame().await;
+                    let event = terminal_event(&self.st, &self.job_id, &mut self.seen).await;
+                    break Some(event.map_or_else(|| RECONNECT_FRAME.to_vec(), |ev| ev.marshal_sse()));
                 }
                 _ = self.heartbeat.tick() => break Some(HEARTBEAT_FRAME.to_vec()),
                 ev = sub.recv() => {
@@ -95,57 +95,6 @@ impl Live {
             self.sub = Some(sub);
         }
         frame
-    }
-
-    /// Lifetime over: a terminal event that reached the log meanwhile, else the
-    /// database verdict (the log expires after 10 min), else a synthetic
-    /// `internal_error` VERDICT that is also persisted to the log.
-    async fn deadline_frame(&mut self) -> Option<Vec<u8>> {
-        let q = &self.st.queue;
-        let latest = tokio::time::timeout(LOOKUP_TIMEOUT, q.replay(&self.job_id))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-        if let Some(ev) = latest.iter().find(|e| e.is_terminal()) {
-            // `None` when the client already has it.
-            return self.seen.admit(&ev.id).then(|| ev.marshal_sse());
-        }
-        if let Ok(Ok(Some(sub))) =
-            tokio::time::timeout(LOOKUP_TIMEOUT, self.st.db.get_submission(&self.job_id)).await
-            && matches!(
-                sub.status,
-                ae_core::model::Status::Completed | ae_core::model::Status::Failed
-            )
-        {
-            let verdict = sub
-                .verdict
-                .map(crate::metrics::verdict_label)
-                .unwrap_or_default();
-            let ev = Event::new(
-                &self.job_id,
-                EventType::Verdict,
-                Some(serde_json::json!({
-                    "verdict": verdict,
-                    "tests_passed": sub.tests_passed,
-                    "test_count": sub.test_count,
-                })),
-            );
-            return Some(ev.marshal_sse());
-        }
-        let ev = Event::new(
-            &self.job_id,
-            EventType::Verdict,
-            Some(serde_json::json!({
-                "verdict": "internal_error",
-                "error": "no verdict within timeout",
-            })),
-        );
-        match tokio::time::timeout(LOOKUP_TIMEOUT, q.publish(&ev)).await {
-            Ok(Ok(())) => {}
-            _ => tracing::warn!(job_id = %self.job_id, "sse: failed to persist timeout event"),
-        }
-        Some(ev.marshal_sse())
     }
 }
 
@@ -172,16 +121,29 @@ pub async fn stream(
         .to_owned();
 
     if let Some(Extension(id)) = identity {
-        let sub = tokio::time::timeout(LOOKUP_TIMEOUT, st.db.get_submission(&job_id)).await;
-        let owner = matches!(&sub, Ok(Ok(Some(s)))
-            if s.tenant_id == id.tenant_id.to_string()
-                && s.user_id.as_deref() == Some(id.user_id.to_string().as_str()));
-        if !owner {
+        let owner = tokio::time::timeout(
+            LOOKUP_TIMEOUT,
+            st.db
+                .get_owned_submission(&job_id, id.tenant_id, id.user_id),
+        )
+        .await;
+        if !matches!(owner, Ok(Ok(Some(_)))) {
             return plain_error(StatusCode::NOT_FOUND, r#"{"error":"not found"}"#);
         }
     } else {
         let token = query.get("stream_token").map_or("", String::as_str);
-        if !verify_token(&st.queue, &job_id, token).await {
+        let principal = st.auth.api_key_principal(&headers);
+        // Bounded like the identity lookup above: a stalled database must not hold a stream
+        // open, and a timeout counts as no match so the stream token still gets checked.
+        let owned_by_key = match &principal {
+            Some(p) => {
+                let found =
+                    tokio::time::timeout(LOOKUP_TIMEOUT, st.db.submission_principal(&job_id)).await;
+                matches!(found, Ok(Ok(Some(ref stored))) if stored == p)
+            }
+            None => false,
+        };
+        if !owned_by_key && !verify_token(&st, &job_id, token).await {
             return plain_error(
                 StatusCode::UNAUTHORIZED,
                 r#"{"error":"invalid or missing stream_token"}"#,

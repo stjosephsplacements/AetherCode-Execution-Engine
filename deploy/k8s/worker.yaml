@@ -1,4 +1,4 @@
-# Rust engine, worker role. Same consumer group as the Go workers: applying this takes real traffic.
+# Rust engine, authoritative worker role.
 # Replicas are owned by the queue-age HPA (hpa.yaml).
 apiVersion: apps/v1
 kind: Deployment
@@ -50,6 +50,14 @@ spec:
                 name: aethercode-exec-rs-config
             - secretRef:
                 name: aethercode-exec-secrets
+            - secretRef:
+                name: aethercode-exec-sql-provisioner
+                optional: true
+          env:
+            - name: AC_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-worker-db, key: AC_DATABASE_URL}
+            - {name: AC_DATABASE_APP_URL, value: ""}
           resources:
             requests: {cpu: "2000m", memory: "1Gi"}
             limits: {cpu: "8000m", memory: "4Gi"}

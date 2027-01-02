@@ -91,7 +91,10 @@ All metrics are Prometheus counters/histograms exposed on `127.0.0.1:6060/metric
 | `ac_queue_depth` | Gauge | stream |
 | `ac_rate_limit_rejections_total` | Counter | type (user/ip) |
 | `ac_poison_messages_total` | Counter | — |
+| `ac_dlq_poison_stream_depth` | Gauge | — |
 | `ac_reclaimer_claims_total` | Counter | stream, result (recovered/poison) |
+
+See [`deploy/grafana/dlq-poison.json`](../deploy/grafana/dlq-poison.json) ([setup guide](../deploy/grafana/README.md)) for the DLQ poison dashboard and [`deploy/monitoring/alerts.yml`](../deploy/monitoring/alerts.yml) for Prometheus alert rules.
 
 ---
 
@@ -179,7 +182,7 @@ A drop-in rewrite of the Go engine at the repo root (binary `engine`, crate `ae-
 
 ### Roles
 
-`--role all|gateway|worker` (default `AC_ROLE`, `all`). `gateway` serves HTTP and enqueues; `worker` consumes and runs jobs and serves **no public HTTP**. In Kubernetes they are separate Deployments (`deploy/k8s-overlays/`).
+`--role all|gateway|worker` (default `AC_ROLE`, `all`). `gateway` serves HTTP and enqueues; `worker` consumes and runs jobs and serves **no public HTTP**. In Kubernetes they are separate Deployments (`deploy/k8s/gateway.yaml`, `deploy/k8s/worker.yaml`).
 
 ### Shadow mode
 
@@ -214,7 +217,7 @@ Metrics: all in the table above plus `ac_stage_duration_seconds{stage}`, `ac_que
 
 ### Autoscaling
 
-The worker HPA targets the external metric `ac_queue_age_seconds_max` (target 10 s). It has no label selector (stream names contain `:`, which is not a valid selector value); the stream filter lives in the Prometheus Adapter rule (`metricsQuery: max(ac_queue_age_seconds{stream=~"ac:submissions:(submit|run)"})`) or in a KEDA `ScaledObject` Prometheus trigger. Both snippets are in `deploy/k8s-overlays/rust/hpa.yaml`. The gateway HPA uses CPU.
+The worker HPA targets the external metric `ac_queue_age_seconds_max` (target 10 s). It has no label selector (stream names contain `:`, which is not a valid selector value); the stream filter lives in the Prometheus Adapter rule (`metricsQuery: max(ac_queue_age_seconds{stream=~"ac:submissions:(submit|run)"})`) or in a KEDA `ScaledObject` Prometheus trigger. Both snippets are in `deploy/k8s/hpa.yaml`. The gateway HPA uses CPU.
 
 ### Configuration
 
@@ -233,4 +236,14 @@ Same `AC_*` variables as the Go engine (database, Redis, go-judge, OIDC, streams
 
 ### Deployment assets
 
-`Dockerfile.rs` (distroless, uid 65532, no shell), `docker-compose.yml` (profiles `rust`, `rust-shadow`), `deploy/k8s-overlays/rust/` (gateway and worker Deployments, HPA, PDB, NetworkPolicy; applying it is a real cutover because the workers share the Go consumer group), `deploy/systemd/aethercode-exec-rs.service` with `env-rs.example`.
+`Dockerfile.rs` (distroless, uid 65532, no shell), `docker-compose.yml` (profiles `rust`, `rust-shadow`), `deploy/k8s/` (gateway and worker Deployments, HPA, PDB, NetworkPolicy, plus the shared go-judge infrastructure; `deploy/k8s-overlays/rust/` is an alias for it), `deploy/systemd/aethercode-exec-rs.service` with `env-rs.example`.
+
+
+The [durable execution ADR](adr/0001-durable-execution.md) describes
+acceptance, worker ownership, recovery and delivery.
+
+## Fleet queue and runtime roles
+
+The Rust Kubernetes overlay uses the [fleet queue and runtime role design](adr/0002-runtime-roles-and-fleet-queue.md). The queue age and depth metrics include the durable tiers when `AC_FAIR_QUEUE_MAX_UNITS` is enabled.
+
+The [SQL execution identities ADR](adr/0003-sql-execution-identities.md) describes the worker provisioner, scope-only query accounts and gateway health credentials.

@@ -62,6 +62,9 @@ pub struct Limiter {
     script: Arc<redis::Script>,
     per_minute: u32,
     burst: u32,
+    /// Key prefix, empty for the execution budget. A separate budget gets its own prefix so
+    /// one surface's traffic cannot spend the other's allowance.
+    namespace: &'static str,
 }
 
 impl Limiter {
@@ -73,12 +76,23 @@ impl Limiter {
             script: Arc::new(redis::Script::new(SCRIPT)),
             per_minute,
             burst,
+            namespace: "",
         }
+    }
+
+    /// Keeps this limiter's counters in their own key space. The read surface uses its own
+    /// prefix: sharing `ac:ratelimit:<user>` with `/execute` would let polling spend the
+    /// submission quota and submissions spend the read quota.
+    #[must_use]
+    pub fn with_namespace(mut self, namespace: &'static str) -> Self {
+        self.namespace = namespace;
+        self
     }
 
     /// Authenticated user, key `ac:ratelimit:<user>`.
     pub async fn check(&self, user: Uuid) -> Decision {
-        self.run(&format!("ac:ratelimit:{user}")).await
+        self.run(&format!("ac:ratelimit:{}{user}", self.namespace))
+            .await
     }
 
     /// Unauthenticated client IP, key `ac:ratelimit:ip:<ip>`; always allowed when
@@ -87,7 +101,8 @@ impl Limiter {
         if self.per_minute == 0 {
             return ALLOW;
         }
-        self.run(&format!("ac:ratelimit:ip:{ip}")).await
+        self.run(&format!("ac:ratelimit:{}ip:{ip}", self.namespace))
+            .await
     }
 
     async fn run(&self, key: &str) -> Decision {
@@ -239,6 +254,128 @@ where
                 Ok(()) => inner.call(req).await,
                 Err(resp) => Ok(*resp),
             }
+        })
+    }
+}
+
+/// Reads per minute a single caller may make on the API surface outside `/execute`:
+/// the polling endpoint, the event streams, the language list and the submission routes.
+///
+/// Generous on purpose. A client polling its own submission once a second uses 60, so this
+/// only bites a caller driving the read surface as a load generator, and the key is the user
+/// id when there is one, so a shared campus NAT address does not pool every student into one
+/// bucket.
+pub const READ_PER_MINUTE: u32 = 600;
+/// Ten a second, which a polling client never approaches.
+pub const READ_BURST: u32 = 60;
+
+/// Key prefix for the read budget, so a caller polling verdicts does not spend the
+/// submission quota that `/execute` enforces.
+const READ_NAMESPACE: &str = "read:";
+
+/// Rate limit for the read and stream routes, keyed by user id or, for an unauthenticated
+/// caller, by client IP.
+#[derive(Clone)]
+pub struct ReadLimitLayer {
+    limiter: Limiter,
+    trusted: Arc<Vec<IpNet>>,
+}
+
+impl ReadLimitLayer {
+    #[must_use]
+    pub fn new(conn: ConnectionManager, trusted: Vec<IpNet>) -> Self {
+        Self {
+            limiter: Limiter::new(conn, READ_PER_MINUTE, READ_BURST).with_namespace(READ_NAMESPACE),
+            trusted: Arc::new(trusted),
+        }
+    }
+}
+
+impl<S> Layer<S> for ReadLimitLayer {
+    type Service = ReadLimit<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        ReadLimit {
+            inner,
+            cfg: self.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ReadLimit<S> {
+    inner: S,
+    cfg: ReadLimitLayer,
+}
+
+/// Paths this layer governs: the enumerable reads, where hammering costs real work.
+///
+/// Three things are deliberately exempt, and the reason matters more than the list:
+/// the SSE stream, the websocket stream and the reads for a single submission. The
+/// platform authenticates with one API key and submits on behalf of every student in an
+/// exam, so one principal opening hundreds of verdict streams at once is the production
+/// shape, not abuse. It is also not polling: the client opens one stream per job and
+/// waits. Limiting those would throttle a live assessment at the worst possible moment.
+/// What stays limited is the surface a caller can enumerate without bound: the submission
+/// list, search, languages and the rest of `/api/v1`.
+fn limited(path: &str) -> bool {
+    if !path.starts_with("/api/v1/") || path == "/api/v1/execute" || path == "/api/v1/health" {
+        return false;
+    }
+    if matches!(path, "/api/v1/stream" | "/api/v1/ws") {
+        return false;
+    }
+    // /api/v1/submissions/<id> and anything under it: one submission's own reads.
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let single_submission =
+        segments.len() >= 4 && segments[2] == "submissions" && !segments[3].is_empty();
+    !single_submission
+}
+
+impl<S> Service<Request> for ReadLimit<S>
+where
+    S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    S::Future: Send,
+{
+    type Response = Response;
+    type Error = Infallible;
+    type Future = ResponseFuture;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        let clone = self.inner.clone();
+        let mut inner = std::mem::replace(&mut self.inner, clone);
+        let cfg = self.cfg.clone();
+        Box::pin(async move {
+            if !limited(req.uri().path()) {
+                return inner.call(req).await;
+            }
+            let identity = req.extensions().get::<Identity>().cloned();
+            let peer = peer_ip(&req);
+            let decision = match &identity {
+                Some(id) => cfg.limiter.check(id.user_id).await,
+                None => {
+                    let client = remote_ip(peer, req.headers(), &cfg.trusted);
+                    cfg.limiter.check_ip(&client).await
+                }
+            };
+            if decision.allowed {
+                return inner.call(req).await;
+            }
+            let kind = if identity.is_some() { "user" } else { "ip" };
+            crate::metrics::metrics()
+                .rate_limit_rejections
+                .with_label_values(&[kind])
+                .inc();
+            let mut resp = json_error(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
+            resp.headers_mut().insert(
+                header::RETRY_AFTER,
+                retry_after_header(decision.retry_after),
+            );
+            Ok(resp)
         })
     }
 }

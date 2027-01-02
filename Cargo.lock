@@ -54,6 +54,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sqlx",
  "testcontainers",
  "testcontainers-modules",
  "tokio",
@@ -92,6 +93,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.11.3",
  "sqlx",
  "testcontainers",
  "testcontainers-modules",
@@ -154,6 +156,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "tracing-subscriber",
  "wiremock",
 ]
 

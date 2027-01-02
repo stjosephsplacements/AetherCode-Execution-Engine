@@ -269,7 +269,7 @@ func startStack(t *testing.T, opts stackOptions) *stack {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
-	worker.New(pool, judge, dc, ps, rdb, 10*time.Second, 1, 0).Start(ctx, 1, &wg)
+	worker.New(pool, judge, dc, ps, 10*time.Second, 1, 0).Start(ctx, 1, &wg)
 	t.Cleanup(func() {
 		cancel()
 		wg.Wait()
@@ -503,7 +503,11 @@ func (f *fakePG) serve(conn net.Conn) {
 			}
 			be.Send(&pgproto3.BindComplete{})
 		case *pgproto3.Describe:
-			if strings.HasPrefix(sql, "SELECT") {
+			if strings.HasPrefix(sql, "SELECT payload FROM execution_job_payloads") {
+				be.Send(&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{
+					{Name: []byte("payload"), DataTypeOID: pgtype.ByteaOID, DataTypeSize: -1},
+				}})
+			} else if strings.HasPrefix(sql, "SELECT") {
 				be.Send(submissionRowDescription())
 			} else {
 				be.Send(&pgproto3.NoData{})
@@ -526,7 +530,12 @@ func (f *fakePG) serve(conn net.Conn) {
 				return
 			}
 		case *pgproto3.Query: // pgxpool's liveness ping ("-- ping")
-			be.Send(&pgproto3.EmptyQueryResponse{})
+			switch command := strings.ToUpper(m.String); command {
+			case "BEGIN", "COMMIT", "ROLLBACK":
+				be.Send(&pgproto3.CommandComplete{CommandTag: []byte(command)})
+			default:
+				be.Send(&pgproto3.EmptyQueryResponse{})
+			}
 			be.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 			if be.Flush() != nil {
 				return
@@ -551,6 +560,9 @@ func (f *fakePG) exec(sql string, params [][]byte) (rows [][][]byte, tag string,
 	defer f.mu.Unlock()
 
 	switch {
+	case sql == "begin" || sql == "commit" || sql == "rollback":
+		return nil, strings.ToUpper(sql), nil
+
 	case strings.HasPrefix(sql, "INSERT INTO submissions "):
 		now := []byte(time.Now().UTC().Format("2006-01-02 15:04:05.999999") + "+00")
 		row := map[string][]byte{"created_at": now, "updated_at": now}
@@ -559,6 +571,21 @@ func (f *fakePG) exec(sql string, params [][]byte) (rows [][][]byte, tag string,
 		}
 		f.rows[string(params[0])] = row
 		return nil, "INSERT 0 1", nil
+
+	case strings.HasPrefix(sql, "INSERT INTO execution_job_payloads "):
+		f.rows[string(params[0])]["payload"] = params[1]
+		return nil, "INSERT 0 1", nil
+
+	case strings.HasPrefix(sql, "SELECT payload FROM execution_job_payloads"):
+		payload := f.rows[string(params[0])]["payload"]
+		if payload == nil {
+			return nil, "SELECT 0", nil
+		}
+		return [][][]byte{{payload}}, "SELECT 1", nil
+
+	case strings.HasPrefix(sql, "UPDATE submissions SET stream_token_hash"),
+		strings.HasPrefix(sql, "UPDATE execution_terminal_deliveries SET "):
+		return nil, "UPDATE 0", nil
 
 	case strings.HasPrefix(sql, "SELECT id, tenant_id,") && strings.HasSuffix(sql, "FROM submissions WHERE id = $1"):
 		row, ok := f.rows[string(params[0])]

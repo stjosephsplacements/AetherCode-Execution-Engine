@@ -1,12 +1,27 @@
 name: CI
 
-# Every promotion (development -> production) is a PR that must be green on
-# CI. CI also runs on direct pushes to each branch.
+# The only workflow that reports the required contexts `test` and `lint`.
+# Neither job has a path filter: a path-filtered workflow cannot be a required
+# check, because on a PR that touches none of the paths the check never runs and
+# the PR sits at "Expected" forever. Both jobs therefore run on every PR.
+#
+# Both engines are covered by these two contexts on purpose. The Go engine
+# (`cmd/`, `internal/`) is still shipped in the image and still graded by the
+# tests in `internal/`, so its build, tests and linters live in `test` and
+# `lint` rather than in a third workflow: a new context would mean a new
+# required check in the ruleset, and the ruleset should stay at four.
+#
+# The schedule exists only for the weekly mutation job; test and lint also run
+# weekly so drift shows up even in a quiet week.
+
 on:
   push:
     branches: [development, production]
   pull_request:
     branches: [development, production]
+  schedule:
+    - cron: "0 3 * * 1" # Monday 03:00 UTC: the mutation baseline
+  workflow_dispatch: # the `mutants` job below is dispatchable, so the trigger must exist
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -15,144 +30,302 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
 jobs:
-  # Required checks (test, lint) no-op for Dependabot so auto-merge can finish
-  # without a full Go/CodeQL run. CodeQL runs on push only (not every PR).
+  # Required context: `test`
   test:
     runs-on: ubuntu-24.04
-    steps:
-      - name: Dependabot gate
-        id: gate
+    timeout-minutes: 45
+    services:
+      # Used by the migration proof below, not by the test harness: the integration
+      # suites start their own Postgres and Redis through testcontainers (see the
+      # report; they do not read AC_DATABASE_URL).
+      postgres:
+        image: postgres:18
         env:
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-        run: |
-          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.gate.outputs.skip != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - if: steps.gate.outputs.skip != 'true'
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - if: steps.gate.outputs.skip != 'true'
-        name: Module tidy check
-        run: |
-          go mod tidy
-          git diff --exit-code -- go.mod go.sum
-      - if: steps.gate.outputs.skip != 'true'
-        name: Build
-        run: go build ./...
-      - if: steps.gate.outputs.skip != 'true'
-        name: Vet
-        run: go vet ./...
-      - if: steps.gate.outputs.skip != 'true'
-        name: Format check
-        run: |
-          unformatted="$(gofmt -s -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "::error::The following files are not gofmt-clean:"
-            echo "$unformatted"
-            gofmt -s -d "$unformatted"
-            exit 1
-          fi
-      - if: steps.gate.outputs.skip != 'true'
-        name: Test (race detector + coverage)
-        run: go test -race -count=1 -timeout=120s -coverprofile=coverage.out -covermode=atomic ./...
-      - if: steps.gate.outputs.skip != 'true'
-        name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          files: coverage.out
-          flags: unit
-          fail_ci_if_error: false
-
-  lint:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Dependabot gate
-        id: gate
-        env:
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-        run: |
-          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.gate.outputs.skip != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - if: steps.gate.outputs.skip != 'true'
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - if: steps.gate.outputs.skip != 'true'
-        name: golangci-lint
-        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
-        with:
-          version: v2.15.0
-          args: --timeout=5m
-
-  codeql:
-    name: CodeQL Analysis
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
+          POSTGRES_USER: aethercode
+          POSTGRES_PASSWORD: aethercode
+          POSTGRES_DB: aethercode_test
+        ports:
+          # 5433 on the host: the runner image can already hold 5432.
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U aethercode -d aethercode_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Read by `engine --migrate-only` below. The test harnesses do not use it:
+      # they start their own PostgreSQL and Redis through testcontainers, which is
+      # why the runner needs a Docker daemon (asserted below) rather than a Redis
+      # service.
+      AC_DATABASE_URL: postgres://aethercode:aethercode@127.0.0.1:5433/aethercode_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The Go engine is cheap to check and fails fast, so it runs first: a broken
+      # `internal/` package reports in about two minutes instead of after the
+      # Rust workspace has compiled.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        with:
-          languages: go
-          queries: security-extended,security-and-quality
-      - name: Build for CodeQL
-        run: go build ./...
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        with:
-          category: /language:go
-          upload-database: false
 
-  codeql-rust:
-    name: CodeQL Analysis (Rust)
-    if: github.event_name == 'push'
+      # -race, not a plain run: the queue hub, the worker pool and the gateway share
+      # state across goroutines, and a plain run only finds that class of bug in
+      # production. The suite is small enough that the detector costs a couple of minutes.
+      - name: Go build and tests
+        run: |
+          set -euo pipefail
+          go build ./...
+          go test -count=1 -race ./...
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-test-${{ hashFiles('rust-toolchain.toml', '**/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-test-
+
+      # The integration suites fail with "is docker running?" when the daemon is
+      # absent. Say so in one line instead of 40 panicking tests.
+      - name: Docker must be available
+        run: docker info
+
+      - name: Build the engine
+        run: cargo build --locked -p ae-engine --bin engine
+
+      # Proves the migration chain on a database that has never seen it, then
+      # proves re-applying it changes nothing. This is the check the old
+      # migrate_is_idempotent test was supposed to be (it asserts 14 applied
+      # migrations while 15 exist on disk).
+      - name: Migration chain applies to a fresh database, then re-applies cleanly
+        run: |
+          set -euo pipefail
+          expected="$(find migrations -maxdepth 1 -name '*.sql' | wc -l | tr -d '[:space:]')"
+          echo "migrations on disk: ${expected}"
+
+          psql_() {
+            docker run --rm --network host -e PGPASSWORD=aethercode postgres:18 \
+              psql -h 127.0.0.1 -p 5433 -U aethercode -d aethercode_test -tAc "$1"
+          }
+
+          ./target/debug/engine --migrate-only
+          first="$(psql_ 'SELECT count(*) FROM schema_version')"
+          maxv="$(psql_ 'SELECT max(version) FROM schema_version')"
+          echo "after first apply: count=${first} max=${maxv}"
+          if [ "${first}" != "${expected}" ] || [ "${maxv}" != "${expected}" ]; then
+            echo "::error::migration chain is not complete: ${first} applied, max ${maxv}, ${expected} on disk"
+            exit 1
+          fi
+
+          ./target/debug/engine --migrate-only
+          second="$(psql_ 'SELECT count(*) FROM schema_version')"
+          echo "after re-apply: count=${second}"
+          if [ "${second}" != "${first}" ]; then
+            echo "::error::re-applying the chain changed schema_version (${first} -> ${second})"
+            exit 1
+          fi
+
+      - name: cargo test (workspace, all targets)
+        # Frames, always. A panic that prints only its message costs an hour every time
+        # someone has to guess which of a dozen callers produced it; the stack is the
+        # difference between a diagnosis and a theory. Test step only, not the workflow.
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/test.log
+
+      # A job that runs no tests must fail. The suites below are the ones that
+      # silently disappeared from CI before: nothing else asserts they ran.
+      - name: Fail if the database and queue suites did not run
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ ! -f /tmp/test.log ]; then
+            echo "::error::cargo test produced no log"
+            exit 1
+          fi
+          # CARGO_TERM_COLOR is `always` for this job, so cargo wraps "Running" and the
+          # counts in escape codes and a plain grep never matches them. Strip the codes
+          # once, then match the stripped copy; without this the guard fails a job whose
+          # suites all ran, which is the opposite of what it is for.
+          sed -E 's/\x1b\[[0-9;]*m//g' /tmp/test.log > /tmp/test.plain.log
+          missing=0
+          for target in tests/db.rs tests/queue.rs tests/worker.rs tests/handlers.rs; do
+            if ! grep -q "Running ${target}" /tmp/test.plain.log; then
+              echo "::error::${target} never ran"
+              missing=1
+            fi
+          done
+          [ "${missing}" = "0" ] || exit 1
+          passed="$(grep -oE 'test result: ok\. [0-9]+ passed' /tmp/test.plain.log \
+            | grep -oE '[0-9]+' | awk '{s += $1} END {print s + 0}')"
+          echo "tests passed: ${passed}"
+          if [ "${passed}" -lt 100 ]; then
+            echo "::error::only ${passed} tests passed across the workspace; the suites did not run"
+            exit 1
+          fi
+
+  # Required context: `lint`
+  lint:
     runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          languages: rust
-          build-mode: none
-          queries: security-extended,security-and-quality
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go format
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -s -l .)"
+          if [ -n "${unformatted}" ]; then
+            echo "::error::gofmt -s reports files that need formatting:"
+            echo "${unformatted}"
+            exit 1
+          fi
+
+      - name: Go vet
+        run: go vet ./...
+
+      # Pinned and checksum-verified. taiki-e/install-action rejects a `v` prefix
+      # on the tool version, and 2.12.2 (what CONTRIBUTING used to name) is built
+      # with go1.26 and aborts on a go.mod declaring go 1.27.5 with "can't load
+      # config". 2.16.0 is built with go1.27.4.
+      - name: Install golangci-lint
+        run: |
+          set -euo pipefail
+          version=2.16.0
+          base="https://github.com/golangci/golangci-lint/releases/download/v${version}"
+          asset="golangci-lint-${version}-linux-amd64.tar.gz"
+          curl -fsSL "${base}/golangci-lint-${version}-checksums.txt" -o /tmp/golangci-lint.sha256
+          curl -fsSL "${base}/${asset}" -o /tmp/golangci-lint.tar.gz
+          grep " ${asset}$" /tmp/golangci-lint.sha256 \
+            | sed "s| ${asset}$| /tmp/golangci-lint.tar.gz|" \
+            | sha256sum -c -
+          tar xzf /tmp/golangci-lint.tar.gz -C /tmp --strip-components=1 "golangci-lint-${version}-linux-amd64/golangci-lint"
+          sudo install -m 0755 /tmp/golangci-lint /usr/local/bin/golangci-lint
+          golangci-lint --version
+
+      - name: golangci-lint
+        run: golangci-lint run --timeout=10m ./...
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          category: /language:rust
-          upload-database: false
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-lint-${{ hashFiles('rust-toolchain.toml', '**/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-lint-
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      # The workspace lints already say `all = deny`, which rustc only applies to
+      # the code it compiles with that setting. `-D warnings` on the clippy command
+      # is what actually turns a warning into a red check.
+      - name: Clippy (workspace, all targets, warnings denied)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # Not a required context: schedule only. Fails when the mutation score drops
+  # below the committed baseline in .github/mutants-baseline.json.
+  mutants:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
+        with:
+          tool: cargo-mutants
+
+      # ae-core only: it holds the verdict and normalisation logic and needs no
+      # Docker. The database-backed crates need a mutation harness that can start
+      # Postgres for every mutant before they can be included.
+      - name: Run mutants against ae-core
+        run: |
+          set -euo pipefail
+          # cargo-mutants: 0 = every mutant caught, 2 = some mutants survived (that
+          # is the number the score below exists to read), anything else is the tool
+          # itself failing. A bare `|| true` would score a crashed run as a clean one.
+          rc=0
+          cargo mutants -p ae-core --timeout 120 --no-shuffle --colors never -o mutants.out || rc=$?
+          if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 2 ]; then
+            echo "::error::cargo-mutants failed with status ${rc}"
+            exit 1
+          fi
+          if [ ! -f mutants.out/outcomes.json ]; then
+            echo "::error::cargo-mutants produced no outcomes.json"
+            exit 1
+          fi
+
+      - name: Compare the mutation score against the baseline
+        run: |
+          set -euo pipefail
+          # outcomes.json is an array in older cargo-mutants and an object with an
+          # `outcomes` array in newer ones; read both instead of scoring zero.
+          caught="$(jq '[if type == "object" then .outcomes else . end | .[] | select(.summary == "CaughtMutant")] | length' mutants.out/outcomes.json)"
+          missed="$(jq '[if type == "object" then .outcomes else . end | .[] | select(.summary == "MissedMutant")] | length' mutants.out/outcomes.json)"
+          total="$((caught + missed))"
+          echo "caught=${caught} missed=${missed} scored=${total}"
+          if [ "${total}" -eq 0 ]; then
+            echo "::error::no mutants were scored; the run proves nothing"
+            exit 1
+          fi
+          score="$(awk -v c="${caught}" -v t="${total}" 'BEGIN { printf "%.4f", c / t }')"
+          baseline="$(jq -r '.ae_core' .github/mutants-baseline.json)"
+          echo "score=${score} baseline=${baseline}"
+          # 0.0 in the baseline file means no score has been recorded yet. Gate on
+          # nothing until one is, instead of comparing every run against zero and
+          # calling that a regression check.
+          if awk -v b="${baseline}" 'BEGIN { exit !(b + 0 == 0) }'; then
+            echo "::warning::no mutation baseline recorded yet; score ${score} is measured but not enforced"
+            exit 0
+          fi
+          # An `awk ... && { exit 1; }` chain fails the step on the passing path too:
+          # awk exits 1 when the score is fine, and that becomes the step's status.
+          if awk -v s="${score}" -v b="${baseline}" 'BEGIN { exit !(s + 0 < b + 0) }'; then
+            echo "::error::mutation score ${score} dropped below the baseline ${baseline}"
+            exit 1
+          fi
+          echo "mutation score ${score} is at or above the baseline ${baseline}"
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-ae-core
+          path: mutants.out/
+          if-no-files-found: warn

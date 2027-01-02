@@ -1,12 +1,25 @@
-name: Security Scans
+name: Security
+
+# Code scanning and secret scanning. Not a required context: the gate that must
+# block a merge is `test` and `lint` in ci.yml; these two run everywhere and
+# report into the Security tab, so a finding is visible on the PR that caused it
+# instead of a week later on a push.
+#
+# AGENTS.md tells contributors every PR is scanned. That was false: CodeQL lived
+# in ci.yml behind `if: github.event_name == 'push'`. It is on pull_request here.
 
 on:
+  # Deliberately unfiltered. Both scans are about code that arrives in any form,
+  # and a path filter on a security workflow means the PR that changes a file
+  # nobody listed gets no scan at all. AGENTS.md tells contributors every PR is
+  # scanned; this is what makes that true.
   push:
     branches: [development, production]
   pull_request:
     branches: [development, production]
   schedule:
     - cron: "0 3 * * 1"
+  workflow_dispatch:
 
 concurrency:
   group: security-${{ github.event.pull_request.number || github.ref }}
@@ -16,10 +29,42 @@ permissions:
   contents: read
 
 jobs:
-  govulncheck:
-    name: Go Vulnerability Check
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
+  codeql-rust:
+    name: CodeQL (Rust)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+      packages: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: rust
+          build-mode: none
+          queries: security-extended,security-and-quality
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:rust
+
+  codeql-go:
+    name: CodeQL (Go)
+    # The Go engine is still in the tree and AGENTS.md says not to break it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+      packages: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,69 +76,77 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: go
+          queries: security-extended,security-and-quality
 
-      - name: Run govulncheck
-        run: govulncheck ./...
+      - name: Build for CodeQL
+        run: go build ./...
 
-  trivy:
-    name: Trivy FS & Misconfig Scan
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:go
+
+  secrets:
+    name: Secret scanning (PR diff)
+    # truffleHog over the PR's own commits. Kept from secrets-scan.yml, which this
+    # workflow replaces so that "secret scanning" is not a sixth workflow nobody
+    # remembers to look at.
+    #
+    # Pull requests and pushes only: the scan needs a commit range, and a scheduled
+    # event carries neither `pull_request.base.sha` nor `event.before`, so `base`
+    # would resolve to an empty string and the scan would either fail or read the
+    # wrong range. Scheduled coverage of the whole repository is the platform's
+    # secret scanning, which runs on every push independently of this job.
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: TruffleHog
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+        with:
+          base: ${{ github.event.pull_request.base.sha || github.event.before }}
+          head: ${{ github.event.pull_request.head.sha || github.sha }}
+          extra_args: --results verified,unverified
+
+  scorecard:
+    name: OpenSSF Scorecard
+    # Weekly repository-posture scan, kept from the deleted scorecard.yml so the
+    # Security tab keeps its history. Schedule only: it costs nothing on a PR and
+    # says nothing about the diff.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
       security-events: write
+      id-token: write # publish_results signs the result
+      contents: read
+      actions: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Run Trivy vulnerability & misconfig scan
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        env:
-          TRIVY_IGNOREFILE: .trivyignore.yaml
+      - name: Run analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
         with:
-          scan-type: fs
-          scan-ref: .
-          scanners: vuln,misconfig
-          format: sarif
-          output: trivy-results.sarif
-          ignore-unfixed: true
-          severity: CRITICAL,HIGH
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
 
-      - name: Upload Trivy SARIF
+      - name: Upload to code scanning
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        if: always() && hashFiles('trivy-results.sarif') != ''
         with:
-          sarif_file: trivy-results.sarif
-          category: trivy
-
-  semgrep:
-    name: Semgrep SAST
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run Semgrep
-        run: |
-          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.151.0@sha256:d3d1be3a3770514d16a6a57b9761575d7536d70f45a5220274f4ec7d55c442b9 semgrep scan \
-            --config p/golang \
-            --config p/rust \
-            --config p/dockerfile \
-            --config p/kubernetes \
-            --sarif \
-            --output semgrep.sarif
-
-      - name: Upload Semgrep SARIF
-        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        if: always() && hashFiles('semgrep.sarif') != ''
-        with:
-          sarif_file: semgrep.sarif
-          category: semgrep
+          sarif_file: results.sarif
+          category: scorecard

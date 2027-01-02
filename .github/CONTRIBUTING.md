@@ -6,9 +6,10 @@ security is high. Please read this before opening a PR.
 
 ## Prerequisites
 
-- **Go 1.25+**
-- **Docker + Docker Compose** (for the full dev stack)
-- Optionally **golangci-lint** (v2.12.2 — the version CI pins; config in `.golangci.yml`) if you don't want to lean on CI
+- **Go 1.27.5** (the version `go.mod` declares; `go` downloads the matching toolchain itself)
+- **Rust 1.99.1** (pinned in `rust-toolchain.toml`; `rustup` picks it up)
+- **Docker + Docker Compose** (for the full dev stack, and for the Rust integration tests)
+- Optionally **golangci-lint v2.16.0** (the version CI pins; config in `.golangci.yml`) if you don't want to lean on CI
 
 ## Before you start
 
@@ -63,65 +64,57 @@ make lint
 make fmt          # only if you want gofmt applied for you
 ```
 
-Run the same checks CI runs before pushing. CI fails on any of:
-`go build`, `go vet`, `gofmt -s`, `go test -race ./...`, or `golangci-lint run`.
+Run the same checks CI runs before pushing. All four checks below are required on
+every PR to `development` or `production`; the first two are the ones that cover
+both engines:
+
+| Check | What it runs |
+|---|---|
+| `test` | `go build ./...`, `go test ./...`, then the Rust workspace: `cargo build -p ae-engine`, the migration chain on a fresh database, and `cargo test --workspace` |
+| `lint` | `gofmt -s -l .`, `go vet ./...`, `golangci-lint run`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` |
+| `Target Branch Policy` | the PR's base branch |
+| `Conventional PR Title` | the PR title |
+
+Beyond those, these run on a PR but are not merge gates: CodeQL (Rust and Go),
+TruffleHog, `cargo deny`, osv-scanner, the Trivy image scan, the k8s manifest
+render, actionlint + zizmor, Redocly OpenAPI lint, and Dependency Review.
 
 ## Branches & release flow
 
-This project uses a four-branch, environment-mapped model. All work starts on
-`development` (the default branch) and moves **one branch at a time** toward
-`production`. Every promotion is driven by the CI automation described below —
-no manual cherry-picks.
-
-```
-development  →  testing  →  staging  →  production
-(default)
-```
+Two long-lived branches:
 
 | Branch | Role |
 |---|---|
-| `development` | Day-to-day feature work. All PRs target this branch. |
-| `testing` | Integrated, buildable candidate. Auto-promoted from `development` when CI is green. |
-| `staging` | Pre-release; mirrors the staging environment. Auto-promoted from `testing` when CI is green. |
-| `production` | What is served. Promoted from `staging` — requires one approving review before merge. |
+| `development` | The default branch. Every contribution targets it. |
+| `production` | What is served. It only receives promotion PRs from `development`, or a maintainer `hotfix/*` branch from this repository. |
 
-### Promotion rules
+### Rules
 
-- **No direct pushes** to any of the four branches — everything goes through a
-  pull request.
-- A PR merges only when the `test` and `lint` CI checks are green.
-- `development → testing → staging` promotions happen **automatically**: once
-  CI is green on `development`, the CI workflow opens a PR into `testing`, waits
-  for its checks, and merges it. The same happens for `testing → staging`.
-- `staging → production` is the **only human gate**: the CI workflow opens the
-  PR automatically, but an org member must approve it before it can be merged.
-  Organization admins have bypass access for emergency situations.
-- **Topic branches** (`feat/*`, `fix/*`, `security/*`, `ci/*`, `docs/*`,
-  `chore/*`, `refactor/*`) are also handled: once CI is green on the topic
-  branch, a PR into `development` is opened and merged automatically.
-- **Merge policy:** all promotions use a standard merge commit. Squash and
-  rebase merges are disabled to keep a linear, auditable history across the
-  pipeline.
+- **No direct pushes.** Everything goes through a pull request, and the ruleset
+  enforces that on both branches.
+- A PR merges only when `test`, `lint`, `Target Branch Policy` and
+  `Conventional PR Title` are green. Reviews are assigned through
+  `.github/CODEOWNERS`; the ruleset does not require an approving review.
+- Merges are **squash only**, and both branches require linear history.
+- Nothing is promoted automatically. A maintainer opens the promotion PR from
+  `development` to `production` when a release is due; `Target Branch Policy`
+  accepts it because the head branch is `development`.
 
 ### Hotfixes
 
-If a regression reaches `production`, do **not** skip stages:
+If a regression reaches `production`, branch from `production` so the fix
+contains exactly what is live:
 
 ```bash
-# Branch from production so the fix contains exactly what is live
 git checkout production
 git pull
-git checkout -b fix/my-hotfix
+git checkout -b hotfix/my-fix
 
-# Fix, test, push
-# Open a PR into production — an org admin can approve and merge it
+# Fix, test, push, open a PR into production (a maintainer merges it)
 
-# Back-port: open a PR from your fix branch into staging, then testing, then development
-# (or let the promotion pipeline carry it forward once CI is green on production)
+# Then back-port: open a PR from hotfix/my-fix into development so the next
+# promotion does not reintroduce the bug.
 ```
-
-Every environment's tests still run against the fix. The extra few minutes are
-worth it.
 
 ## Code style
 
@@ -133,13 +126,25 @@ worth it.
 - **Keep the linters honest.** The enabled set is in `.golangci.yml`. Don't
   weaken it to silence a finding; fix the finding, or add a scoped, reasoned
   `//nolint`.
-- Follow the existing structure in `CLAUDE.md` → **Code map**.
+- Follow the existing structure: `docs/ARCHITECTURE.md` for the system shape and
+  `docs/components/` for the per-component guides.
 
 ## Tests
 
-- **Unit tests must be hermetic.** They run in CI with no external services. The
+- **Go unit tests must be hermetic.** They run in CI with no external services. The
   rate-limiter tests use an in-process `miniredis`; follow that pattern if you
   need Redis in a test.
+- **Rust integration tests start their own infrastructure.** `crates/*/tests`
+  bring up PostgreSQL and Redis through testcontainers, so they need a running
+  Docker daemon; that is why CI asserts `docker info` before `cargo test`.
+  `AC_TEST_DATABASE_URL` and `AC_TEST_REDIS_ADDR` point the harnesses that honour
+  them (ae-db, ae-engine, ae-gateway) at services you already run, which is what
+  lets those suites run without Docker; several others still start testcontainers
+  unconditionally, so `cargo test --workspace` needs a daemon either way. Every test
+  takes its own Redis database (1..=15, never 0), and the gateway harness only
+  flushes one when `AC_TEST_REDIS_DISPOSABLE` is set: without it the run will not
+  delete keys on a server it cannot prove it owns, so point `AC_TEST_REDIS_ADDR` at
+  a throwaway server and set that variable if you want a clean database per test.
 - **Never run real submissions in a test or in the sandbox from a test.** Expected
   outputs live in the worker, not in the sandbox environment.
 - Add tests for new behavior. `make e2e` exercises the full pipeline but requires
@@ -147,8 +152,8 @@ worth it.
 
 ## Design invariants
 
-Several invariants in `CLAUDE.md` exist to make "zero lost jobs" provable. If a
-change touches them, call it out explicitly in the PR description:
+Several invariants make "zero lost jobs" provable. If a change touches them,
+call it out explicitly in the PR description:
 
 - **Insert before enqueue** — the PG row exists before the Redis `XADD`.
 - **Subscribe before replay** — SSE subscribes before reading the event log.
@@ -175,6 +180,4 @@ A good PR description covers:
 Other guidelines:
 
 - Small, focused diffs. One concern per PR.
-- CI must be green (build, vet, fmt, tests, lint) before requesting review.
-- PRs into `development` need **one approving review**. The same rule applies
-  at every stage through to `production`.
+- CI must be green (`test` and `lint`) before requesting review.

@@ -5,7 +5,39 @@ All notable changes to the AetherCode Execution Engine are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and uses [semantic versioning](https://semver.org/).
 
+
 ## [Unreleased]
+
+### Changed
+
+- **One language list** — six submission languages (C, C++, Java, Python, JavaScript, Go) and two
+  SQL databases (MySQL, PostgreSQL), down from ten in the Rust table and sixteen in the Go table.
+  `crates/ae-sandbox/src/languages.toml` is now the only file that names a language or pins a version;
+  the OpenAPI `Language` enum, the `listLanguages` example, the README table and the Go engine's table
+  are generated from it, and `crates/ae-sandbox/tests/source_of_truth.rs` fails if the table, the
+  sandbox image and the enum disagree.
+- **Sandbox image** — moves Java from Temurin 27 (not an LTS) to Temurin 25 LTS, and drops Bun and
+  SQLite.
+- **Pins** — C23 (ISO/IEC 9899:2024) and C++23 (ISO/IEC 14882:2024) on gcc 16, JDK 25 LTS,
+  Python 3.15.3, Node 26 Active LTS, Go 1.27.5, PostgreSQL 19, MySQL 9.7 LTS.
+- **CI covers both engines** — the required `test` and `lint` checks now run the Go engine as well
+  (`go build ./...`, `go test ./...`, `gofmt -s -l`, `go vet`, `golangci-lint`), so a Go regression can no
+  longer merge untested. `cargo deny check` runs without the `--all-features` flag that made it exit
+  before checking anything, and the scanners that are not merge gates (CodeQL, TruffleHog, supply
+  chain, manifests, OpenAPI) only run when a file they cover changes.
+- **Docs** — the ADRs moved from `markdowns/adr/` to `docs/adr/`, and `CONTRIBUTING.md` now describes
+  the branches, merge policy and required checks that actually exist.
+
+### Removed
+
+- **`bash`, `rust`, `php`, `ruby`, `kotlin`, `typescript` and `sqlite`** — no longer accepted by either
+  engine. `POST /api/v1/execute` answers 400 `unsupported language` for them; the Go engine's
+  `ae-pg-run`/`ae-mysql-run` hooks go with its table. `GET /api/v1/languages` no longer lists them.
+- **C#** — the entry declared a Roslyn compile and a `dotnet exec` run, and nothing in CI ever executed
+  it. The first run of the new language self-test showed why: the .NET runtime aborts inside the sandbox
+  (`compile: Signalled`), so the language was never runnable in this image. A language a student can pick
+  and fail on is worse than one that is absent, so the entry, its toolchain and its documentation are
+  gone. Making the .NET runtime work here is a sandbox problem to solve first, not a table entry to fix.
 
 ### Fixed
 

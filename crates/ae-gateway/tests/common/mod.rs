@@ -202,7 +202,68 @@ impl IdentityStore for FakeStore {
     }
 }
 
-pub async fn redis() -> (ContainerAsync<Redis>, String) {
+/// A Redis to test against: `AC_TEST_REDIS_ADDR` when set (no Docker needed), else a
+/// container of its own.
+///
+/// Either way the fixture carries a database index, because a container is not always what
+/// answers. With `AC_TEST_REDIS_ADDR` set, every test in the binary talks to one server, and
+/// database 0 would then hold every test's rate-limit buckets, admission sets and streams:
+/// one test's leftover key decides another test's result, and a re-run inherits the previous
+/// run's streams. The index rotates through 1..=15 (0 is Redis's default and stays out of
+/// it) and a shared server's database is flushed before use. This mirrors `postgres()`,
+/// which gives every test its own scratch database.
+pub struct RedisFixture {
+    pub container: Option<ContainerAsync<Redis>>,
+    pub addr: String,
+    pub db: u32,
+}
+
+impl RedisFixture {
+    /// A connection on this fixture's own database.
+    pub async fn conn(&self) -> redis::aio::ConnectionManager {
+        redis_conn(&self.addr, self.db).await
+    }
+}
+
+/// Which database the next fixture gets. A process-wide counter, like the engine harness's:
+/// tests run in parallel in one binary, so a per-test name would have to be random to be
+/// unique, and Redis databases are numbered, not named.
+///
+/// The counter starts at the process id, so two test binaries sharing one server do not
+/// both begin at database 1. Fifteen slots still means two binaries can land on the same
+/// database, which is why a shared server has to be a disposable one: see
+/// [`REDIS_DISPOSABLE_ENV`].
+static REDIS_DB_NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// Set this when `AC_TEST_REDIS_ADDR` points at a server the test run may wipe. Without it
+/// the fixture never flushes: a database it did not create may hold someone else's keys,
+/// and "the tests deleted my data" is not a bug report worth ever receiving.
+pub const REDIS_DISPOSABLE_ENV: &str = "AC_TEST_REDIS_DISPOSABLE";
+
+fn redis_db_slot() -> u32 {
+    // 1..=15: 0 is the default database, which a shared server may already be using.
+    let base = std::process::id() as usize;
+    let n = base.wrapping_add(REDIS_DB_NEXT.fetch_add(1, Ordering::SeqCst));
+    (n % 15 + 1) as u32
+}
+
+pub async fn redis() -> RedisFixture {
+    let db = redis_db_slot();
+    if let Ok(addr) = std::env::var("AC_TEST_REDIS_ADDR") {
+        let fixture = RedisFixture {
+            container: None,
+            addr,
+            db,
+        };
+        if std::env::var(REDIS_DISPOSABLE_ENV).is_ok() {
+            let mut conn = fixture.conn().await;
+            redis::cmd("FLUSHDB")
+                .query_async::<String>(&mut conn)
+                .await
+                .expect("flush the scratch redis database");
+        }
+        return fixture;
+    }
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -212,15 +273,21 @@ pub async fn redis() -> (ContainerAsync<Redis>, String) {
             .await
             .expect("start redis:7 (is docker running?)");
         match c.get_host_port_ipv4(6379).await {
-            Ok(p) => return (c, format!("127.0.0.1:{p}")),
+            Ok(p) => {
+                return RedisFixture {
+                    container: Some(c),
+                    addr: format!("127.0.0.1:{p}"),
+                    db,
+                };
+            }
             Err(e) if attempt < 5 => eprintln!("retrying redis container: {e}"),
             Err(e) => panic!("redis port: {e}"),
         }
     }
 }
 
-pub async fn redis_conn(addr: &str) -> redis::aio::ConnectionManager {
-    redis::Client::open(format!("redis://{addr}/"))
+pub async fn redis_conn(addr: &str, db: u32) -> redis::aio::ConnectionManager {
+    redis::Client::open(format!("redis://{addr}/{db}"))
         .unwrap()
         .get_connection_manager()
         .await
@@ -334,7 +401,112 @@ impl Sandbox for FakeSandbox {
     }
 }
 
-pub async fn postgres() -> (ContainerAsync<Postgres>, String) {
+/// A PostgreSQL to test against: `AC_TEST_DATABASE_URL` when set, else a container.
+/// When `AC_TEST_DATABASE_URL` points at an already running PostgreSQL, give every test its
+/// own scratch database so tests cannot see each other's rows. Without that, a suite that
+/// expects a pristine schema fails on whichever test happens to run second, which reads like a
+/// product bug and is not one.
+///
+/// Roles are cluster-global, not per database, so the scratch setup also drops the previous
+/// scratch databases and the fixture roles a test creates. That keeps the suite re-runnable
+/// against a long-lived server and stops scratch databases accumulating.
+/// The sweep below deletes every `ac_test_*` database on the server. Running it per test made
+/// each test drop the databases its siblings were still using, so a parallel run failed with
+/// "terminating connection due to administrator command". Sweep exactly once per test binary,
+/// before any test has created its scratch database.
+static SCRATCH_SWEPT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+async fn sweep_stale_scratch_state(base: &str) {
+    use sqlx::{Connection, Row};
+    SCRATCH_SWEPT
+        .get_or_init(|| async {
+            let mut conn = sqlx::PgConnection::connect(base)
+                .await
+                .expect("connect to AC_TEST_DATABASE_URL");
+            let stale: Vec<String> =
+                // Only databases this connection owns: a stale scratch database left by a
+                // different user cannot be dropped here, and aborting the whole suite over one
+                // is worse than skipping it.
+                sqlx::query(
+                    "SELECT datname FROM pg_database \
+                     WHERE datname LIKE 'ac_test_%' \
+                       AND datdba = (SELECT oid FROM pg_roles WHERE rolname = current_user)",
+                )
+                    .fetch_all(&mut conn)
+                    .await
+                    .expect("list scratch databases")
+                    .iter()
+                    .map(|r| r.get::<String, _>(0))
+                    .collect();
+            for db in stale {
+                let drop = format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)");
+                sqlx::raw_sql(sqlx::AssertSqlSafe(drop.as_str()))
+                    .execute(&mut conn)
+                    .await
+                    .expect("drop stale scratch database");
+            }
+            // Roles are cluster-global. A role left behind by a different user cannot be
+            // dropped here, and that is the only failure worth tolerating: skip it and let the
+            // test's own CREATE ROLE report a genuine collision.
+            sqlx::raw_sql(
+                "DO $$ DECLARE r text; BEGIN \
+                   FOREACH r IN ARRAY ARRAY['gate','work','caller'] LOOP \
+                     BEGIN EXECUTE format('DROP ROLE IF EXISTS %I', r); \
+                     EXCEPTION WHEN insufficient_privilege THEN \
+                       RAISE NOTICE 'skipping role % (not administrable by this user)', r; \
+                     END; \
+                   END LOOP; END $$;",
+            )
+            .execute(&mut conn)
+            .await
+            .expect("drop stale fixture roles");
+        })
+        .await;
+}
+
+async fn scratch_database(base: &str) -> String {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(base)
+        .await
+        .expect("connect to AC_TEST_DATABASE_URL");
+
+    // Dropping `ac_test_*` databases and the cluster-global fixture roles is only safe
+    // against a scratch server, so refuse to run against anything that does not look like
+    // one. Without this, pointing AC_TEST_DATABASE_URL at a real server would delete
+    // databases this suite never created.
+    // Strip the query first: a query value can itself contain a slash, so splitting on '/'
+    // before removing it would pick the wrong segment.
+    let db_name = base
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    assert!(
+        db_name == "postgres" || db_name.ends_with("_test"),
+        "AC_TEST_DATABASE_URL must point at a scratch database (name `postgres` or ending in `_test`), got `{db_name}`"
+    );
+
+    sweep_stale_scratch_state(base).await;
+
+    let name = format!("ac_test_{}", Uuid::new_v4().simple());
+    let create = format!("CREATE DATABASE {name}");
+    // `name` is a v4 UUID we just generated, so there is nothing to inject.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(create.as_str()))
+        .execute(&mut conn)
+        .await
+        .expect("create scratch database");
+    let split = base.rfind('?').unwrap_or(base.len());
+    let (head, tail) = base.split_at(split);
+    let idx = head.rfind('/').expect("database url needs a path");
+    format!("{}/{}{}", &head[..idx], name, tail)
+}
+
+pub async fn postgres() -> (Option<ContainerAsync<Postgres>>, String) {
+    if let Ok(url) = std::env::var("AC_TEST_DATABASE_URL") {
+        return (None, scratch_database(&url).await);
+    }
     let c = Postgres::default()
         .with_user("aethercode")
         .with_password("aethercode")
@@ -345,7 +517,7 @@ pub async fn postgres() -> (ContainerAsync<Postgres>, String) {
         .expect("start postgres:18 (is docker running?)");
     let port = c.get_host_port_ipv4(5432).await.unwrap();
     (
-        c,
+        Some(c),
         format!("postgres://aethercode:aethercode@127.0.0.1:{port}/aethercode_test"),
     )
 }
@@ -367,8 +539,8 @@ pub struct StackOpts {
 }
 
 pub struct Stack {
-    pub pg: ContainerAsync<Postgres>,
-    pub _redis: ContainerAsync<Redis>,
+    pub pg: Option<ContainerAsync<Postgres>>,
+    pub _redis: Option<ContainerAsync<Redis>>,
     pub redis_addr: String,
     pub cfg: ae_core::Config,
     pub db: ae_db::Db,
@@ -388,10 +560,16 @@ impl Drop for Stack {
 }
 
 pub async fn stack(opts: StackOpts) -> Stack {
-    let ((pg, db_url), (rc, redis_addr)) = tokio::join!(postgres(), redis());
+    let ((pg, db_url), redis) = tokio::join!(postgres(), redis());
+    let RedisFixture {
+        container: redis_container,
+        addr: redis_addr,
+        db: redis_db,
+    } = redis;
     let mut env = HashMap::from([
         ("AC_DATABASE_URL".to_owned(), db_url),
         ("AC_REDIS_ADDR".to_owned(), redis_addr.clone()),
+        ("AC_REDIS_DB".to_owned(), redis_db.to_string()),
         ("AC_BLOCK_READ_TIMEOUT".to_owned(), "100ms".to_owned()),
         ("AC_WORKER_COUNT".to_owned(), "1".to_owned()),
         // Pinned: unset, the worker count is a quarter of this machine's cores.
@@ -435,7 +613,15 @@ pub async fn stack(opts: StackOpts) -> Stack {
             Arc::new(db.clone()),
         )
         .await;
-        (AuthLayer::new(a), Some(key), Some(jwks))
+        (
+            // The API-key path is part of the surface: a stack built here must be able to
+            // require a key the way a deployment does, and `StackOpts::env` supplies it.
+            AuthLayer::new(a)
+                .with_anonymous_execution(true)
+                .with_api_key(&cfg.api_key),
+            Some(key),
+            Some(jwks),
+        )
     } else {
         let mut c = cfg.clone();
         c.auth_enabled = false;
@@ -455,7 +641,7 @@ pub async fn stack(opts: StackOpts) -> Stack {
         sb.clone() as Arc<dyn Sandbox>,
         registry.clone(),
         auth,
-        redis_conn(&redis_addr).await,
+        redis_conn(&redis_addr, redis_db).await,
     );
     state.set_ready(!opts.not_ready);
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -482,7 +668,7 @@ pub async fn stack(opts: StackOpts) -> Stack {
     }
     Stack {
         pg,
-        _redis: rc,
+        _redis: redis_container,
         redis_addr,
         cfg,
         db,

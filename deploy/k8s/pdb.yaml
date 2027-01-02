@@ -1,11 +1,29 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: aethercode-exec-pdb
+  name: aethercode-exec-rs-gateway-pdb
   namespace: aethercode
 spec:
-  # Always keep at least 1 replica available during node drains or rolling updates.
   minAvailable: 1
+  # Evict unhealthy pods regardless of minAvailable, so a pod stuck in a bad state
+  # cannot block a node drain forever.
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels:
-      app.kubernetes.io/name: aethercode-exec
+      app.kubernetes.io/name: aethercode-exec-rs
+      app.kubernetes.io/component: gateway
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aethercode-exec-rs-worker-pdb
+  namespace: aethercode
+spec:
+  minAvailable: 1
+  # Evict unhealthy pods regardless of minAvailable, so a pod stuck in a bad state
+  # cannot block a node drain forever.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aethercode-exec-rs
+      app.kubernetes.io/component: worker

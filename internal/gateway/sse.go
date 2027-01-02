@@ -9,9 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/auth"
-	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/db"
-	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/eventlog"
-	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/model"
 )
 
 const (
@@ -56,7 +53,7 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		// first without doing a heavy DB round trip.
 		streamToken := r.URL.Query().Get("stream_token")
 		tokenCtx, tokenCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		valid := verifyStreamToken(tokenCtx, h.rdb, safeJobID, streamToken)
+		valid := h.verifyJobToken(tokenCtx, parsedJobID, streamToken)
 		tokenCancel()
 		if !valid {
 			http.Error(w, `{"error":"invalid or missing stream_token"}`, http.StatusUnauthorized)
@@ -65,7 +62,7 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// Authenticated callers: verify submission ownership in DB.
 		ownerCheckCtx, ownerCheckCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		sub, err := db.GetSubmission(ownerCheckCtx, h.pool, parsedJobID)
+		sub, err := h.publicSubmission(ownerCheckCtx, parsedJobID, identity, hasAuth)
 		ownerCheckCancel()
 		if err != nil {
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
@@ -119,53 +116,11 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-deadline.C:
-			// Check if a real verdict landed in the event log while we waited.
-			checkCtx, checkCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			latestEvents, _ := h.pubsub.GetEventLog(checkCtx, safeJobID)
-			checkCancel()
-			for _, evt := range latestEvents {
-				if evt.IsTerminal() {
-					if !seen.admit(evt.ID) {
-						// client already has this event
-						return
-					}
-					if _, err := w.Write(evt.MarshalSSE()); err != nil { //nolint:gosec // G705: server-computed SSE payload (json.Marshal HTML-escapes it); the stream is machine-readable, not user-controlled HTML
-						slog.Warn("sse: write deadline terminal failed", "job_id", safeJobID, "err", err)
-					}
-					flusher.Flush()
-					return
-				}
+			frame := []byte(": reconnect\n\n")
+			if event, ok := h.terminalEvent(ctx, parsedJobID, seen); ok {
+				frame = event.MarshalSSE()
 			}
-
-			// Fallback: event log may have expired (10min TTL). Check PG directly.
-			dbCtx, dbCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if sub, err := db.GetSubmission(dbCtx, h.pool, parsedJobID); err == nil {
-				if sub.Status == model.StatusCompleted || sub.Status == model.StatusFailed {
-					dbEvt := eventlog.New(safeJobID, eventlog.EventVerdict, map[string]any{
-						"verdict":      sub.Verdict,
-						"tests_passed": sub.TestsPassed,
-						"test_count":   sub.TestCount,
-					})
-					if _, err := w.Write(dbEvt.MarshalSSE()); err != nil { //nolint:gosec // G705: server-computed SSE payload (json.Marshal HTML-escapes it); the stream is machine-readable, not user-controlled HTML
-						slog.Warn("sse: write db verdict failed", "job_id", safeJobID, "err", err)
-					}
-					flusher.Flush()
-					dbCancel()
-					return
-				}
-			}
-			dbCancel()
-
-			timeoutEvt := eventlog.New(safeJobID, eventlog.EventVerdict, map[string]any{
-				"verdict": "internal_error",
-				"error":   "no verdict within timeout",
-			})
-			pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if err := h.pubsub.PublishEvent(pubCtx, timeoutEvt); err != nil {
-				slog.Warn("sse: failed to persist timeout event", "job_id", safeJobID, "err", err)
-			}
-			pubCancel()
-			if _, err := w.Write(timeoutEvt.MarshalSSE()); err != nil { //nolint:gosec // G705: server-computed SSE payload (json.Marshal HTML-escapes it); the stream is machine-readable, not user-controlled HTML
+			if _, err := w.Write(frame); err != nil { //nolint:gosec // SSE comments and JSON-encoded data are sent as text/event-stream.
 				return
 			}
 			flusher.Flush()

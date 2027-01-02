@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -104,6 +105,30 @@ func (c *Client) Run(ctx context.Context, req Request) ([]Result, error) {
 func (c *Client) Ping(ctx context.Context) error {
 	_, err := c.Version(ctx)
 	return err
+}
+
+// DeleteFile removes an artifact from this judge's local file store.
+func (c *Client) DeleteFile(ctx context.Context, id string) error {
+	if id == "" || len(id) > 128 || strings.IndexFunc(id, func(r rune) bool {
+		valid := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_'
+		return !valid
+	}) >= 0 {
+		return fmt.Errorf("sandbox: invalid file id")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+"/file/"+id, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.authToken)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusNotFound && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		return fmt.Errorf("sandbox: delete file returned HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // Version returns the go-judge build version string by calling GET /version.

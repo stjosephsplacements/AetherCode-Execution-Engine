@@ -13,7 +13,7 @@ mod stream;
 
 pub use consumer::Delivery;
 pub use enqueue::{JobSpec, TestData, TestSet};
-pub use events::{SUBSCRIBER_BUFFER, Subscription};
+pub use events::{SUBSCRIBER_BUFFER, Subscription, new_stream_token};
 pub use reclaim::{DLQ_STREAM, MAX_DELIVERIES, RECLAIM_MIN_IDLE};
 
 use ae_core::Config;
@@ -67,7 +67,15 @@ impl ExpiryStore for ae_db::Db {
         verdict: Verdict,
         message: &'a str,
     ) -> BoxFuture<'a, Result<bool>> {
-        Box::pin(async move { Ok(self.fail_submission(job_id, verdict, message).await?) })
+        Box::pin(async move {
+            if self
+                .fail_execution(job_id, None, true, verdict, message)
+                .await?
+            {
+                return Ok(true);
+            }
+            Ok(self.fail_expired_legacy(job_id, verdict, message).await?)
+        })
     }
 }
 
@@ -98,30 +106,6 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// Reads a cached terminal submission JSON payload from Redis (`< 1ms` fast path).
-    pub async fn get_cached_submission(&self, id: &str) -> Option<String> {
-        let mut conn = self.conn.clone();
-        let key = format!("ac:sub:v1:{id}");
-        let mut cmd = redis::cmd("GET");
-        cmd.arg(&key);
-        let op = cmd.query_async::<Option<String>>(&mut conn);
-        tokio::time::timeout(Duration::from_millis(150), op)
-            .await
-            .ok()
-            .and_then(std::result::Result::ok)
-            .flatten()
-    }
-
-    /// Caches a terminal submission JSON payload in Redis for 300 seconds.
-    pub async fn set_cached_submission(&self, id: &str, json: &str) {
-        let mut conn = self.conn.clone();
-        let key = format!("ac:sub:v1:{id}");
-        let mut cmd = redis::cmd("SET");
-        cmd.arg(&key).arg(json).arg("EX").arg(300);
-        let op = cmd.query_async::<()>(&mut conn);
-        let _ = tokio::time::timeout(Duration::from_millis(150), op).await;
-    }
-
     /// Connects to `AC_REDIS_ADDR` (with `AC_REDIS_PASSWORD` when set) and idempotently
     /// creates the consumer group on the submit, run and bulk streams.
     ///

@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -385,24 +386,89 @@ func (p *PubSub) GetTests(ctx context.Context, jobID string) (TestSet, error) {
 }
 
 type TestData struct {
-	Input          string
-	ExpectedOutput string
-	Env            []string // optional KEY=VALUE entries for this test's run, validated by the gateway
+	Input          string   `json:"input"`
+	ExpectedOutput string   `json:"expected_output"`
+	Env            []string `json:"env,omitempty"` // optional KEY=VALUE entries for this test's run, validated by the gateway
 }
 
 // TestSet is everything a job needs besides its source: the tests,
 // the per-job resource limits and the output checker.
 type TestSet struct {
-	Tests              []TestData
-	Limits             sandbox.RunLimits
-	Checker            string            // empty means exact
-	CheckerCode        string            // optional custom checker source code
-	CheckerLanguage    string            // optional custom checker language ("cpp", "python")
-	InteractorCode     string            // optional interactive interactor source code
-	InteractorLanguage string            // optional interactive interactor language ("cpp", "python")
-	Files              map[string]string // optional multi-file sources/headers
-	CompilerFlags      []string          // optional whitelisted compiler flags
-	CallbackURL        string            // optional webhook notification callback URL
-	CallbackSecret     string            // optional HMAC signing secret for webhook
-	Output             string            // how much output the verdict event carries: full (empty), preview or none
+	Tests              []TestData        `json:"tests"`
+	Limits             sandbox.RunLimits `json:"-"`
+	Checker            string            `json:"-"`                        // empty means exact
+	CheckerCode        string            `json:"checker_code"`             // optional custom checker source code
+	CheckerLanguage    string            `json:"checker_language"`         // optional custom checker language ("cpp", "python")
+	InteractorCode     string            `json:"interactor_code"`          // optional interactive interactor source code
+	InteractorLanguage string            `json:"interactor_language"`      // optional interactive interactor language ("cpp", "python")
+	Files              map[string]string `json:"files,omitempty"`          // optional multi-file sources/headers
+	CompilerFlags      []string          `json:"compiler_flags,omitempty"` // optional whitelisted compiler flags
+	CallbackURL        string            `json:"callback_url"`             // optional webhook notification callback URL
+	CallbackSecret     string            `json:"callback_secret"`          // optional HMAC signing secret for webhook
+	Output             string            `json:"output_mode"`              // how much output the verdict event carries: full (empty), preview or none
+}
+
+// executionInput uses the same wire field names as Rust's JobSpec.
+type executionInput struct {
+	Limits  sandbox.RunLimits `json:"limits"`
+	Checker string            `json:"checker"`
+	Set     TestSet           `json:"set"`
+}
+
+func (p *PubSub) EncodeExecutionInput(set TestSet) (payload, callback []byte, err error) {
+	if len(p.webhookMasterKey) != 0 && set.CallbackSecret != "" {
+		set.CallbackSecret, err = encryptSecret(p.webhookMasterKey, set.CallbackSecret)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	checker := set.Checker
+	if checker == "" || checker == "custom" {
+		checker = "exact"
+	}
+	payload, err = json.Marshal(executionInput{Limits: set.Limits, Checker: checker, Set: set})
+	if err != nil || set.CallbackURL == "" {
+		return payload, nil, err
+	}
+	secret := make([]int, len(set.CallbackSecret))
+	for i := range len(set.CallbackSecret) {
+		secret[i] = int(set.CallbackSecret[i])
+	}
+	callback, err = json.Marshal(struct {
+		URL    string `json:"url"`
+		Secret []int  `json:"secret"`
+	}{set.CallbackURL, secret})
+	return payload, callback, err
+}
+
+func (p *PubSub) DecodeExecutionInput(payload []byte) (TestSet, error) {
+	var job executionInput
+	if err := json.Unmarshal(payload, &job); err != nil {
+		return TestSet{}, err
+	}
+	if strings.HasPrefix(job.Set.CallbackSecret, encSentinel) {
+		secret, err := decryptSecret(p.webhookMasterKey, job.Set.CallbackSecret)
+		if err != nil {
+			return TestSet{}, err
+		}
+		job.Set.CallbackSecret = secret
+	}
+	job.Set.Limits = job.Limits
+	job.Set.Checker = job.Checker
+	if job.Set.CheckerCode != "" {
+		job.Set.Checker = "custom"
+	}
+	return job.Set, nil
+}
+
+func (p *PubSub) DecodeCallback(payload []byte) (string, string, error) {
+	var callback struct {
+		URL    string  `json:"url"`
+		Secret []uint8 `json:"secret"`
+	}
+	if err := json.Unmarshal(payload, &callback); err != nil {
+		return "", "", err
+	}
+	secret, err := decryptSecret(p.webhookMasterKey, string(callback.Secret))
+	return callback.URL, secret, err
 }

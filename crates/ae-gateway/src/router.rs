@@ -17,7 +17,9 @@ pub fn router(state: AppState) -> Router {
         .layer(RequestLogLayer::new())
         .layer(axum::middleware::from_fn(metrics::record_http))
         .layer(state.cors.clone())
-        .layer(state.auth.clone());
+        .layer(state.auth.clone())
+        // Inside auth, so the read limit can key an authenticated caller by user id.
+        .layer(state.read_limit.clone());
     Router::new()
         .route("/api/v1/execute", post(handlers::execute))
         .route("/api/v1/stream", get(sse::stream))

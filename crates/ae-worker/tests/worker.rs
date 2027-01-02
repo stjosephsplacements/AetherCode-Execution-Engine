@@ -244,16 +244,15 @@ async fn custom_checker_calls_respect_the_job_deadline() {
             s.set.checker_language = "python".into();
         },
     );
-    // Each sandbox call takes 30s of virtual time; the test batch plus three sequential
-    // checker calls (120s) overrun the job budget (3 x (1.2s + 11s) + 15s = 51.6s); the run
-    // must end at the budget, not at the end of the calls.
+    // The test batch finishes after 30s of virtual time. The checker starts, but
+    // the configured 45s cap expires before the checker can complete.
     *h.sb.run_delay.lock().unwrap() = Duration::from_secs(30);
     let mut opts = h.options();
-    opts.job_timeout = Duration::from_secs(1);
+    opts.job_timeout = Duration::from_secs(45);
     let start = tokio::time::Instant::now();
     h.worker_with(opts).process(delivery(&j)).await.unwrap();
     assert!(
-        start.elapsed() < Duration::from_secs(55),
+        start.elapsed() <= Duration::from_secs(46),
         "ran past the deadline: {:?}",
         start.elapsed()
     );
@@ -356,6 +355,91 @@ async fn interactive_job_runs_each_test_with_pipes() {
     let row = h.store.row(&j);
     assert_eq!(row.verdict, Some(Verdict::Accepted));
     assert_eq!(row.results.len(), 1);
+}
+
+#[tokio::test]
+async fn interactive_verdict_distinguishes_judge_failure_from_rejection() {
+    use ae_sandbox::{
+        STATUS_INTERNAL_ERROR, STATUS_NONZERO_EXIT, STATUS_SIGNALLED, STATUS_TIME_LIMIT_EXCEEDED,
+    };
+
+    for (student, interactor, exit, expected) in [
+        (
+            STATUS_ACCEPTED,
+            STATUS_INTERNAL_ERROR,
+            0,
+            Verdict::InternalError,
+        ),
+        (
+            STATUS_ACCEPTED,
+            STATUS_TIME_LIMIT_EXCEEDED,
+            0,
+            Verdict::InternalError,
+        ),
+        (STATUS_ACCEPTED, STATUS_SIGNALLED, 13, Verdict::WrongAnswer),
+        // Any other signal is the interactor crashing on its own: the judge's fault,
+        // not the student's.
+        (
+            STATUS_ACCEPTED,
+            STATUS_SIGNALLED,
+            11,
+            Verdict::InternalError,
+        ),
+        (
+            STATUS_ACCEPTED,
+            STATUS_NONZERO_EXIT,
+            1,
+            Verdict::WrongAnswer,
+        ),
+        (STATUS_ACCEPTED, STATUS_ACCEPTED, 1, Verdict::WrongAnswer),
+        (
+            STATUS_TIME_LIMIT_EXCEEDED,
+            STATUS_INTERNAL_ERROR,
+            0,
+            Verdict::TimeLimit,
+        ),
+    ] {
+        let h = Harness::new().await;
+        let j = id(1);
+        h.job_with(&j, "python", "print(42)", &[("10", "42")], |s| {
+            s.set.interactor_code = CPP.into();
+            s.set.interactor_language = "cpp".into();
+        });
+        h.sb.set_hook(move |cmd| {
+            let judge = cmd.copy_in.contains_key("/w/input.txt");
+            let mut result = RunResult {
+                status: if judge { interactor } else { student }.into(),
+                exit_status: if judge { exit } else { 0 },
+                ..RunResult::default()
+            };
+            if judge {
+                result
+                    .files
+                    .insert("stderr".into(), "judge diagnostic".into());
+            }
+            Some(result)
+        });
+        h.worker().process(delivery(&j)).await.unwrap();
+        let row = h.store.row(&j);
+        assert_eq!(row.results[0].verdict, expected);
+        let stderr = if student == STATUS_ACCEPTED {
+            "judge diagnostic"
+        } else {
+            ""
+        };
+        assert_eq!(row.results[0].stderr_preview, stderr);
+        let message = if expected == Verdict::InternalError {
+            format!("interactor failed: {interactor}")
+        } else {
+            String::new()
+        };
+        assert_eq!(row.results[0].message, message);
+        assert_eq!(row.verdict, Some(expected));
+        let event = &h.bus.events_of(&j, EventType::Verdict)[0];
+        let data = event.data.as_ref().unwrap();
+        assert_eq!(data["verdict"], serde_json::json!(expected));
+        assert_eq!(data["tests_passed"], 0);
+    }
 }
 
 #[tokio::test]

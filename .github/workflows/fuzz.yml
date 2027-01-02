@@ -1,27 +1,41 @@
 name: Continuous Fuzzing
 
+# Every `func FuzzXxx` in the tree is executed here, discovered rather than listed: a
+# hardcoded pair goes stale the moment someone adds a target, and a target nobody runs
+# is the same as no target. Pull requests run a short pass so a change to the code under
+# fuzz is checked before it lands; the weekly run goes longer.
+#
+# This is not a required check: a fuzz target that fails once is a bug to investigate,
+# not necessarily a reason to block an unrelated pull request.
+
 on:
-  schedule:
-    - cron: "0 4 * * 0" # Weekly Sunday 04:00 UTC
+  pull_request:
+    branches: [development, production]
+    paths: &paths
+      - "internal/**"
+      - "cmd/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/fuzz.yml"
   push:
     branches: [development]
-    paths:
-      - "internal/worker/**"
-      - ".github/workflows/fuzz.yml"
+    paths: *paths
+  schedule:
+    - cron: "0 4 * * 0" # Weekly Sunday 04:00 UTC: the long pass
   workflow_dispatch:
 
 concurrency:
-  group: fuzz-${{ github.ref }}
-  cancel-in-progress: true
+  group: fuzz-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   go-fuzz:
-    name: Go Fuzz Tests
+    name: Go fuzz targets
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,8 +47,35 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: FuzzNormalizeOutput
-        run: go test -fuzz=FuzzNormalizeOutput -fuzztime=30s ./internal/worker
-
-      - name: FuzzJudgeOutput
-        run: go test -fuzz=FuzzJudgeOutput -fuzztime=30s ./internal/worker
+      # Short on a pull request (it gates a change), long on the schedule and on demand.
+      - name: Fuzz every target
+        env:
+          FUZZTIME: ${{ github.event_name == 'pull_request' && '20s' || '90s' }}
+        run: |
+          set -euo pipefail
+          # Pairs, not bare function names: two packages may define a fuzz target with the
+          # same name, and deduplicating on the name alone would quietly run one of them.
+          # The parameter name is not part of the contract: `func FuzzX(f *testing.F)` is the
+          # convention, not the rule, so match the type and take the name from that same
+          # signature. Matching the name alone would also pick up a helper called Fuzz*.
+          mapfile -t pairs < <(
+            grep -rlE '^func Fuzz[A-Za-z0-9_]+\([A-Za-z_][A-Za-z0-9_]* \*testing\.F\)' --include='*_test.go' . \
+              | while read -r file; do
+                  pkg=$(dirname "$file")
+                  grep -oE '^func Fuzz[A-Za-z0-9_]+\([A-Za-z_][A-Za-z0-9_]* \*testing\.F\)' "$file" \
+                    | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(.*/\1/' \
+                    | awk -v pkg="$pkg" '{print pkg "|" $0}'
+                done | sort -u
+          )
+          if [ "${#pairs[@]}" -eq 0 ]; then
+            echo "::error::no fuzz targets found; the discovery step is broken"
+            exit 1
+          fi
+          printf 'targets: %s\n' "${pairs[*]}"
+          for pair in "${pairs[@]}"; do
+            pkg=${pair%%|*}
+            target=${pair#*|}
+            echo "::group::${target} (${pkg}, ${FUZZTIME})"
+            go test -run '^$' -fuzz="^${target}\$" -fuzztime="${FUZZTIME}" "$pkg"
+            echo "::endgroup::"
+          done

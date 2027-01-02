@@ -15,6 +15,8 @@ pub struct Config {
     pub redis_db: u32,
     pub judge_url: String,
     pub judge_token: String,
+    /// `AC_WORKER_COUNT`: the Go engine's name for the worker budget. Kept for the shared
+    /// configmap; `workers` is what the engine runs with.
     pub worker_count: usize,
     pub db_max_conns: usize,
     pub redis_pool: usize,
@@ -28,10 +30,16 @@ pub struct Config {
     pub allow_unauth: bool,
     /// Shared key callers send as `X-API-Key`. When set, every route except the probes needs it (or a valid bearer token).
     pub api_key: String,
+    /// Stable name for the API key, used as its idempotency principal. Set this before the first
+    /// rotation: the default derives the principal from the key's value, so rotating the key
+    /// would otherwise start a new idempotency scope and a new ownership scope for every caller.
+    pub api_key_id: String,
     pub oidc_issuer: String,
     pub oidc_jwks_url: String,
     pub oidc_audience: String,
     pub database_app_url: String,
+    /// `AC_DB_SEPARATE_ROLES`: require a migrated schema and deployment-specific runtime roles.
+    pub db_separate_roles: bool,
 
     pub rate_limit_per_minute: u32,
     pub rate_limit_burst: u32,
@@ -39,6 +47,8 @@ pub struct Config {
     pub rate_limit_unauth_burst: u32,
     /// 0 means `effective_workers() * 2`, see [`Config::max_queue_depth`].
     pub admission_max_queue_depth: usize,
+    /// `AC_FAIR_QUEUE_MAX_UNITS`: per-tier durable estimated-work limit, or 0 for Redis dispatch.
+    pub fair_queue_max_units: u32,
 
     pub cors_allowed_origins: String,
     pub trusted_proxies: Vec<String>,
@@ -50,6 +60,9 @@ pub struct Config {
     pub bulk_weight: u32,
 
     pub job_timeout: Duration,
+    /// `AC_QUEUE_WAIT_TIMEOUT`: how long a submission may wait for a worker before it is
+    /// failed unrun. Separate from `job_timeout`, which bounds one execution attempt.
+    pub queue_wait_timeout: Duration,
 
     pub test_parallelism: usize,
     /// Go default is 60s; the Rust engine defaults to 5m.
@@ -62,7 +75,8 @@ pub struct Config {
     /// AES-256-GCM key (64 hex chars) for webhook secrets.
     pub webhook_master_key: Option<Vec<u8>>,
 
-    /// `AC_WORKERS`: 0 means auto, see [`Config::effective_workers`].
+    /// `AC_WORKERS`, or the Go engine's `AC_WORKER_COUNT` as a fallback: 0 means auto, see
+    /// [`Config::effective_workers`].
     pub workers: usize,
     pub compile_cache_max_mb: u64,
     pub prewarm: usize,
@@ -88,6 +102,15 @@ impl Config {
 
     pub fn from_map(m: &HashMap<String, String>) -> Result<Self, ConfigError> {
         let s = |k: &'static str, d: &str| get(m, k).map_or_else(|| d.to_owned(), str::to_owned);
+        // `AC_WORKER_COUNT` is the Go engine's name for the same budget and the shared
+        // configmap still sets it. Presence decides, not value: an explicit `AC_WORKERS=0`
+        // means automatic sizing, and treating it as absent would let an inherited
+        // `AC_WORKER_COUNT` silently override that.
+        let workers = if m.contains_key("AC_WORKERS") {
+            num::<usize>(m, "AC_WORKERS", 0)?
+        } else {
+            num(m, "AC_WORKER_COUNT", 0)?
+        };
         let cfg = Self {
             gateway_addr: s("AC_GATEWAY_ADDR", "127.0.0.1:5100"),
             database_url: s(
@@ -100,7 +123,11 @@ impl Config {
             judge_url: s("AC_JUDGE_URL", "http://127.0.0.1:5050"),
             judge_token: s("AC_JUDGE_TOKEN", ""),
             worker_count: num(m, "AC_WORKER_COUNT", 8)?,
-            db_max_conns: num(m, "AC_DB_MAX_CONNS", 128)?,
+            // 32, not 128: a stock PostgreSQL allows 100 connections and a deployment runs at
+            // least a gateway and a worker, each with its own pool. The engine now refuses to
+            // start when its pool is not smaller than the server allows, so the default has to
+            // be a number that works against a default database.
+            db_max_conns: num(m, "AC_DB_MAX_CONNS", 32)?,
             redis_pool: num(m, "AC_REDIS_POOL_SIZE", 256)?,
             redis_min_idle: num(m, "AC_REDIS_MIN_IDLE_CONNS", 32)?,
             stream_name: s("AC_STREAM_NAME", "ac:submissions"),
@@ -111,16 +138,19 @@ impl Config {
             auth_enabled: boolean(m, "AC_AUTH_ENABLED", true)?,
             allow_unauth: boolean(m, "AC_ALLOW_UNAUTH", false)?,
             api_key: s("AC_API_KEY", ""),
+            api_key_id: s("AC_API_KEY_ID", ""),
             oidc_issuer: s("AC_OIDC_ISSUER", "https://sso.example.com"),
             oidc_jwks_url: s("AC_OIDC_JWKS_URL", "http://127.0.0.1:8087/oauth/v2/keys"),
             oidc_audience: s("AC_OIDC_AUDIENCE", ""),
             database_app_url: s("AC_DATABASE_APP_URL", ""),
+            db_separate_roles: boolean(m, "AC_DB_SEPARATE_ROLES", false)?,
 
             rate_limit_per_minute: num(m, "AC_RATE_LIMIT_PER_MINUTE", 30)?,
             rate_limit_burst: num(m, "AC_RATE_LIMIT_BURST", 10)?,
             rate_limit_unauth_per_minute: num(m, "AC_RATE_LIMIT_UNAUTH_PER_MINUTE", 0)?,
             rate_limit_unauth_burst: num(m, "AC_RATE_LIMIT_UNAUTH_BURST", 5)?,
             admission_max_queue_depth: num(m, "AC_ADMISSION_MAX_QUEUE_DEPTH", 0)?,
+            fair_queue_max_units: num(m, "AC_FAIR_QUEUE_MAX_UNITS", 0)?,
 
             cors_allowed_origins: s("AC_CORS_ALLOWED_ORIGINS", ""),
             trusted_proxies: get(m, "AC_TRUSTED_PROXIES")
@@ -140,6 +170,7 @@ impl Config {
             bulk_weight: num(m, "AC_BULK_WEIGHT", 1)?,
 
             job_timeout: duration(m, "AC_JOB_TIMEOUT", Duration::from_secs(90))?,
+            queue_wait_timeout: duration(m, "AC_QUEUE_WAIT_TIMEOUT", Duration::from_secs(1800))?,
 
             test_parallelism: num(m, "AC_TEST_PARALLELISM", 4)?,
             compile_cache_ttl: duration(m, "AC_COMPILE_CACHE_TTL", Duration::from_secs(300))?,
@@ -150,7 +181,7 @@ impl Config {
 
             webhook_master_key: hex_key(m, "AC_WEBHOOK_MASTER_KEY", 32)?,
 
-            workers: num(m, "AC_WORKERS", 0)?,
+            workers,
             compile_cache_max_mb: num(m, "AC_COMPILE_CACHE_MAX_MB", 1024)?,
             prewarm: num(m, "AC_PREWARM", 16)?,
             role: s("AC_ROLE", "all"),
@@ -360,7 +391,7 @@ mod tests {
         assert_eq!(c.redis_addr, "127.0.0.1:6379");
         assert_eq!(c.judge_url, "http://127.0.0.1:5050");
         assert_eq!(c.worker_count, 8);
-        assert_eq!(c.db_max_conns, 128);
+        assert_eq!(c.db_max_conns, 32);
         assert_eq!(c.redis_pool, 256);
         assert_eq!(c.redis_min_idle, 32);
         assert_eq!(c.stream_name, "ac:submissions");
@@ -378,6 +409,7 @@ mod tests {
         assert_eq!(c.submit_weight, 3);
         assert_eq!(c.bulk_weight, 1);
         assert_eq!(c.job_timeout, Duration::from_secs(90));
+        assert_eq!(c.queue_wait_timeout, Duration::from_secs(1800));
         assert_eq!(c.test_parallelism, 4);
         assert_eq!(c.compile_cache_ttl, Duration::from_secs(300));
         assert_eq!(c.block_read_timeout, Duration::from_millis(500));
@@ -413,6 +445,17 @@ mod tests {
     }
 
     #[test]
+    fn queue_wait_timeout_is_separate_from_the_execution_budget() {
+        let c = Config::from_map(&map(&[("AC_QUEUE_WAIT_TIMEOUT", "5m")])).unwrap();
+        assert_eq!(c.queue_wait_timeout, Duration::from_secs(300));
+        assert_eq!(
+            c.job_timeout,
+            Duration::from_secs(90),
+            "the per-attempt budget is untouched"
+        );
+    }
+
+    #[test]
     fn rejects_bad_duration() {
         let e = Config::from_map(&map(&[("AC_JOB_TIMEOUT", "soon")])).unwrap_err();
         assert!(matches!(
@@ -429,6 +472,24 @@ mod tests {
         assert!(Config::from_map(&map(&[("AC_WORKER_COUNT", "x")])).is_err());
         assert!(Config::from_map(&map(&[("AC_ALLOW_UNAUTH", "maybe")])).is_err());
         assert!(Config::from_map(&map(&[("AC_WEBHOOK_MASTER_KEY", "abcd")])).is_err());
+    }
+
+    #[test]
+    fn worker_count_is_the_legacy_alias_for_workers() {
+        let c = Config::from_map(&map(&[("AC_WORKER_COUNT", "12")])).unwrap();
+        assert_eq!(
+            c.workers, 12,
+            "the Go engine's variable still sets the budget"
+        );
+        let c = Config::from_map(&map(&[("AC_WORKER_COUNT", "12"), ("AC_WORKERS", "3")])).unwrap();
+        assert_eq!(c.workers, 3, "AC_WORKERS wins when both are set");
+        // An explicit zero means automatic sizing and must not be read as absent: a shared
+        // configmap sets AC_WORKER_COUNT, and inheriting it here would override the
+        // operator's deliberate auto.
+        let c = Config::from_map(&map(&[("AC_WORKER_COUNT", "16"), ("AC_WORKERS", "0")])).unwrap();
+        assert_eq!(c.workers, 0, "AC_WORKERS=0 keeps automatic sizing");
+        let cores = std::thread::available_parallelism().unwrap().get();
+        assert_eq!(c.effective_workers(), (cores / 4).max(1));
     }
 
     #[test]

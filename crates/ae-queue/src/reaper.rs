@@ -5,6 +5,10 @@ use tokio::task::JoinHandle;
 
 /// Go's `reapOrphans` ticker.
 pub const REAP_INTERVAL: Duration = Duration::from_secs(60);
+const DISPATCH_INTERVAL: Duration = Duration::from_secs(5);
+/// How soon a failed pass is retried. Short, because a failing reaper is a reaper not recovering
+/// anything, and the failures it sees are the ones that matter.
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 
 impl Queue {
     /// Re-enqueues submissions stuck in `queued` (untouched for 2 minutes, see
@@ -45,19 +49,68 @@ impl Queue {
         Ok(n)
     }
 
-    /// Runs [`reap_orphans_once`] every 60s for the life of the task.
+    /// Reprojects notifications for durable jobs awaiting a worker.
+    ///
+    /// # Errors
+    /// Fails on a database lookup error. Failed notifications remain eligible for retry.
+    pub async fn dispatch_due(&self, db: &Db) -> Result<()> {
+        for (id, stream, expires_at) in db.due_dispatches().await? {
+            let deadline = (expires_at > 0).then_some(expires_at);
+            if let Err(error) = self.notify(&stream, &id, deadline).await {
+                tracing::warn!(submission_id = %id, %error, "durable dispatch failed");
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs [`reap_orphans_once`] every 60s for the life of the task, and retries after
+    /// [`RETRY_AFTER_FAILURE`] when the query fails.
+    ///
+    /// A failed pass used to wait a full minute for the next one, which is exactly wrong: the
+    /// reaper exists to recover work that the queue lost, and the queue is most likely to have
+    /// lost work when the database is unhealthy. In the load run, a Postgres restart left the
+    /// pool timing out for minutes, every reaper pass in that window failed, and the submissions
+    /// waiting to be re-enqueued were still waiting when the run gave up. A short retry keeps a
+    /// recovery mechanism recovering.
     ///
     /// [`reap_orphans_once`]: Queue::reap_orphans_once
     #[must_use]
     pub fn spawn_reaper(&self, db: Db) -> JoinHandle<()> {
         let q = self.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(REAP_INTERVAL);
-            tick.tick().await;
+            // Both run once immediately: a restarted engine has stale work to recover and
+            // notifications to reproject, and waiting a tick for that is a minute of a
+            // submission sitting unclaimed for no reason.
+            let mut reap_at = tokio::time::Instant::now();
+            let mut dispatch_at = tokio::time::Instant::now();
             loop {
-                tick.tick().await;
-                if let Err(e) = q.reap_orphans_once(&db).await {
-                    tracing::error!(err = %e, "orphan reaper: query failed");
+                tokio::select! {
+                    _ = tokio::time::sleep_until(reap_at) => {
+                        reap_at = match q.reap_orphans_once(&db).await {
+                            Ok(_) => tokio::time::Instant::now() + REAP_INTERVAL,
+                            Err(e) => {
+                                tracing::error!(
+                                    err = %e,
+                                    retry_in = ?RETRY_AFTER_FAILURE,
+                                    "orphan reaper: query failed"
+                                );
+                                tokio::time::Instant::now() + RETRY_AFTER_FAILURE
+                            }
+                        };
+                    }
+                    _ = tokio::time::sleep_until(dispatch_at) => {
+                        dispatch_at = match q.dispatch_due(&db).await {
+                            Ok(()) => tokio::time::Instant::now() + DISPATCH_INTERVAL,
+                            Err(e) => {
+                                tracing::error!(
+                                    err = %e,
+                                    retry_in = ?RETRY_AFTER_FAILURE,
+                                    "durable dispatch: query failed"
+                                );
+                                tokio::time::Instant::now() + RETRY_AFTER_FAILURE
+                            }
+                        };
+                    }
                 }
             }
         })

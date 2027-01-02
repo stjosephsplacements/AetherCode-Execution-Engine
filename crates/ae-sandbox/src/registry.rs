@@ -26,6 +26,11 @@ const UNKNOWN_VERSION: &str = "unknown";
 pub struct LanguageStatus {
     pub id: String,
     pub available: bool,
+    /// Whether this language is covered by the self-test at all. The SQL languages are
+    /// not: they have no hello program to compile and run, so they are reported as
+    /// untested rather than as unavailable. A caller that treats "no answer" as failure
+    /// would otherwise cry wolf about them on every start.
+    pub self_tested: bool,
 }
 
 /// The last definite answer for a language.
@@ -97,18 +102,19 @@ impl Registry {
                 return;
             }
         };
-        let checks = self.languages.iter().map(|(id, lang)| {
-            let present = present.get(id).copied().unwrap_or(false);
-            async move {
-                if matches!(id, "postgres" | "mysql") {
-                    return (id, Outcome::Pass(format!("{id}-sandbox")));
+        let checks = self
+            .languages
+            .iter()
+            .filter(|(id, _)| Self::self_tested(id))
+            .map(|(id, lang)| {
+                let present = present.get(id).copied().unwrap_or(false);
+                async move {
+                    if !present {
+                        return (id, Outcome::Fail("toolchain missing".into()));
+                    }
+                    (id, self_test(sb, lang, self.caps).await)
                 }
-                if !present {
-                    return (id, Outcome::Fail("toolchain missing".into()));
-                }
-                (id, self_test(sb, lang, self.caps).await)
-            }
-        });
+            });
         let outcomes = join_all(checks).await;
         let mut answers = self.answers.write().unwrap_or_else(PoisonError::into_inner);
         for (id, outcome) in outcomes {
@@ -161,7 +167,21 @@ impl Registry {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
-            .is_none_or(|a| a.available)
+            .map_or(!matches!(id, "postgres" | "mysql"), |a| a.available)
+    }
+
+    /// Records the result of probing a dedicated SQL execution service.
+    pub fn set_external_availability(&self, id: &str, available: bool) {
+        self.answers
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id.to_owned(),
+                Answer {
+                    available,
+                    version: String::new(),
+                },
+            );
     }
 
     /// An available language (or one with no answer yet).
@@ -176,8 +196,15 @@ impl Registry {
             .map(|(id, _)| LanguageStatus {
                 id: id.to_owned(),
                 available: self.is_available(id),
+                self_tested: Self::self_tested(id),
             })
             .collect()
+    }
+
+    /// Whether [`Registry::refresh`] runs a self-test for this language. One definition,
+    /// used both by the refresh and by the status it reports.
+    fn self_tested(id: &str) -> bool {
+        !matches!(id, "postgres" | "mysql")
     }
 
     /// The compiler version probe output of an available language; "unknown"

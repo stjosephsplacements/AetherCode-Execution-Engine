@@ -17,7 +17,7 @@ The worker subsystem consumes jobs from Redis Streams, compiles user code (with 
 - **Self-Healing Reclaimer & DLQ**: Background reclaimers recover idle pending messages via `XAUTOCLAIM`; poison messages exceeding max delivery attempts are routed to `ac:dlq:poison`.
 
 ### 2. SHA-256 Compile Cache (L1 + L2)
-- Compiled binaries (C, C++, Go, Java, Rust, Kotlin) are deduplicated by `SHA-256(language + compiler_flags + source)`.
+- Compiled binaries (C, C++, Go, Java) are deduplicated by `SHA-256(language + compiler_flags + source)`.
 - Eliminates redundant compilation on repeated or identical submissions.
 
 ### 3. Batched Execution

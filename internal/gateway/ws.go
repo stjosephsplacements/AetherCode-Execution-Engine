@@ -11,9 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/auth"
-	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/db"
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/eventlog"
-	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/model"
 )
 
 const wsPingEvery = sseHeartbeatEvery
@@ -35,7 +33,7 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 	if !hasAuth {
 		streamToken := r.URL.Query().Get("stream_token")
 		tokenCtx, tokenCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		valid := verifyStreamToken(tokenCtx, h.rdb, safeJobID, streamToken)
+		valid := h.verifyJobToken(tokenCtx, parsedJobID, streamToken)
 		tokenCancel()
 		if !valid {
 			http.Error(w, `{"error":"invalid or missing stream_token"}`, http.StatusUnauthorized)
@@ -43,7 +41,7 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		ownerCheckCtx, ownerCheckCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		sub, err := db.GetSubmission(ownerCheckCtx, h.pool, parsedJobID)
+		sub, err := h.publicSubmission(ownerCheckCtx, parsedJobID, identity, hasAuth)
 		ownerCheckCancel()
 		if err != nil {
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
@@ -106,7 +104,9 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-deadline.C:
-			wsSendDeadlineVerdict(ctx, h, conn, parsedJobID, safeJobID, seen)
+			if event, ok := h.terminalEvent(ctx, parsedJobID, seen); ok {
+				wsSendEvent(ctx, conn, event)
+			}
 			return
 		case evt, ok := <-eventCh:
 			if !ok {
@@ -175,45 +175,4 @@ func wsSendEvent(ctx context.Context, conn *websocket.Conn, evt eventlog.Event) 
 		return false
 	}
 	return true
-}
-
-func wsSendDeadlineVerdict(ctx context.Context, h *Handler, conn *websocket.Conn, parsedJobID uuid.UUID, safeJobID string, seen delivered) {
-	checkCtx, checkCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	latestEvents, _ := h.pubsub.GetEventLog(checkCtx, safeJobID)
-	checkCancel()
-	for _, evt := range latestEvents {
-		if evt.IsTerminal() {
-			if !seen.admit(evt.ID) {
-				return
-			}
-			wsSendEvent(ctx, conn, evt)
-			return
-		}
-	}
-
-	dbCtx, dbCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	if sub, err := db.GetSubmission(dbCtx, h.pool, parsedJobID); err == nil {
-		if sub.Status == model.StatusCompleted || sub.Status == model.StatusFailed {
-			dbEvt := eventlog.New(safeJobID, eventlog.EventVerdict, map[string]any{
-				"verdict":      sub.Verdict,
-				"tests_passed": sub.TestsPassed,
-				"test_count":   sub.TestCount,
-			})
-			wsSendEvent(ctx, conn, dbEvt)
-			dbCancel()
-			return
-		}
-	}
-	dbCancel()
-
-	timeoutEvt := eventlog.New(safeJobID, eventlog.EventVerdict, map[string]any{
-		"verdict": "internal_error",
-		"error":   "no verdict within timeout",
-	})
-	pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	if err := h.pubsub.PublishEvent(pubCtx, timeoutEvt); err != nil {
-		slog.Warn("ws: failed to persist timeout event", "job_id", safeJobID, "err", err)
-	}
-	pubCancel()
-	wsSendEvent(ctx, conn, timeoutEvt)
 }
