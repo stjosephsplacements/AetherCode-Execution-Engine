@@ -81,7 +81,22 @@ docker run -d --name "$fixture-gateway" "${runtime[@]}" "${limit_env[@]}" \
     "$engine_image" --role gateway >/dev/null
 # Address of the gateway container on the fixture network.
 gateway_address() {
-    docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$fixture-gateway"
+    # One address, and only once there is one. The template can yield more than one IP (a
+    # container on two networks) or an empty string while the network is still attaching, and
+    # either one turns the URL into something the client rejects: a second address glued on, or
+    # a newline in the host. Take the first address that is actually there.
+    local ip
+    for attempt in {1..30}; do
+        ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \
+            "$fixture-gateway" 2>/dev/null | awk '{print $1}')
+        if [[ -n $ip ]]; then
+            echo "$ip"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "gateway never got an address on the fixture network" >&2
+    return 1
 }
 
 # The header promises the caller gets the address; it has to be set here, after the gateway is
