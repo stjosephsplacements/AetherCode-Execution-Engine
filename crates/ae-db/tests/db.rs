@@ -487,9 +487,8 @@ async fn a_retry_dedupes_against_a_row_written_before_the_principal_existed() {
     again.user_id = old.user_id.clone();
     again.idempotency_key = old.idempotency_key.clone();
     let principal = again.user_id.clone();
-    let (id, inserted) = e
-        .db
-        .accept_with_dispatch_as(
+    let (id, inserted) =
+        e.db.accept_with_dispatch_as(
             &again,
             b"fixture",
             None,
