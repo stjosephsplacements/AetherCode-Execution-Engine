@@ -446,9 +446,15 @@ async fn run_interactive(
         let mut tr = base_result(student, idx);
         // A status this engine does not map is the judge failing, and it used to arrive with an
         // empty message: the verdict said internal_error and nothing said why. Name the status.
-        if matches!(status_verdict(&student.status), Some(Verdict::InternalError)) {
+        if matches!(
+            status_verdict(&student.status),
+            Some(Verdict::InternalError)
+        ) {
             tr.message = truncate(
-                &format!("sandbox status: {} (exit {})", student.status, student.exit_status),
+                &format!(
+                    "sandbox status: {} (exit {})",
+                    student.status, student.exit_status
+                ),
                 512,
             )
             .to_owned();
