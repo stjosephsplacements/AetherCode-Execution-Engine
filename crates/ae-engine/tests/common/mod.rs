@@ -373,6 +373,9 @@ pub fn spawn_engine(infra: &Infra, o: &EngineOpts<'_>) -> Engine {
         .env("AC_BLOCK_READ_TIMEOUT", "100ms")
         .env("AC_DB_MAX_CONNS", "8")
         .env("AC_WORKERS", "1")
+        // Required for a gateway that runs no workers, which is what a gateway-role harness
+        // process is: the queue depth cannot be derived from a process with no workers in it.
+        .env("AC_ADMISSION_MAX_QUEUE_DEPTH", "1000")
         .env("AC_PREWARM", "2")
         .env("AC_LOG_FORMAT", "json")
         .env("AC_LOG_LEVEL", "info");
