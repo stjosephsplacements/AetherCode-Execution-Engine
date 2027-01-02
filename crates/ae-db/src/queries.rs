@@ -347,7 +347,13 @@ impl Db {
             "SELECT EXISTS (
                  SELECT 1 FROM execution_job_payloads p
                  JOIN submissions s ON s.id = p.submission_id
-                 WHERE p.work_units > 0 AND s.status IN ('queued', 'running', 'compiling')
+                 WHERE p.work_units > 0
+                   AND s.status IN ('queued', 'running', 'compiling')
+                   -- An expired row is not work anyone can do: the dispatch pass fails it as
+                   -- soon as a worker runs. Counting it here would refuse to start the very
+                   -- worker that would clear it, and the row would stay queued forever.
+                   AND (p.expires_at_ms = 0
+                        OR p.expires_at_ms > (extract(epoch FROM now()) * 1000)::bigint)
              )",
         )
         .fetch_one(&self.pool)
