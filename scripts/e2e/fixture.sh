@@ -24,19 +24,26 @@ docker network create --internal "$fixture" >/dev/null
 # was replaced". Redis stays on a tmpfs because losing the queue is the incident being tested.
 docker volume create "$fixture-pgdata" >/dev/null
 docker run -d --name "$fixture-pg" --network "$fixture" \
-    -v "$fixture-pgdata:/var/lib/postgresql/data" \
+    -v "$fixture-pgdata:/var/lib/postgresql" \
     -e POSTGRES_PASSWORD="$db_password" postgres:18-alpine >/dev/null
 docker run -d --name "$fixture-redis" --network "$fixture" redis:7-alpine >/dev/null
 docker run -d --name "$fixture-judge" --network "$fixture" --privileged --cgroupns host \
     --tmpfs /opt/file-store "$judge_image" -http-addr=0.0.0.0:5050 -mount-conf=/opt/mount.yaml \
     -auth-token="$judge_token" -enable-cpu-rate -parallelism=2 -dir=/opt/file-store >/dev/null
 
-for attempt in {1..30}; do
+pg_ready=false
+for attempt in {1..60}; do
     if docker exec "$fixture-pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+        pg_ready=true
         break
     fi
     sleep 1
 done
+if [[ $pg_ready != true ]]; then
+    echo "postgres never became ready" >&2
+    docker logs "$fixture-pg" >&2 || true
+    exit 1
+fi
 
 docker run --rm --network "$fixture" \
     -e AC_DATABASE_URL="postgres://postgres:$db_password@$fixture-pg:5432/postgres" \
