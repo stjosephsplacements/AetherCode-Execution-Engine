@@ -150,8 +150,8 @@ fn validate_env_cases() {
         "JAVA_OPTS",
         "PYTHONSTARTUP",
         "NODE_OPTIONS",
-        "BUN_OPTIONS",
-        "MONO_ENV_OPTIONS",
+        "DOTNET_STARTUP_HOOKS",
+        "NUGET_PACKAGES",
         "RUBYOPT",
         "RUBYLIB",
         "PHPRC",
@@ -431,7 +431,7 @@ fn run_cmd_file_placement() {
         Some(&CopyIn::content("print(1)"))
     );
     let sql = run_cmd(
-        l.get("sqlite").unwrap(),
+        l.get("mysql").unwrap(),
         &RunInput {
             source: "SELECT 1;",
             stdin: "CREATE TABLE t(x);",
@@ -463,7 +463,7 @@ fn cache_source_cmd_shape() {
         (1_000_000_000, 2_000_000_000, 4 << 20, 1)
     );
     assert_eq!(cmd.copy_out_cached, s(&["/w/main.py"]));
-    assert!(cache_source_cmd(l.get("sqlite").unwrap(), "").is_none());
+    assert!(cache_source_cmd(l.get("mysql").unwrap(), "").is_none());
 }
 
 #[test]

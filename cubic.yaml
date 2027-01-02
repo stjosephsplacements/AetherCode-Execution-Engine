@@ -1,0 +1,78 @@
+# yaml-language-server: $schema=https://cubic.dev/schema/cubic-repository-config.schema.json
+#
+# cubic configuration.
+# Schema: https://docs.cubic.dev/configure/cubic-yaml (read 2027-01-02)
+# There was no cubic config in the repository before this file; cubic ran on its
+# defaults, which include reviewing style and approving clean reviews.
+#
+# Scope: correctness and security only, at the lowest sensitivity, so it reports
+# only what it is confident about. cubic is not a merge gate here.
+
+version: 1
+
+reviews:
+  enabled: true
+
+  # low = fewest, highest-confidence findings. medium (the default) and high
+  # surface more, and this repository does not need more.
+  sensitivity: low
+
+  incremental_commits: true
+  check_drafts: false
+
+  # No diagrams in the review summary: they are volume, not findings.
+  architecture_diagrams: false
+
+  # Never approve. A bot approval on a repository that runs exams is exactly the
+  # thing that let a red database suite through.
+  auto_approve_behavior: disabled
+  auto_approve: disabled
+
+  # No ultrareview, automatic or otherwise.
+  ultrareview: disabled
+  auto_ultrareview: disabled
+
+  custom_instructions: |
+    Report defects only, in this order of importance:
+
+    1. A wrong verdict. This engine runs students' code and the verdict decides a
+       placement. Flag anything that could turn a correct program into WA, TLE,
+       MLE, RE or CE, or a wrong program into AC: output normalisation, trailing
+       newlines, blank lines, partial reads, exit status mapping, timeout and
+       memory accounting, compile-cache key collisions.
+    2. Data loss. A message acknowledged before the work is durable, a submission
+       that never reaches a terminal state, a verdict silently dropped, a
+       Redis XAdd failure that loses the payload.
+    3. Sandbox escape. Argument injection through the language or source fields,
+       path traversal when staging files, a limit that is not applied, an output
+       size cap that is missing, anything that lets submitted code reach the host
+       or another tenant.
+    4. Auth and isolation. JWT claim validation, tenant and user isolation, row
+       level security bypass, privilege escalation through a role claim.
+    5. CI that cannot fail. A job that skips its tests, a required check with a
+       path filter, a workflow that can pass with the suite red.
+
+    Do not comment on style, naming, formatting, module layout, comment wording,
+    test naming, or documentation phrasing. Do not suggest refactors that do not
+    fix one of the five categories above. If you find nothing in those
+    categories, say so in one line.
+
+  ignore:
+    files:
+      - "**/*.md"
+      - "docs/**"
+      - "docs/adr/**"
+      - "**/Cargo.lock"
+      - "**/go.sum"
+      - "**/testdata/**"
+      - "**/*.svg"
+    pr_labels:
+      - "skip-review"
+
+pr_descriptions:
+  generate: false
+
+issues:
+  fix_with_cubic_buttons: false
+  pr_comment_fixes: false
+  auto_fix: off

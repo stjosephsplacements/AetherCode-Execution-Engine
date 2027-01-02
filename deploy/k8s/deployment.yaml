@@ -32,6 +32,17 @@ spec:
         runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          # Preferred, not required: the two replicas should land on different nodes when
+          # the cluster has them, and a single-node cluster still schedules both.
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: aethercode-exec
       terminationGracePeriodSeconds: 135  # workerDrainTimeout (120s) + margin
       containers:
         - name: engine

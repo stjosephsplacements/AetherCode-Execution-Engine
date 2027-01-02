@@ -54,6 +54,9 @@ pub struct Config {
     pub bulk_weight: u32,
 
     pub job_timeout: Duration,
+    /// `AC_QUEUE_WAIT_TIMEOUT`: how long a submission may wait for a worker before it is
+    /// failed unrun. Separate from `job_timeout`, which bounds one execution attempt.
+    pub queue_wait_timeout: Duration,
 
     pub test_parallelism: usize,
     /// Go default is 60s; the Rust engine defaults to 5m.
@@ -146,6 +149,7 @@ impl Config {
             bulk_weight: num(m, "AC_BULK_WEIGHT", 1)?,
 
             job_timeout: duration(m, "AC_JOB_TIMEOUT", Duration::from_secs(90))?,
+            queue_wait_timeout: duration(m, "AC_QUEUE_WAIT_TIMEOUT", Duration::from_secs(1800))?,
 
             test_parallelism: num(m, "AC_TEST_PARALLELISM", 4)?,
             compile_cache_ttl: duration(m, "AC_COMPILE_CACHE_TTL", Duration::from_secs(300))?,
@@ -384,6 +388,7 @@ mod tests {
         assert_eq!(c.submit_weight, 3);
         assert_eq!(c.bulk_weight, 1);
         assert_eq!(c.job_timeout, Duration::from_secs(90));
+        assert_eq!(c.queue_wait_timeout, Duration::from_secs(1800));
         assert_eq!(c.test_parallelism, 4);
         assert_eq!(c.compile_cache_ttl, Duration::from_secs(300));
         assert_eq!(c.block_read_timeout, Duration::from_millis(500));
@@ -416,6 +421,17 @@ mod tests {
         assert!(!c.auth_enabled);
         assert_eq!(c.trusted_proxies, ["10.0.0.0/8", "192.168.0.0/16"]);
         assert_eq!(c.webhook_master_key.unwrap(), vec![0xab; 32]);
+    }
+
+    #[test]
+    fn queue_wait_timeout_is_separate_from_the_execution_budget() {
+        let c = Config::from_map(&map(&[("AC_QUEUE_WAIT_TIMEOUT", "5m")])).unwrap();
+        assert_eq!(c.queue_wait_timeout, Duration::from_secs(300));
+        assert_eq!(
+            c.job_timeout,
+            Duration::from_secs(90),
+            "the per-attempt budget is untouched"
+        );
     }
 
     #[test]

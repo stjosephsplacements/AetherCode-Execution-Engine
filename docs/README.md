@@ -16,6 +16,10 @@ Welcome to the documentation hub for **AetherCode Execution Engine** (`stjosephs
 - [OpenAPI 3.1 Specification](../api/openapi.yaml)
 - [Secrets Management](../deploy/SECRETS.md)
 - [Security Policy](../.github/SECURITY.md)
+- **Architecture decisions**
+  - [ADR 0001 — Durable execution](adr/0001-durable-execution.md)
+  - [ADR 0002 — Runtime roles and the fleet queue](adr/0002-runtime-roles-and-fleet-queue.md)
+  - [ADR 0003 — SQL execution identities](adr/0003-sql-execution-identities.md)
 - **Benchmarks**
   - [Rust vs Go Benchmarks](benchmarks/rust-vs-go.md)
   - [Production Benchmark Results](benchmarks/benchmark-results.md)

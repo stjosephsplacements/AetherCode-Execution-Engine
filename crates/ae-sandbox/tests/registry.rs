@@ -137,7 +137,7 @@ async fn sql_availability_requires_an_external_probe() {
     let fake = Fake::default();
     let reg = Registry::load(&cfg(), &fake).await.unwrap();
     let cat = reg.catalogue();
-    assert_eq!(cat.len(), 10);
+    assert_eq!(cat.len(), ae_sandbox::Languages::builtin().iter().count());
     assert!(
         cat.iter()
             .all(|s| s.available == !matches!(s.id.as_str(), "postgres" | "mysql")),
@@ -153,8 +153,13 @@ async fn sql_availability_requires_an_external_probe() {
         Some("/usr/bin/gcc 1.2.3")
     );
     assert_eq!(reg.toolchain_version("nope"), None);
-    // Every compiled language's cached binary is released after its self-test.
-    assert_eq!(fake.deleted.lock().unwrap().len(), 8);
+    // Every compiled language's cached binary is released after its self-test:
+    // the compile output and the run copy, two entries per compiled language.
+    let compiled = ae_sandbox::Languages::builtin()
+        .iter()
+        .filter(|(_, l)| l.is_compiled())
+        .count();
+    assert_eq!(fake.deleted.lock().unwrap().len(), 2 * compiled);
 }
 
 #[tokio::test]

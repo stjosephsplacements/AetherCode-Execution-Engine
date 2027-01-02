@@ -236,11 +236,11 @@ Same `AC_*` variables as the Go engine (database, Redis, go-judge, OIDC, streams
 `Dockerfile.rs` (distroless, uid 65532, no shell), `docker-compose.yml` (profiles `rust`, `rust-shadow`), `deploy/k8s-overlays/rust/` (gateway and worker Deployments, HPA, PDB, NetworkPolicy; the overlay renders only the Rust engine workloads and reuses the shared judge infrastructure), `deploy/systemd/aethercode-exec-rs.service` with `env-rs.example`.
 
 
-The [durable execution ADR](../markdowns/adr/0001-durable-execution.md) describes
+The [durable execution ADR](adr/0001-durable-execution.md) describes
 acceptance, worker ownership, recovery and delivery.
 
 ## Fleet queue and runtime roles
 
-The Rust Kubernetes overlay uses the [fleet queue and runtime role design](../markdowns/adr/0002-runtime-roles-and-fleet-queue.md). The queue age and depth metrics include the durable tiers when `AC_FAIR_QUEUE_MAX_UNITS` is enabled.
+The Rust Kubernetes overlay uses the [fleet queue and runtime role design](adr/0002-runtime-roles-and-fleet-queue.md). The queue age and depth metrics include the durable tiers when `AC_FAIR_QUEUE_MAX_UNITS` is enabled.
 
-The [SQL execution identities ADR](../markdowns/adr/0003-sql-execution-identities.md) describes the worker provisioner, scope-only query accounts and gateway health credentials.
+The [SQL execution identities ADR](adr/0003-sql-execution-identities.md) describes the worker provisioner, scope-only query accounts and gateway health credentials.

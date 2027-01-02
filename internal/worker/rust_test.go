@@ -16,6 +16,26 @@ import (
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/sandbox"
 )
 
+// rustLang is a fixture, not a product language: the table has no rust entry
+// (the sandbox image ships no rustc), and this keeps the worker's
+// compile-defaults path under test with a real one.
+var rustLang = sandbox.LangConfig{
+	Compiled:        true,
+	CompileArgs:     []string{"/usr/bin/rustc", "-O", "-o", "/w/a.out", "/w/main.rs"},
+	CompileDefaults: []string{"--edition=2021"},
+	CompileEnv:      []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
+	CompileCPU:      20_000_000_000,
+	CompileMem:      536_870_912,
+	CompileProc:     50,
+	SourcePath:      "/w/main.rs",
+	BinaryPath:      "/w/a.out",
+	RunArgs:         []string{"/w/a.out"},
+	RunEnv:          []string{"PATH=/usr/bin:/bin"},
+	RunCPU:          2_000_000_000,
+	RunMem:          536_870_912,
+	RunProc:         10,
+}
+
 const rustSolution = `use std::io::{self, Read};
 fn main() {
     let mut s = String::new();
@@ -70,7 +90,7 @@ func rustJudge(t *testing.T, compileResult sandbox.Result) (*Worker, func() []sa
 // every test.
 func TestRustCompilesAsEdition2021AndRunsTests(t *testing.T) {
 	w, reqs := rustJudge(t, sandbox.Result{Status: sandbox.StatusAccepted})
-	lang := sandbox.Languages["rust"]
+	lang := rustLang
 
 	compiled, err := w.compileWithOptions(context.Background(), lang, rustSolution, nil, nil)
 	if err != nil {
@@ -115,7 +135,7 @@ func TestRustCompilesAsEdition2021AndRunsTests(t *testing.T) {
 func TestRustCallerEditionReplacesDefault(t *testing.T) {
 	w, reqs := rustJudge(t, sandbox.Result{Status: sandbox.StatusAccepted})
 
-	if _, err := w.compileWithOptions(context.Background(), sandbox.Languages["rust"], rustSolution, nil, []string{"--edition=2018"}); err != nil {
+	if _, err := w.compileWithOptions(context.Background(), rustLang, rustSolution, nil, []string{"--edition=2018"}); err != nil {
 		t.Fatalf("compile: %v", err)
 	}
 	args := reqs()[0].Cmd[0].Args
@@ -131,7 +151,7 @@ func TestRustCompileErrorKeepsDiagnostics(t *testing.T) {
 	stderr := "error[E0308]: mismatched types\n"
 	w, _ := rustJudge(t, sandbox.Result{Status: sandbox.StatusNonzeroExit, ExitStatus: 1, Files: map[string]string{"stderr": stderr}})
 
-	res, err := w.compileWithOptions(context.Background(), sandbox.Languages["rust"], `fn main() { let x: i32 = "nope"; }`, nil, nil)
+	res, err := w.compileWithOptions(context.Background(), rustLang, `fn main() { let x: i32 = "nope"; }`, nil, nil)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}

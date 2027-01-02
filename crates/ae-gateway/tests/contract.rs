@@ -390,7 +390,9 @@ async fn openapi_contract() {
         http().get(format!("{}{h}", st.url)).send().await.unwrap(),
     )
     .await;
-    st.pg.stop().await.unwrap();
+    if let Some(pg) = &st.pg {
+        pg.stop().await.unwrap();
+    }
     c.check(
         h,
         "get",

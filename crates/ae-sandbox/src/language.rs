@@ -35,7 +35,7 @@ const COMPILE_OUT_MAX: u64 = 64 << 10;
 /// starts, or change how it reports resource exhaustion. Audited per runtime in
 /// the language table; a new language must add its own hooks.
 const DENIED_ENV_PREFIXES: &[&str] = &[
-    "LD_", "DYLD_", "MALLOC_", "PYTHON", "NODE_", "BUN_", "JAVA_", "_JAVA_", "JDK_", "MONO_",
+    "LD_", "DYLD_", "MALLOC_", "PYTHON", "NODE_", "JAVA_", "_JAVA_", "JDK_", "DOTNET_", "NUGET_",
     "RUBY", "PHP", "BASH",
 ];
 
@@ -98,6 +98,18 @@ pub struct Placement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Language {
     pub id: String,
+    /// Display name ("C#"), for docs and generated tables.
+    pub name: String,
+    /// Version this deployment pins ("3.15.3", "JDK 25").
+    pub version: String,
+    /// Specification the language implements, when it has one.
+    pub standard: String,
+    /// Support window, from the vendor's own release page.
+    pub support: String,
+    /// Image tag that provides the toolchain; the digest lives in `image_file`.
+    pub image_ref: String,
+    /// File that must pin `image_ref` (the sandbox image, or the SQL server manifest).
+    pub image_file: String,
     /// Toolchain version probe argv.
     pub compiler: Vec<String>,
     pub compile: Option<CmdTemplate>,
@@ -113,6 +125,21 @@ pub struct Language {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LangDef {
+    // Documentation metadata: the built-in table always carries it (the
+    // source-of-truth test checks that), and a table supplied at startup through
+    // AC_LANGUAGES_FILE may omit it.
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    standard: String,
+    #[serde(default)]
+    support: String,
+    #[serde(default)]
+    image_ref: String,
+    #[serde(default)]
+    image_file: String,
     compiler: Vec<String>,
     compile_cmd: Option<CmdTemplate>,
     execute_cmd: CmdTemplate,
@@ -161,7 +188,7 @@ impl Language {
             out.push(self.compiler[0].as_str());
         }
         let r = self.run.args[0].as_str();
-        if Some(r) != self.placement.binary.as_deref() {
+        if Some(r) != self.placement.binary.as_deref() && !out.contains(&r) {
             out.push(r);
         }
         out
@@ -203,6 +230,12 @@ impl Languages {
         for (id, d) in def.languages {
             let lang = Language {
                 id: id.clone(),
+                name: d.name,
+                version: d.version,
+                standard: d.standard,
+                support: d.support,
+                image_ref: d.image_ref,
+                image_file: d.image_file,
                 compiler: d.compiler,
                 compile: d.compile_cmd,
                 run: d.execute_cmd,

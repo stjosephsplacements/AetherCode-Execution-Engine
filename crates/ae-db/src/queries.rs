@@ -26,6 +26,18 @@ pub fn truncate(s: &str, max_bytes: usize) -> &str {
     &s[..cut]
 }
 
+/// [`truncate`] for a `text` column holding program output: PostgreSQL rejects U+0000
+/// (SQLSTATE 22021), so the byte becomes U+FFFD instead of aborting the transaction that
+/// persists the verdict.
+fn preview(s: &str, max_bytes: usize) -> String {
+    let t = truncate(s, max_bytes);
+    if t.contains('\0') {
+        t.replace('\0', "\u{FFFD}")
+    } else {
+        t.to_owned()
+    }
+}
+
 fn id(s: &str) -> Result<Uuid> {
     Uuid::parse_str(s).map_err(|_| Error::InvalidId(s.to_owned()))
 }
@@ -687,13 +699,13 @@ impl Db {
             .bind(
                 results
                     .iter()
-                    .map(|r| truncate(&r.stdout_preview, PREVIEW_BYTES))
+                    .map(|r| preview(&r.stdout_preview, PREVIEW_BYTES))
                     .collect::<Vec<_>>(),
             )
             .bind(
                 results
                     .iter()
-                    .map(|r| truncate(&r.stderr_preview, PREVIEW_BYTES))
+                    .map(|r| preview(&r.stderr_preview, PREVIEW_BYTES))
                     .collect::<Vec<_>>(),
             )
             .execute(&mut *tx)
@@ -748,7 +760,7 @@ impl Db {
         )
         .bind(id(sub_id)?)
         .bind(wire(verdict)?)
-        .bind(truncate(stderr, 4096))
+        .bind(preview(stderr, 4096))
         .bind(opt_id(owner)?)
         .bind(queued_only)
         .execute(&self.pool)
@@ -798,7 +810,7 @@ impl Db {
         )
         .bind(id(sub_id)?)
         .bind(wire(verdict)?)
-        .bind(truncate(stderr, 4096))
+        .bind(preview(stderr, 4096))
         .fetch_one(&self.pool)
         .await?;
         Ok(n > 0)

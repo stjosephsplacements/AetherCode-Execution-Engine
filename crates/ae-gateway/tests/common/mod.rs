@@ -202,7 +202,12 @@ impl IdentityStore for FakeStore {
     }
 }
 
-pub async fn redis() -> (ContainerAsync<Redis>, String) {
+/// A Redis to test against: `AC_TEST_REDIS_ADDR` when set (no Docker needed), else a
+/// container.
+pub async fn redis() -> (Option<ContainerAsync<Redis>>, String) {
+    if let Ok(addr) = std::env::var("AC_TEST_REDIS_ADDR") {
+        return (None, addr);
+    }
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -212,7 +217,7 @@ pub async fn redis() -> (ContainerAsync<Redis>, String) {
             .await
             .expect("start redis:7 (is docker running?)");
         match c.get_host_port_ipv4(6379).await {
-            Ok(p) => return (c, format!("127.0.0.1:{p}")),
+            Ok(p) => return (Some(c), format!("127.0.0.1:{p}")),
             Err(e) if attempt < 5 => eprintln!("retrying redis container: {e}"),
             Err(e) => panic!("redis port: {e}"),
         }
@@ -334,7 +339,76 @@ impl Sandbox for FakeSandbox {
     }
 }
 
-pub async fn postgres() -> (ContainerAsync<Postgres>, String) {
+/// A PostgreSQL to test against: `AC_TEST_DATABASE_URL` when set, else a container.
+/// When `AC_TEST_DATABASE_URL` points at an already running PostgreSQL, give every test its
+/// own scratch database so tests cannot see each other's rows. Without that, a suite that
+/// expects a pristine schema fails on whichever test happens to run second, which reads like a
+/// product bug and is not one.
+///
+/// Roles are cluster-global, not per database, so the scratch setup also drops the previous
+/// scratch databases and the fixture roles a test creates. That keeps the suite re-runnable
+/// against a long-lived server and stops scratch databases accumulating.
+async fn scratch_database(base: &str) -> String {
+    use sqlx::{Connection, Row};
+    let mut conn = sqlx::PgConnection::connect(base)
+        .await
+        .expect("connect to AC_TEST_DATABASE_URL");
+
+    // Dropping `ac_test_*` databases and the cluster-global fixture roles is only safe
+    // against a scratch server, so refuse to run against anything that does not look like
+    // one. Without this, pointing AC_TEST_DATABASE_URL at a real server would delete
+    // databases this suite never created.
+    let db_name = base
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .split('?')
+        .next()
+        .unwrap_or("");
+    assert!(
+        db_name == "postgres" || db_name.ends_with("_test"),
+        "AC_TEST_DATABASE_URL must point at a scratch database (name `postgres` or ending in `_test`), got `{db_name}`"
+    );
+
+    let stale: Vec<String> =
+        sqlx::query("SELECT datname FROM pg_database WHERE datname LIKE 'ac_test_%'")
+            .fetch_all(&mut conn)
+            .await
+            .expect("list scratch databases")
+            .iter()
+            .map(|r| r.get::<String, _>(0))
+            .collect();
+    for db in stale {
+        let drop = format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(drop.as_str()))
+            .execute(&mut conn)
+            .await
+            .expect("drop stale scratch database");
+    }
+    sqlx::raw_sql(
+        "DROP ROLE IF EXISTS gate; DROP ROLE IF EXISTS work; DROP ROLE IF EXISTS caller;",
+    )
+    .execute(&mut conn)
+    .await
+    .expect("drop stale fixture roles");
+
+    let name = format!("ac_test_{}", Uuid::new_v4().simple());
+    let create = format!("CREATE DATABASE {name}");
+    // `name` is a v4 UUID we just generated, so there is nothing to inject.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(create.as_str()))
+        .execute(&mut conn)
+        .await
+        .expect("create scratch database");
+    let split = base.rfind('?').unwrap_or(base.len());
+    let (head, tail) = base.split_at(split);
+    let idx = head.rfind('/').expect("database url needs a path");
+    format!("{}/{}{}", &head[..idx], name, tail)
+}
+
+pub async fn postgres() -> (Option<ContainerAsync<Postgres>>, String) {
+    if let Ok(url) = std::env::var("AC_TEST_DATABASE_URL") {
+        return (None, scratch_database(&url).await);
+    }
     let c = Postgres::default()
         .with_user("aethercode")
         .with_password("aethercode")
@@ -345,7 +419,7 @@ pub async fn postgres() -> (ContainerAsync<Postgres>, String) {
         .expect("start postgres:18 (is docker running?)");
     let port = c.get_host_port_ipv4(5432).await.unwrap();
     (
-        c,
+        Some(c),
         format!("postgres://aethercode:aethercode@127.0.0.1:{port}/aethercode_test"),
     )
 }
@@ -367,8 +441,8 @@ pub struct StackOpts {
 }
 
 pub struct Stack {
-    pub pg: ContainerAsync<Postgres>,
-    pub _redis: ContainerAsync<Redis>,
+    pub pg: Option<ContainerAsync<Postgres>>,
+    pub _redis: Option<ContainerAsync<Redis>>,
     pub redis_addr: String,
     pub cfg: ae_core::Config,
     pub db: ae_db::Db,

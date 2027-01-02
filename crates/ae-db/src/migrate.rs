@@ -9,7 +9,7 @@ macro_rules! m {
     };
 }
 
-pub(crate) const MIGRATIONS: &[(i32, &str, &str)] = &[
+pub const MIGRATIONS: &[(i32, &str, &str)] = &[
     m!(1, "001_initial.sql"),
     m!(2, "002_step3.sql"),
     m!(3, "003_unique_schema_version.sql"),

@@ -88,6 +88,13 @@ func TestHub_AClientThatFallsBehindIsClosedSoItReplays(t *testing.T) {
 		t.Fatal(err)
 	}
 	recv(t, fast)
+	// Prove job-d is live too before the burst. Waiting on job-e only proves the hub's
+	// Redis subscription exists, not that it has registered this job, and under load the
+	// burst can otherwise arrive before job-d is registered and never overflow the buffer.
+	if err := ps.PublishEvent(ctx, eventlog.New("job-d", eventlog.EventRunning, nil)); err != nil {
+		t.Fatal(err)
+	}
+	recv(t, slow)
 
 	for i := 0; i < subscriberBuffer+5; i++ {
 		if err := ps.PublishEvent(ctx, eventlog.New("job-d", eventlog.EventRunning, nil)); err != nil {
@@ -95,7 +102,7 @@ func TestHub_AClientThatFallsBehindIsClosedSoItReplays(t *testing.T) {
 		}
 	}
 	// Drain the buffered events; the channel must then be closed, not stalled.
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(15 * time.Second)
 	for open := true; open; {
 		select {
 		case _, ok := <-slow:

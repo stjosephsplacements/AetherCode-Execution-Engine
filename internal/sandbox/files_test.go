@@ -13,7 +13,8 @@ func TestValidateCompilerFlags(t *testing.T) {
 		{"cpp", []string{"-O3", "-std=c++20"}, false},
 		{"c", []string{"-O2", "-Wall"}, false},
 		{"c", []string{"-O3", "-std=c11", "-lm"}, false},
-		{"rust", []string{"-O", "--edition=2021"}, false},
+		// rust is no longer a sandbox language, so it accepts no flags at all.
+		{"rust", []string{"-O", "--edition=2021"}, true},
 		{"cpp", []string{"-funsafe-flag"}, true},
 		{"python", []string{"-O3"}, true},
 		{"cpp", []string{"-I/etc/shadow"}, true},

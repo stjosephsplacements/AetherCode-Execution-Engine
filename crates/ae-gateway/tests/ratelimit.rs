@@ -98,6 +98,12 @@ async fn ip_limit_disabled_when_per_minute_zero() {
 #[tokio::test]
 async fn fails_open_when_redis_is_down() {
     let (c, addr) = redis().await;
+    let Some(c) = c else {
+        eprintln!(
+            "skipping: AC_TEST_REDIS_ADDR points at an external redis that cannot be stopped"
+        );
+        return;
+    };
     let l = Limiter::new(redis_conn(&addr).await, 1, 1);
     let user = Uuid::new_v4();
     assert!(l.check(user).await.allowed);

@@ -49,7 +49,7 @@ func TestRunCmdCarriesArgsStackAndProcs(t *testing.T) {
 
 func TestJavaStartsLeanAndKeepsItsExecutables(t *testing.T) {
 	t.Parallel()
-	for _, id := range []string{"java", "kotlin"} {
+	for _, id := range []string{"java"} {
 		run := Languages[id].RunArgs
 		if run[0] != "/usr/bin/java" {
 			t.Errorf("%s: run executable = %s, want /usr/bin/java", id, run[0])
@@ -61,8 +61,10 @@ func TestJavaStartsLeanAndKeepsItsExecutables(t *testing.T) {
 			}
 		}
 	}
-	// -J flags must come right after javac and before the options it parses.
-	if compile := Languages["java"].CompileArgs; compile[0] != "/usr/bin/javac" || !strings.HasPrefix(compile[1], "-J") {
-		t.Errorf("javac args = %v, want the -J flags straight after the executable", compile)
+	// javac runs under sh so that the jar step follows it in one command; the -J
+	// flags must come right after javac and before the options it parses.
+	if compile := Languages["java"].CompileArgs; len(compile) < 3 || compile[0] != "/bin/sh" ||
+		compile[1] != "-c" || !strings.HasPrefix(compile[2], "/usr/bin/javac -J") {
+		t.Errorf("javac args = %v, want a sh -c wrapper that starts with javac -J", compile)
 	}
 }

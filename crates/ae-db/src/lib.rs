@@ -6,6 +6,7 @@ mod queries;
 mod retention;
 mod scheduling;
 
+pub use migrate::MIGRATIONS;
 pub use pool::{Db, connect};
 pub use queries::{TerminalDelivery, truncate};
 pub use scheduling::{Dispatch, ScheduledIntake};
