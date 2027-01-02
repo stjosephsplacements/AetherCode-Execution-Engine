@@ -24,3 +24,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS submissions_idempotency_principal
 -- specification" (SQLSTATE 42P10), which the CI database tests caught. Removing it means
 -- either porting the principal to the Go engine or retiring it; until then both indexes stay
 -- and only the new one is used by this engine.
+--
+-- Known difference on a rollback to the Go engine: an API-key caller loses the idempotency
+-- fix and the key's read grant, because Go derives the scope from user_id. That is exactly
+-- the state production was in before this migration, so a rollback is survivable rather than
+-- a regression.
