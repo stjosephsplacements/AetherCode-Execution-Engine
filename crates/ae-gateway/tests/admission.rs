@@ -149,7 +149,7 @@ async fn shed_returns_429_with_retry_after_from_drain_rate() {
     assert_eq!(resp.headers()["retry-after"], "4");
     assert_eq!(
         body_string(resp).await,
-        "{\"error\":\"server is busy, try again later\"}\n"
+        "{\"error\":\"queue is full, try again later\"}\n"
     );
 
     // Clamped to [1, 60].

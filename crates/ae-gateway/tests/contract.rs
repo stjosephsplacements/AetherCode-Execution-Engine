@@ -247,7 +247,7 @@ async fn openapi_contract() {
     let r = post_execute(&full, &run_body("3", ""), None).await;
     assert_eq!(r.status(), 429);
     let v = c.check(exec, "post", r).await;
-    assert_eq!(v["error"], "server is busy, try again later");
+    assert_eq!(v["error"], "queue is full, try again later");
 
     // GET /api/v1/stream
     let s = "/api/v1/stream";
