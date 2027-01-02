@@ -463,7 +463,7 @@ async fn run_interactive(
                 // The request itself: a status like go-judge's "File Error" says a file entry
                 // was rejected and nothing says which one, and the body is small (two commands
                 // and two pipes).
-                request = %serde_json::json!({ "cmd": cmds, "pipeMapping": pipes }),
+                request = %json!({ "cmd": cmds, "pipeMapping": pipes }),
                 "interactive sandbox status is not one this engine maps"
             );
             tr.message = truncate(
