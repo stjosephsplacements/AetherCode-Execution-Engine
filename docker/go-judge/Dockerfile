@@ -19,40 +19,19 @@ FROM python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254f
 FROM eclipse-temurin:25-jdk@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9dff29f91a6fb8f9c8677 AS jdk
 FROM gcc:16@sha256:e2338072078aed0635b9e06de17d9fe2692adbd6d86515523e9f7cb635dc2e34 AS gcc
 
-# .NET 10 LTS. A C# submission is compiled by Roslyn's csc directly against the
-# reference pack, so the judge needs the shared runtime, Roslyn and the pack, and
-# none of MSBuild or NuGet: nothing is restored, and nothing is fetched at run
-# time. Dropping the rest of the SDK is most of the size below.
-FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60 AS dotnet
-RUN set -eux; \
-    rt=$(ls -d /usr/share/dotnet/shared/Microsoft.NETCore.App/*/ | sort -V | tail -1); \
-    sdk=$(ls -d /usr/share/dotnet/sdk/*/ | sort -V | tail -1); \
-    ref=$(ls -d /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/*/ | sort -V | tail -1); \
-    mkdir -p /dotnet/shared/Microsoft.NETCore.App /dotnet/ref/net10.0 /dotnet/host; \
-    cp -a /usr/share/dotnet/dotnet /dotnet/dotnet; \
-    cp -a "$rt" /dotnet/shared/Microsoft.NETCore.App/; \
-    cp -a /usr/share/dotnet/host/fxr /dotnet/host/fxr; \
-    cp -a "$sdk/Roslyn/bincore" /dotnet/csc; \
-    cp -a "$ref/ref/net10.0/." /dotnet/ref/net10.0/; \
-    du -sh /dotnet
-
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 COPY --from=gcc /usr/local/ /usr/local/
 COPY --from=py /usr/local/ /usr/local/
 COPY --from=go /usr/local/go /usr/local/go
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=jdk /opt/java/openjdk /usr/local/jdk
-COPY --from=dotnet /dotnet /usr/local/dotnet
 RUN apt-get update && apt-get install -y --no-install-recommends libc6-dev binutils \
  && rm -rf /var/lib/apt/lists/* \
  && echo /usr/local/lib64 > /etc/ld.so.conf.d/local.conf && echo /usr/local/lib >> /etc/ld.so.conf.d/local.conf && ldconfig \
  && for b in gcc g++ python3 node; do ln -sf /usr/local/bin/$b /usr/bin/$b; done \
  && rm -f /usr/local/bin/go /usr/local/bin/gofmt /usr/local/bin/gccgo && ln -sf /usr/local/go/bin/go /usr/bin/go \
  && ln -sf /usr/local/jdk/bin/java /usr/bin/java && ln -sf /usr/local/jdk/bin/javac /usr/bin/javac \
- && ln -sf /usr/local/dotnet/dotnet /usr/bin/dotnet \
- && for dll in /usr/local/dotnet/ref/net10.0/*.dll; do printf -- '-r:%s\n' "$dll"; done > /usr/local/lib/csc.rsp \
- && printf '%s\n' '{"runtimeOptions":{"tfm":"net10.0","rollForward":"LatestMinor","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' > /usr/local/lib/net10.runtimeconfig.json \
- && gcc --version | head -1 && python3 --version && node --version && go version && javac --version && dotnet --list-runtimes
+ && gcc --version | head -1 && python3 --version && node --version && go version && javac --version
 
 # Precompiled <bits/stdc++.h>, which nearly every C++ answer includes: compiling it took over three seconds of every
 # submission. GCC uses it only for the same flags, so it must match compile_cmd in crates/ae-sandbox/src/languages.toml.
