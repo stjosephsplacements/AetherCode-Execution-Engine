@@ -13,12 +13,18 @@ cleanup() {
     for component in gateway worker judge redis pg; do
         docker rm -f "$fixture-$component" >/dev/null 2>&1 || true
     done
+    docker volume rm "$fixture-pgdata" >/dev/null 2>&1 || true
     docker network rm "$fixture" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 docker network create --internal "$fixture" >/dev/null
-docker run -d --name "$fixture-pg" --network "$fixture" --tmpfs /var/lib/postgresql \
+# A named volume, not a tmpfs: the load run restarts this container on purpose, and a tmpfs is
+# recreated empty, which wipes the schema and turns "the database restarted" into "the database
+# was replaced". Redis stays on a tmpfs because losing the queue is the incident being tested.
+docker volume create "$fixture-pgdata" >/dev/null
+docker run -d --name "$fixture-pg" --network "$fixture" \
+    -v "$fixture-pgdata:/var/lib/postgresql/data" \
     -e POSTGRES_PASSWORD="$db_password" postgres:18-alpine >/dev/null
 docker run -d --name "$fixture-redis" --network "$fixture" redis:7-alpine >/dev/null
 docker run -d --name "$fixture-judge" --network "$fixture" --privileged --cgroupns host \
