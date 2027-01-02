@@ -17,6 +17,8 @@ thiserror.workspace = true
 tokio = { version = "1.54.1", features = ["rt", "time"] }
 toml = "1.2.1"
 tracing = "0.1.44"
+# Only the `lang-selftest` bin reads this; the library logs through `tracing`.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [lints]
 workspace = true

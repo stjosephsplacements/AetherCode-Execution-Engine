@@ -637,7 +637,6 @@ disagree.
 |---|---|---|---|---|---|---|
 | `c` | C23 (ISO/IEC 9899:2024) | `gcc:16` | Yes | 2.0 s | 512 MB | No LTS model |
 | `cpp` | C++23 (ISO/IEC 14882:2024) | `gcc:16` | Yes | 2.0 s | 512 MB | No LTS model |
-| `csharp` | .NET 10 (C# 14) | `mcr.microsoft.com/dotnet/sdk:10.0` | Yes | 2.0 s | 512 MB (min 256 MB) | .NET 10 LTS; supported until November 2028 |
 | `go` | 1.27.5 | `golang:1.27.5-trixie` | Yes | 2.0 s | 512 MB | No LTS model |
 | `java` | JDK 25 (Java SE 25) | `eclipse-temurin:25-jdk` | Yes | 2.0 s | 512 MB (min 256 MB) | LTS; Oracle release announcement of 16 September 2025 |
 | `javascript` | 26.15.1 | `node:26.15.1-trixie-slim` | No | 2.0 s | 512 MB | Node 26 Active LTS; supported to April 2029 |
@@ -656,7 +655,7 @@ for a language that is not installed.
 include them.
 
 Compilation phase limits: C and C++ allow 10 s CPU and 256 MB RAM; Java allows 15 s CPU and 512 MB
-RAM; C# allows 20 s CPU and 1 GB RAM; Go allows 60 s CPU and 2 GB RAM.
+RAM; Go allows 60 s CPU and 2 GB RAM.
 
 ---
 
@@ -690,6 +689,9 @@ Instrumentation metrics are served on a separate administrative HTTP port at `ht
 | `ac_queue_depth{stream}` | Gauge | Live message depth sampled every 15 seconds across streams |
 | `ac_rate_limit_rejections_total{type}` | Counter | Rate limit denials categorized by user or IP address |
 | `ac_poison_messages_total` | Counter | Cumulative messages routed to dead-letter queue |
+| `ac_dlq_poison_stream_depth` | Gauge | Current `XLEN` of the configured dead-letter stream (`ac:dlq:poison`; `ac:dlq:poison:rust` in Rust shadow mode) sampled every 15 seconds |
+
+For monitoring, import the DLQ poison Grafana dashboard at [`deploy/grafana/dlq-poison.json`](deploy/grafana/dlq-poison.json) ([setup guide](deploy/grafana/README.md)) and configure the Prometheus alert rules in [`deploy/monitoring/alerts.yml`](deploy/monitoring/alerts.yml).
 
 ### Continuous Profiling (pprof)
 

@@ -52,6 +52,7 @@ pub struct Metrics {
     pub rate_limit_rejections: IntCounterVec,
     pub poison_messages: IntCounter,
     pub dlq_poison_stream_depth: Gauge,
+    pub webhook_callbacks_dropped: Gauge,
     pub stage_duration: HistogramVec,
     pub queue_age: GaugeVec,
     pub compile_cache_hits: IntCounter,
@@ -134,6 +135,10 @@ impl Metrics {
                 "dlq_poison_stream_depth",
                 "Current XLEN of the ac:dlq:poison dead-letter stream.",
             ))?,
+            webhook_callbacks_dropped: Gauge::with_opts(opts(
+                "webhook_callbacks_dropped",
+                "Verdict callbacks dropped in the last hour after exhausting their retries.",
+            ))?,
             stage_duration: HistogramVec::new(
                 hopts(
                     "stage_duration_seconds",
@@ -184,6 +189,7 @@ impl Metrics {
         r.register(Box::new(m.rate_limit_rejections.clone()))?;
         r.register(Box::new(m.poison_messages.clone()))?;
         r.register(Box::new(m.dlq_poison_stream_depth.clone()))?;
+        r.register(Box::new(m.webhook_callbacks_dropped.clone()))?;
         r.register(Box::new(m.stage_duration.clone()))?;
         r.register(Box::new(m.queue_age.clone()))?;
         r.register(Box::new(m.compile_cache_hits.clone()))?;
@@ -396,6 +402,13 @@ pub async fn sample_queues(queue: &Queue, database: Option<&ae_db::Db>) {
     if let Ok(d) = queue.dlq_depth().await {
         #[allow(clippy::cast_precision_loss)]
         m.dlq_poison_stream_depth.set(d as f64);
+    }
+    if let Some(db) = database
+        && let Ok(Ok(dropped)) =
+            tokio::time::timeout(Duration::from_secs(2), db.dropped_callbacks()).await
+    {
+        #[allow(clippy::cast_precision_loss)]
+        m.webhook_callbacks_dropped.set(dropped as f64);
     }
 }
 

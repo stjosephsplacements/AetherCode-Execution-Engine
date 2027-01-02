@@ -13,11 +13,10 @@ use ae_sandbox::codegen::{
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// Seven submission languages and two SQL databases, nothing else.
-const PRODUCT: [&str; 10] = [
+/// Six submission languages and two SQL databases, nothing else.
+const PRODUCT: [&str; 9] = [
     "c",
     "cpp",
-    "csharp",
     "go",
     "java",
     "javascript",

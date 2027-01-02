@@ -322,7 +322,12 @@ pub async fn run(s: Settings) -> Result<(), String> {
         "queue sampler",
         spawn_queue_sampler(
             queue.clone(),
-            (cfg.fair_queue_max_units > 0 && !shadow).then(|| db.clone()),
+            // The sampler also exports ac_webhook_callbacks_dropped, which the alert on it
+            // depends on, so it gets the database in every configuration and not only when
+            // the fair queue is on. `scheduled_metrics` stays harmless with the fair queue
+            // off: it only counts payload rows with work_units > 0, and those are written
+            // for scheduled intakes, which this path does not use.
+            (!shadow).then(|| db.clone()),
             QUEUE_SAMPLE,
         ),
     );

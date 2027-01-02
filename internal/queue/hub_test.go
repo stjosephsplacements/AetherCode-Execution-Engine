@@ -101,14 +101,33 @@ func TestHub_AClientThatFallsBehindIsClosedSoItReplays(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Drain the buffered events; the channel must then be closed, not stalled.
-	deadline := time.After(15 * time.Second)
+	// The hub drops a client whose buffer fills, and the drop is what the reconnect
+	// depends on. Wait for the drop itself rather than racing the drain against delivery:
+	// if the reader keeps up with the publisher the buffer never overflows, and this test
+	// then failed on a healthy hub.
+	dropBy := time.Now().Add(10 * time.Second)
+	for {
+		ps.hubMu.Lock()
+		ps.hub.mu.Lock()
+		remaining := len(ps.hub.subs["job-d"])
+		ps.hub.mu.Unlock()
+		ps.hubMu.Unlock()
+		if remaining == 0 {
+			break
+		}
+		if time.Now().After(dropBy) {
+			t.Fatal("slow client was never dropped")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Dropped means closed: drain what was buffered and require the close.
+	closedBy := time.After(5 * time.Second)
 	for open := true; open; {
 		select {
 		case _, ok := <-slow:
 			open = ok
-		case <-deadline:
-			t.Fatal("slow client's channel was never closed")
+		case <-closedBy:
+			t.Fatal("dropped client's channel was not closed")
 		}
 	}
 	// Other jobs are unaffected.

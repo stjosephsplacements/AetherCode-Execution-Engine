@@ -1,0 +1,98 @@
+name: Sandbox languages
+
+# Compiles and runs every language's hello program against the sandbox image this
+# repository builds. Before this workflow, CI never started go-judge at all: the
+# language table was parsed by tests but executed only at release, in
+# `scripts/release/smoke.sh`, which submits Python and nothing else. The image is
+# built from `docker/go-judge/Dockerfile` here, then the engine's own startup
+# self-test (`Registry::load`: toolchain probe, version probe, compile, run) is
+# pointed at it, so a language the table declares but the image cannot compile
+# fails on the pull request that breaks it.
+#
+# This job is not a required check yet; adding it to the ruleset is the owner's
+# call. It is path filtered, so it does not run on pull requests that touch none
+# of these paths.
+
+on:
+  push:
+    branches: [development, production]
+    paths: &paths
+      - "crates/ae-sandbox/**"
+      - "docker/go-judge/**"
+      - "internal/sandbox/**"
+      - ".github/workflows/sandbox-languages.yml"
+  pull_request:
+    branches: [development, production]
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: sandbox-languages-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Matches the token the engine client sends as a bearer; the judge is on the
+  # runner's loopback only.
+  AC_JUDGE_TOKEN: ci-sandbox-token
+
+jobs:
+  languages:
+    name: Every language compiles and runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the sandbox image
+        run: docker build --tag aethercode-go-judge:ci docker/go-judge
+
+      # Same flags as scripts/release/smoke.sh: the sandbox must be privileged to
+      # create the cgroups and namespaces that isolate student code.
+      - name: Start go-judge
+        run: |
+          set -euo pipefail
+          docker run -d --name judge --privileged --cgroupns host \
+            --tmpfs /opt/file-store -p 127.0.0.1:5050:5050 \
+            aethercode-go-judge:ci \
+            -http-addr=0.0.0.0:5050 -mount-conf=/opt/mount.yaml \
+            -auth-token="$AC_JUDGE_TOKEN" -enable-cpu-rate -parallelism=2 -dir=/opt/file-store
+          for _ in $(seq 1 60); do
+            if curl -fsS -H "Authorization: Bearer $AC_JUDGE_TOKEN" \
+                http://127.0.0.1:5050/version >/dev/null; then
+              echo "go-judge answered"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::go-judge did not answer within 120s"
+          docker logs judge
+          exit 1
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-languages-${{ hashFiles('rust-toolchain.toml', '**/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-languages-
+
+      - name: Compile and run every language
+        env:
+          AC_JUDGE_URL: http://127.0.0.1:5050
+        run: cargo run --locked -p ae-sandbox --bin lang-selftest
+
+      - name: go-judge logs
+        if: failure()
+        run: docker logs judge
