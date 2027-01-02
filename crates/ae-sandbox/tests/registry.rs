@@ -125,13 +125,28 @@ fn available(reg: &Registry, id: &str) -> bool {
         .available
 }
 
+fn all_judge_languages_available(reg: &Registry) -> bool {
+    reg.catalogue()
+        .iter()
+        .filter(|s| !matches!(s.id.as_str(), "postgres" | "mysql"))
+        .all(|s| s.available)
+}
+
 #[tokio::test]
-async fn all_languages_available_when_self_test_passes() {
+async fn sql_availability_requires_an_external_probe() {
     let fake = Fake::default();
     let reg = Registry::load(&cfg(), &fake).await.unwrap();
     let cat = reg.catalogue();
     assert_eq!(cat.len(), 10);
-    assert!(cat.iter().all(|s| s.available), "{cat:?}");
+    assert!(
+        cat.iter()
+            .all(|s| s.available == !matches!(s.id.as_str(), "postgres" | "mysql")),
+        "{cat:?}"
+    );
+    reg.set_external_availability("postgres", true);
+    reg.refresh(&fake).await;
+    assert!(available(&reg, "postgres"));
+    assert!(!available(&reg, "mysql"));
     assert!(reg.get("c").is_some());
     assert_eq!(
         reg.toolchain_version("c").as_deref(),
@@ -139,7 +154,7 @@ async fn all_languages_available_when_self_test_passes() {
     );
     assert_eq!(reg.toolchain_version("nope"), None);
     // Every compiled language's cached binary is released after its self-test.
-    assert_eq!(fake.deleted.lock().unwrap().len(), 4);
+    assert_eq!(fake.deleted.lock().unwrap().len(), 8);
 }
 
 #[tokio::test]
@@ -169,7 +184,7 @@ async fn version_probe_failure_keeps_language_available() {
         ..Fake::default()
     };
     let reg = Registry::load(&cfg(), &fake).await.unwrap();
-    assert!(reg.catalogue().iter().all(|s| s.available));
+    assert!(all_judge_languages_available(&reg));
     assert_eq!(reg.toolchain_version("c").as_deref(), Some("unknown"));
 }
 
@@ -183,7 +198,7 @@ async fn loads_after_sandbox_comes_up() {
         .await
         .unwrap();
     assert_eq!(fake.version_calls.load(Ordering::SeqCst), 4);
-    assert!(reg.catalogue().iter().all(|s| s.available));
+    assert!(all_judge_languages_available(&reg));
 }
 
 #[tokio::test]
@@ -237,7 +252,7 @@ async fn refresh_keeps_last_answer_on_probe_error_and_flips_on_real_failure() {
     // Sandbox errors: a failed probe is not a missing toolchain.
     fake.run_down.store(true, Ordering::SeqCst);
     reg.refresh(fake.as_ref()).await;
-    assert!(reg.catalogue().iter().all(|s| s.available));
+    assert!(all_judge_languages_available(&reg));
     assert!(reg.get("python").is_some());
 
     // The self-test genuinely fails: python flips to unavailable, then back.

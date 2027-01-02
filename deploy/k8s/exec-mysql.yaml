@@ -4,9 +4,20 @@ apiVersion: v1
 kind: ConfigMap
 metadata: {name: exec-mysql-init, namespace: aethercode}
 data:
-  # One database per run, named sb_<id>; the runner reaches nothing else, the server's own tables included.
+  # The provisioner creates a separate database and short-lived login for every run.
   10-runs.sql: |
-    GRANT ALL PRIVILEGES ON `sb\_%`.* TO 'sandbox_runner'@'%';
+    GRANT CREATE USER, PROCESS, CONNECTION_ADMIN ON *.* TO 'sandbox_runner'@'%';
+    GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW, CREATE TEMPORARY TABLES ON `sb\_%`.* TO 'sandbox_runner'@'%' WITH GRANT OPTION;
+  20-health.sh: |
+    if [ -n "${MYSQL_HEALTH_PASSWORD:-}" ]; then
+      if ! [[ "$MYSQL_HEALTH_PASSWORD" =~ ^[[:xdigit:]]{32,}$ ]]; then
+        echo 'MYSQL_HEALTH_PASSWORD must be a random hex string of at least 32 characters' >&2
+        exit 1
+      fi
+      docker_process_sql <<SQL
+    CREATE USER 'sandbox_health'@'%' IDENTIFIED BY '${MYSQL_HEALTH_PASSWORD}';
+    SQL
+    fi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -33,7 +44,12 @@ spec:
         env:
         - {name: MYSQL_RANDOM_ROOT_PASSWORD, value: "1"}
         - {name: MYSQL_USER, value: sandbox_runner}
-        - {name: MYSQL_PASSWORD, value: sandbox_runner_pass_2026}
+        - name: MYSQL_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: aethercode-sql-server-secrets, key: MYSQL_PASSWORD}
+        - name: MYSQL_HEALTH_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: aethercode-sql-server-secrets, key: MYSQL_HEALTH_PASSWORD, optional: true}
         - {name: MYSQL_DATABASE, value: sandbox}
         ports: [{name: mysql, containerPort: 3306}]
         readinessProbe: {tcpSocket: {port: 3306}, periodSeconds: 10}

@@ -15,8 +15,11 @@ FROM eclipse-temurin:27-jdk@sha256:aa7488aba88894cbf34bd8f278353741e7382aaa8e535
 FROM gcc:16@sha256:e2338072078aed0635b9e06de17d9fe2692adbd6d86515523e9f7cb635dc2e34 AS gcc
 FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS sqlite
 ARG SQLITE_ZIP=sqlite-autoconf-3550000
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make \
- && curl -fsSL "https://sqlite.org/2026/${SQLITE_ZIP}.tar.gz" | tar xz -C /tmp
+ARG SQLITE_SHA3_256=21ba795069fe2197759d1622c281c299e1953c6640c327bc5604e2b0a8367a27
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make openssl \
+ && curl -fsSL "https://sqlite.org/2026/${SQLITE_ZIP}.tar.gz" -o /tmp/sqlite.tar.gz \
+ && test "$(openssl dgst -sha3-256 -r /tmp/sqlite.tar.gz | cut -d ' ' -f 1)" = "${SQLITE_SHA3_256}" \
+ && tar xzf /tmp/sqlite.tar.gz -C /tmp
 WORKDIR /tmp/${SQLITE_ZIP}
 RUN ./configure --prefix=/usr/local && make -s -j"$(nproc)" install
 

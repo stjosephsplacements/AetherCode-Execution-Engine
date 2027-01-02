@@ -563,6 +563,31 @@ async fn auth_disabled_requires_allow_unauth() {
 }
 
 #[tokio::test]
+async fn service_key_mode_requires_the_key_on_execute() {
+    let key = "test-execution-service-key";
+    let c = cfg(&[("AC_AUTH_ENABLED", "false"), ("AC_API_KEY", key)]);
+    let layer = AuthLayer::from_config(&c, Arc::new(FakeStore::default()))
+        .await
+        .unwrap();
+    let app = Router::new()
+        .route(
+            "/api/v1/execute",
+            axum::routing::post(|| async { StatusCode::CREATED }),
+        )
+        .layer(layer);
+    for (key, expected) in [("", StatusCode::UNAUTHORIZED), (key, StatusCode::CREATED)] {
+        let request = req("POST", "/api/v1/execute")
+            .header("x-api-key", key)
+            .body(empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn auth_enabled_requires_issuer_and_jwks_url() {
     let base = cfg(&[("AC_AUTH_ENABLED", "true"), ("AC_OIDC_AUDIENCE", AUDIENCE)]);
     let mut no_issuer = base.clone();

@@ -92,11 +92,11 @@ async fn migrate_is_idempotent() {
     e.db.migrate().await.unwrap();
     assert_eq!(
         scalar_i64(&e.db, "SELECT count(*) FROM schema_version").await,
-        11
+        14
     );
     assert_eq!(
         scalar_i64(&e.db, "SELECT max(version)::bigint FROM schema_version").await,
-        11
+        14
     );
 }
 
@@ -136,11 +136,11 @@ async fn concurrent_migrate_serialises_on_advisory_lock() {
     // A racing runner would hit the unique index on schema_version or re-run a migration.
     assert_eq!(
         scalar_i64(&db, "SELECT count(*) FROM schema_version").await,
-        11
+        14
     );
     assert_eq!(
         scalar_i64(&db, "SELECT count(DISTINCT version) FROM schema_version").await,
-        11
+        14
     );
 }
 
@@ -183,7 +183,7 @@ async fn migrates_a_database_already_migrated_by_go() {
         .fetch_all(db.pool())
         .await
         .unwrap();
-    assert_eq!(versions, (1..=11).collect::<Vec<_>>());
+    assert_eq!(versions, (1..=14).collect::<Vec<_>>());
     assert_eq!(
         scalar_i64(
             &db,
@@ -541,17 +541,191 @@ async fn rls_blocks_cross_tenant_reads_via_app_pool() {
 }
 
 #[tokio::test]
+async fn separated_runtime_roles_enforce_the_scope_and_run_durable_jobs() {
+    let e = env().await;
+    sqlx::raw_sql("CREATE ROLE gate LOGIN PASSWORD 'fixture'; GRANT aether_exec_gateway TO gate;
+                   CREATE ROLE work LOGIN PASSWORD 'fixture'; GRANT aether_exec_worker TO work;
+                   CREATE ROLE caller LOGIN PASSWORD 'fixture'; GRANT aether_exec_scoped TO caller;")
+        .execute(e.db.pool()).await.unwrap();
+    let login = |role| {
+        e.url
+            .replace("aethercode:aethercode@", &format!("{role}:fixture@"))
+    };
+    let gateway = connect(&cfg(&login("gate"), &login("caller")))
+        .await
+        .unwrap();
+    let worker = connect(&cfg(&login("work"), "")).await.unwrap();
+    gateway.require_current_schema().await.unwrap();
+    gateway.require_runtime_roles(true).await.unwrap();
+    worker.require_runtime_roles(false).await.unwrap();
+    assert!(e.db.require_runtime_roles(false).await.is_err());
+    assert!(
+        sqlx::query("SELECT payload FROM execution_job_payloads")
+            .fetch_all(gateway.pool())
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("SELECT id FROM users")
+            .fetch_all(worker.pool())
+            .await
+            .is_err()
+    );
+    let tenant = Uuid::parse_str(DEFAULT_TENANT_ID).unwrap();
+    let mut users = Vec::new();
+    for subject in ["first", "second"] {
+        let id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO users (tenant_id, external_subject_id, email, display_name)
+             VALUES ($1, $2, $2, $2) RETURNING id",
+        )
+        .bind(tenant)
+        .bind(subject)
+        .fetch_one(gateway.pool())
+        .await
+        .unwrap();
+        users.push(id);
+    }
+    let mut mine = sub();
+    mine.user_id = Some(users[0].to_string());
+    gateway
+        .accept_execution(&mine, b"fixture", None, "run", i64::MAX, "fixture-token")
+        .await
+        .unwrap();
+    assert!(
+        gateway
+            .get_owned_submission(&mine.id, tenant, users[0])
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        gateway
+            .get_owned_submission(&mine.id, tenant, users[1])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !gateway
+            .cancel_owned_submission(&mine.id, tenant, users[1])
+            .await
+            .unwrap()
+    );
+    let owner = Uuid::new_v4().to_string();
+    assert!(worker.claim_execution(&mine.id, &owner).await.unwrap());
+    assert_eq!(
+        worker.execution_payload(&mine.id).await.unwrap().unwrap(),
+        b"fixture"
+    );
+    assert!(
+        worker
+            .finish_execution(
+                &mine.id,
+                Some(&owner),
+                Verdict::Accepted,
+                &[result(0, Verdict::Accepted)]
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        gateway
+            .get_owned_test_results(&mine.id, tenant, users[0])
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        gateway
+            .get_owned_test_results(&mine.id, tenant, users[1])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let mut queued = sub();
+    queued.user_id = mine.user_id;
+    gateway
+        .accept_execution(&queued, b"fixture", None, "run", i64::MAX, "fixture-token")
+        .await
+        .unwrap();
+    assert!(
+        gateway
+            .cancel_owned_submission(&queued.id, tenant, users[0])
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn fleet_scheduler_orders_work_and_reserves_capacity_across_connections() {
+    let e = env().await;
+    let replica = connect(&cfg(&e.url, "")).await.unwrap();
+    let admit = |db: Db, job: Submission, stream: &'static str, work, weight| async move {
+        db.accept_with_dispatch(
+            &job,
+            b"fixture",
+            None,
+            "fixture-token",
+            ae_db::Dispatch {
+                stream,
+                expires_at_ms: i64::MAX,
+                scheduled: Some(ae_db::ScheduledIntake {
+                    work_units: work,
+                    tier_weight: weight,
+                    max_units: 12,
+                }),
+            },
+        )
+        .await
+    };
+    let expensive = sub();
+    let short_a = sub();
+    let short_b = sub();
+    admit(e.db.clone(), expensive.clone(), "submit", 9, 3)
+        .await
+        .unwrap();
+    admit(e.db.clone(), short_a.clone(), "run", 2, 1)
+        .await
+        .unwrap();
+    admit(replica.clone(), short_b.clone(), "run", 2, 1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        admit(replica.clone(), sub(), "submit", 4, 3).await,
+        Err(ae_db::Error::QueueCapacity)
+    ));
+    assert_eq!(e.db.scheduled_metrics("submit").await.unwrap().0, 1);
+    let owner = Uuid::new_v4().to_string();
+    assert!(
+        !replica
+            .claim_execution(&expensive.id, &owner)
+            .await
+            .unwrap()
+    );
+    let first = e.db.claim_scheduled(&owner).await.unwrap().unwrap().id;
+    let second = replica.claim_scheduled(&owner).await.unwrap().unwrap().id;
+    let third = e.db.claim_scheduled(&owner).await.unwrap().unwrap().id;
+    assert_eq!(second, expensive.id);
+    assert_eq!(
+        std::collections::HashSet::from([first, third]),
+        std::collections::HashSet::from([short_a.id, short_b.id])
+    );
+    assert!(replica.claim_scheduled(&owner).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn app_pool_falls_back_to_main_pool_without_url() {
     let e = env().await;
     assert_eq!(
         scalar_i64(&Db::clone(&e.db), "SELECT count(*) FROM schema_version").await,
-        11
+        14
     );
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM schema_version")
         .fetch_one(e.db.app_pool())
         .await
         .unwrap();
-    assert_eq!(n, 11);
+    assert_eq!(n, 14);
 }
 
 #[test]
@@ -598,4 +772,93 @@ async fn finish_after_cancel_writes_no_results() {
         (got.status, got.verdict),
         (Status::Failed, Some(Verdict::Cancelled))
     );
+}
+
+#[tokio::test]
+async fn durable_dispatch_and_fenced_execution_survive_redis_delivery_loss() {
+    let e = env().await;
+    let s = sub();
+    let payload = b"job envelope";
+    assert_eq!(
+        e.db.accept_execution(
+            &s,
+            payload,
+            Some(b"callback"),
+            "ac:submissions:run",
+            i64::MAX,
+            "token"
+        )
+        .await
+        .unwrap(),
+        (s.id.clone(), true),
+    );
+    assert_eq!(
+        e.db.execution_payload(&s.id).await.unwrap().as_deref(),
+        Some(payload.as_slice())
+    );
+    assert_eq!(
+        e.db.verify_execution_token(&s.id, "token").await.unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        e.db.verify_execution_token(&s.id, "other").await.unwrap(),
+        Some(false)
+    );
+    sqlx::query("UPDATE execution_job_payloads SET next_dispatch_at = now()")
+        .execute(e.db.pool())
+        .await
+        .unwrap();
+    let due = e.db.due_dispatches().await.unwrap();
+    assert_eq!(
+        due,
+        vec![(s.id.clone(), "ac:submissions:run".into(), i64::MAX)]
+    );
+    assert!(e.db.due_dispatches().await.unwrap().is_empty());
+
+    let first = Uuid::new_v4().to_string();
+    let second = Uuid::new_v4().to_string();
+    assert!(e.db.claim_execution(&s.id, &first).await.unwrap());
+    assert!(!e.db.claim_execution(&s.id, &second).await.unwrap());
+    assert!(
+        !e.db
+            .fail_execution(&s.id, None, true, Verdict::InternalError, "queue expiry")
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE submissions SET execution_lease_until = now()")
+        .execute(e.db.pool())
+        .await
+        .unwrap();
+    assert!(e.db.claim_execution(&s.id, &second).await.unwrap());
+    assert!(
+        !e.db
+            .finish_execution(&s.id, Some(&first), Verdict::WrongAnswer, &[])
+            .await
+            .unwrap()
+    );
+    assert!(
+        e.db.finish_execution(&s.id, Some(&second), Verdict::Accepted, &[])
+            .await
+            .unwrap()
+    );
+    assert!(e.db.execution_payload(&s.id).await.unwrap().is_none());
+    assert_eq!(
+        e.db.verify_execution_token(&s.id, "token").await.unwrap(),
+        Some(true)
+    );
+    sqlx::query("UPDATE execution_terminal_deliveries SET next_attempt_at = now()")
+        .execute(e.db.pool())
+        .await
+        .unwrap();
+    let delivery = e.db.claim_terminal_delivery().await.unwrap().unwrap();
+    assert!(delivery.publish);
+    assert_eq!(delivery.event.id, format!("{}:verdict", s.id));
+    assert_eq!(delivery.event.data.unwrap()["verdict"], "accepted");
+    assert_eq!(delivery.callback.as_deref(), Some(b"callback".as_slice()));
+    assert!(e.db.claim_terminal_delivery().await.unwrap().is_none());
+    e.db.mark_terminal_published(&s.id).await.unwrap();
+    e.db.record_callback_attempt(&s.id, true).await.unwrap();
+    assert_eq!(scalar_i64(&e.db,
+        "SELECT count(*) FROM execution_terminal_deliveries WHERE published_at IS NOT NULL AND callback IS NULL"
+    ).await, 1);
 }

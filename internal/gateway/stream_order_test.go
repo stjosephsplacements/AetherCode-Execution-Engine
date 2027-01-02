@@ -12,7 +12,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/db"
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/eventlog"
+	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/model"
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/queue"
 )
 
@@ -49,6 +51,33 @@ func (s orderStack) publish(t *testing.T, suffix string, typ eventlog.EventType)
 }
 
 func (s orderStack) url() string { return s.server.URL + "?job_id=" + s.jobID + "&stream_token=token" }
+
+func TestStreamDeadlineLeavesPendingJobOpenForItsCommittedVerdict(t *testing.T) {
+	ctx := t.Context()
+	pool := newFakePGPool(t)
+	_, rdb := newTestRedis(t)
+	h := &Handler{pool: pool, pubsub: queue.NewPubSub(rdb)}
+	id := uuid.New()
+	if err := db.InsertSubmission(ctx, pool, &model.Submission{
+		ID: id, TenantID: model.DefaultTenantID, Language: "python", Status: model.StatusRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if event, ok := h.terminalEvent(ctx, id, delivered{}); ok {
+		t.Fatalf("pending job produced a terminal event: %+v", event)
+	}
+	if err := db.UpdateSubmissionVerdict(ctx, pool, id, model.StatusCompleted, model.VerdictAccepted, "", 0, 0, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	event, ok := h.terminalEvent(ctx, id, delivered{})
+	data, _ := event.Data.(map[string]any)
+	if !ok || !event.IsTerminal() || data["verdict"] != model.VerdictAccepted {
+		t.Fatalf("expected committed verdict, got %+v", event)
+	}
+	if events, err := h.pubsub.GetEventLog(ctx, id.String()); err != nil || len(events) != 0 {
+		t.Fatalf("deadline changed the shared event log: %v, %v", events, err)
+	}
+}
 
 func (s orderStack) sse(ctx context.Context, t *testing.T, lastEventID string) <-chan eventlog.Event {
 	t.Helper()

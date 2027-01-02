@@ -1,7 +1,7 @@
 //! JSON handlers: execute, get and cancel a submission, health, languages, readiness
 //! (port of `internal/gateway/handler.go`; status codes, messages and bodies match Go).
 
-use crate::admission::{Admission, Drain};
+use crate::admission::{Admission, Drain, Shed};
 use crate::auth::{AuthLayer, Identity};
 use crate::middleware::CorsLayer;
 use crate::ratelimit::RateLimitLayer;
@@ -11,7 +11,7 @@ use ae_core::eventlog::{Event, EventType};
 use ae_core::model::{Checker, DEFAULT_TENANT_ID, Job, Limits, Status, Submission};
 use ae_core::observe::Observer;
 use ae_db::Db;
-use ae_queue::{Queue, TestData, TestSet};
+use ae_queue::{JobSpec, Queue, TestData, TestSet, new_stream_token};
 use ae_sandbox::{
     MAX_RUN_CPU, MAX_RUN_MEM, MAX_RUN_PROCS, MAX_RUN_STACK, MIN_RUN_CPU, MIN_RUN_MEM,
     MIN_RUN_PROCS, MIN_RUN_STACK, Registry, Sandbox,
@@ -37,10 +37,11 @@ pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 255;
 pub const MAX_CALLBACK_SECRET_LEN: usize = 256;
 /// Concurrent execute handlers (Go's `ingestSem`), so a burst cannot exhaust the PG pool.
 pub const INGEST_CONCURRENCY: usize = 512;
+const INGEST_BYTE_UNIT: usize = 64 << 10;
+const INGEST_BYTE_BUDGET: usize = 256 << 20;
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FILES: usize = 10;
 const MAX_FILES_BYTES: usize = 128 << 10;
-/// Tests per sandbox `/run` batch; one batch is one unit of admission cost.
-const TESTS_PER_BATCH: usize = 32;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(2);
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(3);
@@ -58,12 +59,16 @@ pub struct AppState {
     pub cors: CorsLayer,
     /// Capacity [`INGEST_CONCURRENCY`]; an execute that cannot take a permit gets 429.
     pub ingest: Arc<Semaphore>,
+    ingest_bytes: Arc<Semaphore>,
     pub ready: Arc<AtomicBool>,
     pub started: Instant,
     /// `workers.configured` in the health response.
     pub worker_count: usize,
     /// Jobs expire `job_timeout` after enqueue (`expires_at` on the stream entry).
     pub job_timeout: Duration,
+    fair_queue_max_units: u32,
+    submit_weight: u32,
+    bulk_weight: u32,
 }
 
 impl AppState {
@@ -94,10 +99,14 @@ impl AppState {
             rate_limit: RateLimitLayer::from_config(cfg, redis),
             cors: CorsLayer::new(&cfg.cors_allowed_origins),
             ingest: Arc::new(Semaphore::new(INGEST_CONCURRENCY)),
+            ingest_bytes: Arc::new(Semaphore::new(INGEST_BYTE_BUDGET / INGEST_BYTE_UNIT)),
             ready: Arc::new(AtomicBool::new(false)),
             started: Instant::now(),
             worker_count: cfg.effective_workers(),
             job_timeout: cfg.job_timeout,
+            fair_queue_max_units: cfg.fair_queue_max_units,
+            submit_weight: cfg.submit_weight,
+            bulk_weight: cfg.bulk_weight,
         }
     }
 
@@ -143,6 +152,17 @@ pub(crate) fn json_response<T: Serialize>(status: StatusCode, v: &T) -> Response
 
 fn bad(msg: &str) -> Response {
     json_error(StatusCode::BAD_REQUEST, msg)
+}
+
+fn ingest_busy() -> Response {
+    let mut response = json_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "server is busy, try again later",
+    );
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    response
 }
 
 /// Go decodes JSON `null` as the zero value; serde would reject it for non-`Option`s.
@@ -436,17 +456,38 @@ async fn execute_traced(
         );
     }
     let Ok(_permit) = st.ingest.clone().try_acquire_owned() else {
-        let mut r = json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "server is busy, try again later",
-        );
-        r.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-        return r;
+        return ingest_busy();
     };
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY_SIZE).await else {
-        return bad("invalid JSON");
+    let identity = identity.map(|Extension(i)| i);
+    if let Err(response) = st
+        .rate_limit
+        .check(
+            identity.as_ref(),
+            peer.map(|Extension(c)| c.0.ip()),
+            &headers,
+        )
+        .await
+    {
+        return *response;
+    }
+    // Enforce the same limit used to reserve capacity, including when the caller
+    // declared a shorter body than it actually sends.
+    let body_limit = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse::<usize>().ok())
+        .unwrap_or(MAX_BODY_SIZE)
+        .min(MAX_BODY_SIZE);
+    let units = u32::try_from(body_limit.div_ceil(INGEST_BYTE_UNIT).max(1)).unwrap_or(u32::MAX);
+    let Ok(_bytes_permit) = st.ingest_bytes.clone().try_acquire_many_owned(units) else {
+        return ingest_busy();
     };
+    let bytes =
+        match tokio::time::timeout(BODY_READ_TIMEOUT, axum::body::to_bytes(body, body_limit)).await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(_)) => return bad("invalid JSON"),
+            Err(_) => return bad("request body timed out"),
+        };
     let Some(mut req) = decode_first(&bytes) else {
         return bad("invalid JSON");
     };
@@ -472,13 +513,26 @@ async fn execute_traced(
             req.language
         ));
     }
+    if matches!(req.language.as_str(), "postgres" | "mysql")
+        && (req.checker == "custom"
+            || !req.checker_code.is_empty()
+            || !req.interactor_code.is_empty()
+            || !req.files.is_empty()
+            || !req.env.is_empty()
+            || req.tests.iter().any(|test| !test.env.is_empty())
+            || req.stack_limit_kb.is_some()
+            || req.max_processes.is_some())
+    {
+        return bad(
+            "SQL execution supports built-in checkers and statement limits without sandbox program options",
+        );
+    }
     if req.source_code.is_empty() {
         return bad("source_code is required");
     }
     if req.source_code.len() > MAX_SOURCE_SIZE {
         return bad("source_code exceeds 64KB");
     }
-    let identity = identity.map(|Extension(i)| i);
     if req.tests.is_empty() {
         return bad("at least one test is required");
     }
@@ -604,24 +658,33 @@ async fn execute_traced(
         _ => st.queue.run_stream(),
     }
     .to_owned();
-    // Cost in typical-job units: one per sandbox batch of tests.
-    #[allow(clippy::cast_precision_loss)]
-    let est_cost = req.tests.len().div_ceil(TESTS_PER_BATCH).max(1) as f64;
-
-    // Per-user / per-IP rate limit and queue-depth admission control are independent Redis
-    // checks; run them concurrently to halve gateway Redis round-trip latency.
-    let (rl_res, adm_res) = tokio::join!(
-        st.rate_limit.check(
-            identity.as_ref(),
-            peer.map(|Extension(c)| c.0.ip()),
-            &headers,
-        ),
-        st.admission.check(&stream, est_cost),
-    );
-    if let Err(r) = rl_res {
-        return *r;
-    }
-    if let Err(shed) = adm_res {
+    let scheduled = (st.fair_queue_max_units > 0).then(|| {
+        let weight = match req.priority.as_str() {
+            "submit" if !st.queue.submit_stream().is_empty() => st.submit_weight,
+            "bulk" if !st.queue.bulk_stream().is_empty() => st.bulk_weight,
+            _ => 1,
+        };
+        let cpu = if cpu_ns == 0 {
+            lang.limits().cpu
+        } else {
+            cpu_ns
+        };
+        let actions = 1
+            + u64::from(!req.checker_code.is_empty())
+            + u64::from(!req.interactor_code.is_empty());
+        let cases = u64::try_from(req.tests.len()).unwrap_or(u64::MAX);
+        let work = 1 + cases
+            .saturating_mul(cpu.div_ceil(100_000_000))
+            .saturating_mul(actions);
+        ae_db::ScheduledIntake {
+            work_units: i32::try_from(work).unwrap_or(i32::MAX),
+            tier_weight: i32::try_from(weight.clamp(1, 4096)).unwrap_or(1),
+            max_units: i64::from(st.fair_queue_max_units),
+        }
+    });
+    if scheduled.is_none()
+        && let Err(shed) = st.admission.check(&stream, 1.0).await
+    {
         return shed.into_response();
     }
 
@@ -654,31 +717,6 @@ async fn execute_traced(
         sub.idempotency_key = Some(k);
     }
 
-    let job_id = if sub.idempotency_key.is_some() && sub.user_id.is_some() {
-        match st.db.insert_submission_idempotent(&sub).await {
-            Ok((existing, false)) => {
-                return json_response(
-                    StatusCode::OK,
-                    &ExecuteResponse {
-                        job_id: existing,
-                        stream_token: String::new(),
-                    },
-                );
-            }
-            Ok((new_id, true)) => new_id,
-            Err(e) => {
-                tracing::error!(error = %e, "idempotent insert failed");
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-            }
-        }
-    } else {
-        if let Err(e) = st.db.insert_submission(&sub).await {
-            tracing::error!(error = %e, "insert submission failed");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        }
-        id
-    };
-
     let set = TestSet {
         tests: req
             .tests
@@ -702,11 +740,8 @@ async fn execute_traced(
         traceparent: job_traceparent,
     };
     let timeout_ms = i64::try_from(st.job_timeout.as_millis()).unwrap_or(i64::MAX);
-    let job = Job {
-        job_id: job_id.clone(),
-        submission_id: job_id.clone(),
-        language: sub.language,
-        source: sub.source_code,
+    let expires_at_ms = unix_ms().saturating_add(timeout_ms);
+    let mut spec = JobSpec {
         limits: Limits {
             cpu_ns,
             mem_bytes,
@@ -715,21 +750,97 @@ async fn execute_traced(
             args: req.args,
         },
         checker: Checker::from_name(&req.checker),
-        tests_key: format!("ac:tests:{job_id}"),
-        expires_at: Some(unix_ms().saturating_add(timeout_ms)),
+        set,
     };
-    // Issue the stream token and enqueue in a single Redis pipeline (one round trip).
-    let stream_token = match st
-        .queue
-        .prepare_and_enqueue_with_token(&job, &set, &stream)
-        .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::error!(submission_id = %job_id, error = %e, "enqueue failed");
+    let payload = match st.queue.encode_execution_input(&mut spec) {
+        Ok(payload) => payload,
+        Err(error) => {
+            tracing::error!(%error, "encode execution input failed");
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
+    let stream_token = new_stream_token();
+    let callback = match st.queue.encode_callback(&spec.set) {
+        Ok(callback) => callback,
+        Err(error) => {
+            tracing::error!(%error, "encode callback failed");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    };
+    let job_id = match st
+        .db
+        .accept_with_dispatch(
+            &sub,
+            &payload,
+            callback.as_deref(),
+            &stream_token,
+            ae_db::Dispatch {
+                stream: &stream,
+                expires_at_ms,
+                scheduled,
+            },
+        )
+        .await
+    {
+        Ok((job_id, true)) => job_id,
+        Ok((job_id, false)) => {
+            return json_response(
+                StatusCode::OK,
+                &ExecuteResponse {
+                    job_id,
+                    stream_token: String::new(),
+                },
+            );
+        }
+        Err(ae_db::Error::QueueCapacity) => {
+            return Shed {
+                retry_after: Duration::from_secs(10),
+            }
+            .into_response();
+        }
+        Err(error) => {
+            tracing::error!(%error, "accept execution failed");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    };
+    drop(payload);
+    if scheduled.is_some() {
+        let event = Event::new(&job_id, EventType::Queued, None);
+        if !matches!(
+            tokio::time::timeout(PUBLISH_TIMEOUT, st.queue.publish(&event)).await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!(submission_id = %job_id, "queued event projection failed");
+        }
+        return json_response(
+            StatusCode::CREATED,
+            &ExecuteResponse {
+                job_id,
+                stream_token,
+            },
+        );
+    }
+    let job = Job {
+        job_id: job_id.clone(),
+        submission_id: job_id.clone(),
+        language: sub.language,
+        source: sub.source_code,
+        limits: spec.limits,
+        checker: spec.checker,
+        tests_key: format!("ac:tests:{job_id}"),
+        expires_at: Some(expires_at_ms),
+    };
+    if !matches!(
+        tokio::time::timeout(
+            PUBLISH_TIMEOUT,
+            st.queue
+                .enqueue_with_stream_token(&job, &spec.set, &stream, &stream_token),
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!(submission_id = %job_id, "Redis notification failed; durable dispatch will retry");
+    }
     json_response(
         StatusCode::CREATED,
         &ExecuteResponse {
@@ -740,10 +851,20 @@ async fn execute_traced(
 }
 
 /// Constant-time token check with a bound on the Redis round trip (fails closed).
-pub(crate) async fn verify_token(q: &Queue, job_id: &str, token: &str) -> bool {
-    tokio::time::timeout(TOKEN_TIMEOUT, q.verify_stream_token(job_id, token))
-        .await
-        .unwrap_or(false)
+pub(crate) async fn verify_token(st: &AppState, job_id: &str, token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if matches!(
+        tokio::time::timeout(TOKEN_TIMEOUT, st.queue.verify_stream_token(job_id, token)).await,
+        Ok(true)
+    ) {
+        return true;
+    }
+    matches!(
+        tokio::time::timeout(TOKEN_TIMEOUT, st.db.verify_execution_token(job_id, token)).await,
+        Ok(Ok(Some(true)))
+    )
 }
 
 /// Same tenant and user for authenticated callers (404 otherwise, so ids do not leak);
@@ -763,7 +884,7 @@ async fn check_ownership(
             Err(Box::new(json_error(StatusCode::NOT_FOUND, "not found")))
         };
     }
-    if verify_token(&st.queue, &sub.id, token).await {
+    if verify_token(st, &sub.id, token).await {
         Ok(())
     } else {
         Err(Box::new(json_error(
@@ -783,8 +904,25 @@ async fn owned_submission(
     let Ok(id) = uuid::Uuid::parse_str(raw_id) else {
         return Err(Box::new(bad("invalid submission id")));
     };
-    let Ok(Some(sub)) = st.db.get_submission(&id.to_string()).await else {
-        return Err(Box::new(json_error(StatusCode::NOT_FOUND, "not found")));
+    let id = id.to_string();
+    let lookup = match identity {
+        Some(i) => {
+            st.db
+                .get_owned_submission(&id, i.tenant_id, i.user_id)
+                .await
+        }
+        None => st.db.get_submission(&id).await,
+    };
+    let sub = match lookup {
+        Ok(Some(sub)) => sub,
+        Ok(None) => return Err(Box::new(json_error(StatusCode::NOT_FOUND, "not found"))),
+        Err(error) => {
+            tracing::warn!(submission_id = %id, %error, "submission lookup failed");
+            return Err(Box::new(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal error",
+            )));
+        }
     };
     let token = query.get("stream_token").map_or("", String::as_str);
     check_ownership(st, &sub, identity, token).await?;
@@ -803,7 +941,19 @@ pub async fn cancel(
         Ok(s) => s,
         Err(r) => return *r,
     };
-    if !matches!(st.db.cancel_submission(&sub.id).await, Ok(true)) {
+    let cancelled = match identity {
+        Some(i) => {
+            st.db
+                .cancel_owned_submission(&sub.id, i.tenant_id, i.user_id)
+                .await
+        }
+        None => st.db.cancel_submission(&sub.id).await,
+    };
+    if let Err(error) = cancelled {
+        tracing::warn!(submission_id = %sub.id, %error, "submission cancellation failed");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+    }
+    if !matches!(cancelled, Ok(true)) {
         return json_error(
             StatusCode::CONFLICT,
             "submission is not cancellable (already terminal or not found)",
@@ -828,7 +978,7 @@ pub async fn cancel(
     json_response(StatusCode::OK, &serde_json::json!({ "cancelled": true }))
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize)]
 struct SubmissionResponse {
     job_id: String,
     status: Status,
@@ -846,7 +996,7 @@ struct SubmissionResponse {
     results: Vec<TestResultOut>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize)]
 struct TestResultOut {
     test_index: i32,
     verdict: String,
@@ -865,13 +1015,6 @@ fn rfc3339_ms(ms: i64) -> String {
     format!("{}Z", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
-#[derive(Serialize, Deserialize)]
-struct CachedSubmission {
-    tenant_id: String,
-    user_id: Option<String>,
-    response: SubmissionResponse,
-}
-
 /// `GET /api/v1/submissions/{id}`.
 pub async fn get_submission(
     State(st): State<AppState>,
@@ -880,44 +1023,49 @@ pub async fn get_submission(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let identity = identity.map(|Extension(i)| i);
-    if let Ok(parsed) = uuid::Uuid::parse_str(&raw_id) {
-        let sid = parsed.to_string();
-        if let Some(raw) = st.queue.get_cached_submission(&sid).await
-            && let Ok(cached) = serde_json::from_str::<CachedSubmission>(&raw)
-        {
-            let allowed = if let Some(ref i) = identity {
-                cached.tenant_id == i.tenant_id.to_string()
-                    && cached.user_id.as_deref() == Some(i.user_id.to_string().as_str())
-            } else {
-                let token = query.get("stream_token").map_or("", String::as_str);
-                verify_token(&st.queue, &sid, token).await
-            };
-            if allowed {
-                return json_response(StatusCode::OK, &cached.response);
-            }
-        }
-    }
-
     let sub = match owned_submission(&st, &raw_id, identity.as_ref(), &query).await {
         Ok(s) => s,
         Err(r) => return *r,
     };
-    let results = st
-        .db
-        .get_test_results(&sub.id)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| TestResultOut {
-            test_index: r.test_index,
-            verdict: metrics::verdict_label(r.verdict),
-            cpu_time_ns: r.cpu_time_ns,
-            memory_bytes: r.memory_bytes,
-            stdout_preview: r.stdout_preview,
-            stderr_preview: r.stderr_preview,
-        })
-        .collect();
     let is_terminal = matches!(sub.status, Status::Completed | Status::Failed);
+    // Results are committed with the terminal status. A nonterminal observation
+    // must not pick up test rows from a commit that happened after the status read.
+    let results = if is_terminal && sub.test_count > 0 {
+        let rows = match &identity {
+            Some(i) => {
+                st.db
+                    .get_owned_test_results(&sub.id, i.tenant_id, i.user_id)
+                    .await
+            }
+            None => st.db.get_test_results(&sub.id).await,
+        };
+        match rows {
+            Ok(results) if results.is_empty() => {
+                // A concurrent retention run can remove the submission and all its results.
+                match owned_submission(&st, &sub.id, identity.as_ref(), &query).await {
+                    Ok(_) => results,
+                    Err(response) => return *response,
+                }
+            }
+            Ok(results) => results,
+            Err(error) => {
+                tracing::warn!(submission_id = %sub.id, %error, "test result lookup failed");
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+            }
+        }
+    } else {
+        Vec::new()
+    }
+    .into_iter()
+    .map(|r| TestResultOut {
+        test_index: r.test_index,
+        verdict: metrics::verdict_label(r.verdict),
+        cpu_time_ns: r.cpu_time_ns,
+        memory_bytes: r.memory_bytes,
+        stdout_preview: r.stdout_preview,
+        stderr_preview: r.stderr_preview,
+    })
+    .collect();
     let resp = SubmissionResponse {
         job_id: sub.id.clone(),
         status: sub.status,
@@ -931,17 +1079,6 @@ pub async fn get_submission(
         created_at: rfc3339_ms(sub.created_at),
         results,
     };
-    if is_terminal
-        && let Ok(serialized) = serde_json::to_string(&CachedSubmission {
-            tenant_id: sub.tenant_id,
-            user_id: sub.user_id,
-            response: resp.clone(),
-        })
-    {
-        st.queue
-            .set_cached_submission(&resp.job_id, &serialized)
-            .await;
-    }
     json_response(StatusCode::OK, &resp)
 }
 

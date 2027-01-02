@@ -59,6 +59,11 @@ jobs:
           tar -C dist/pkg -czf dist/aethercode-exec-rs_linux_amd64.tar.gz .
           (cd dist && sha256sum ./*.tar.gz > checksums.txt)
 
+      - name: Verify the engine image against the judge image
+        run: |
+          docker build -t aethercode-go-judge:release-check docker/go-judge
+          bash scripts/release/smoke.sh "$IMAGE:$TAG" aethercode-go-judge:release-check
+
       - name: Push the image
         id: push
         run: |
@@ -79,7 +84,19 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
+      - name: Generate the published image SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: dist/engine-image.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" dist/*.tar.gz dist/checksums.txt --verify-tag --title "$TAG" --notes-file notes.md
+        run: |
+          (cd dist && sha256sum engine-image.spdx.json >> checksums.txt)
+          gh release create "$TAG" dist/*.tar.gz dist/checksums.txt dist/engine-image.spdx.json \
+            --verify-tag --title "$TAG" --notes-file notes.md

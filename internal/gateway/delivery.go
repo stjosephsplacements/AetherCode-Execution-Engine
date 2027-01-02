@@ -1,6 +1,15 @@
 package gateway
 
-import "github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/eventlog"
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/db"
+	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/eventlog"
+	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/model"
+)
 
 // delivered is the set of event IDs one stream client already has.
 //
@@ -39,4 +48,29 @@ func (seen delivered) admit(id string) bool {
 	}
 	seen[id] = struct{}{}
 	return true
+}
+
+// terminalEvent checks for a committed verdict before a stream connection expires.
+func (h *Handler) terminalEvent(ctx context.Context, id uuid.UUID, seen delivered) (eventlog.Event, bool) {
+	jobID := id.String()
+	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	latest, _ := h.pubsub.GetEventLog(checkCtx, jobID)
+	cancel()
+	for _, event := range latest {
+		if event.IsTerminal() {
+			return event, seen.admit(event.ID)
+		}
+	}
+
+	dbCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	sub, err := db.GetSubmission(dbCtx, h.pool, id)
+	if err != nil || (sub.Status != model.StatusCompleted && sub.Status != model.StatusFailed) {
+		return eventlog.Event{}, false
+	}
+	return eventlog.New(jobID, eventlog.EventVerdict, map[string]any{
+		"verdict":      sub.Verdict,
+		"tests_passed": sub.TestsPassed,
+		"test_count":   sub.TestCount,
+	}), true
 }

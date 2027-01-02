@@ -44,6 +44,45 @@ async fn open(url: &str, min: usize, max: usize) -> Result<PgPool> {
 }
 
 impl Db {
+    /// Verifies the runtime pool and gateway caller pool are least-privilege roles.
+    ///
+    /// # Errors
+    /// Fails if a pool uses the wrong role, owns engine tables, or can bypass RLS.
+    pub async fn require_runtime_roles(&self, gateway: bool) -> Result<()> {
+        let role = if gateway {
+            "aether_exec_gateway"
+        } else {
+            "aether_exec_worker"
+        };
+        check_runtime_role(&self.pool, role).await?;
+        if gateway {
+            let app = self.app.as_ref().ok_or_else(|| {
+                crate::Error::Value(
+                    "AC_DATABASE_APP_URL is required for a separated gateway".to_owned(),
+                )
+            })?;
+            check_runtime_role(app, "aether_exec_scoped").await?;
+        }
+        Ok(())
+    }
+
+    /// Begins a transaction scoped to an authenticated tenant and user.
+    ///
+    /// # Errors
+    /// Fails if opening or scoping the transaction fails.
+    pub async fn caller_tx(
+        &self,
+        tenant: uuid::Uuid,
+        user: uuid::Uuid,
+    ) -> Result<Transaction<'static, Postgres>> {
+        let mut tx = self.app_tx(&tenant.to_string()).await?;
+        sqlx::query("SELECT set_config('app.user_id', $1, true)")
+            .bind(user.to_string())
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
+    }
+
     /// Pool for auth lookups governed by RLS. Falls back to the main pool (owner role,
     /// bypassing RLS) when `AC_DATABASE_APP_URL` is unset, as the Go engine does.
     #[must_use]
@@ -71,4 +110,33 @@ impl Db {
             .await?;
         Ok(tx)
     }
+}
+
+async fn check_runtime_role(pool: &PgPool, required: &str) -> Result<()> {
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb)
+            AND pg_has_role(oid, to_regrole($1), 'USAGE')
+            AND NOT has_schema_privilege(oid, 'public', 'CREATE')
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_roles elevated WHERE elevated.rolname IN (
+                    'aether_exec_gateway', 'aether_exec_worker', 'aether_exec_scoped', 'aethercode_app'
+                ) AND elevated.rolname <> $1 AND pg_has_role(runtime.oid, elevated.oid, 'MEMBER')
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_class c WHERE c.oid IN (
+                    'public.submissions'::regclass, 'public.submission_test_results'::regclass,
+                    'public.execution_job_payloads'::regclass, 'public.schema_version'::regclass
+                ) AND pg_has_role(runtime.oid, c.relowner, 'MEMBER')
+            )
+         FROM pg_roles runtime WHERE rolname = current_user",
+    )
+    .bind(required)
+    .fetch_one(pool)
+    .await?;
+    if !allowed {
+        return Err(crate::Error::Value(format!(
+            "database must use only the restricted {required} role"
+        )));
+    }
+    Ok(())
 }

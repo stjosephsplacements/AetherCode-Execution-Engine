@@ -34,16 +34,16 @@ const (
 // RunLimits overrides a language's default CPU time (ns) and memory (bytes)
 // limits for one job. Zero fields keep the language default.
 type RunLimits struct {
-	CPU    uint64
-	Memory uint64
+	CPU    uint64 `json:"cpu_ns"`
+	Memory uint64 `json:"mem_bytes"`
 	// Stack is the stack size limit in bytes; zero keeps the sandbox default.
-	Stack uint64
+	Stack uint64 `json:"stack_bytes"`
 	// Procs is the process/thread limit; zero keeps the language default.
-	Procs uint64
+	Procs uint64 `json:"procs"`
 	// Args are command-line arguments passed to the program after its own
 	// arguments (validated by ValidateArgs). They travel with the limits
 	// because both are per-job run settings.
-	Args []string
+	Args []string `json:"args,omitempty"`
 }
 
 // Effective returns the CPU and memory limits a run uses. Memory never drops

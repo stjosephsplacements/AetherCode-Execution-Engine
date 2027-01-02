@@ -44,6 +44,9 @@ const BLOCKED_FUNCTIONS: &[&str] = &[
     "load_extension",
     "sleep",
     "benchmark",
+    "get_lock",
+    "release_lock",
+    "release_all_locks",
     "sys_exec",
     "sys_eval",
 ];

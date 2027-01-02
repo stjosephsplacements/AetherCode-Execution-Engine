@@ -244,16 +244,15 @@ async fn custom_checker_calls_respect_the_job_deadline() {
             s.set.checker_language = "python".into();
         },
     );
-    // Each sandbox call takes 30s of virtual time; the test batch plus three sequential
-    // checker calls (120s) overrun the job budget (3 x (1.2s + 11s) + 15s = 51.6s); the run
-    // must end at the budget, not at the end of the calls.
+    // The test batch finishes after 30s of virtual time. The checker starts, but
+    // the configured 45s cap expires before the checker can complete.
     *h.sb.run_delay.lock().unwrap() = Duration::from_secs(30);
     let mut opts = h.options();
-    opts.job_timeout = Duration::from_secs(1);
+    opts.job_timeout = Duration::from_secs(45);
     let start = tokio::time::Instant::now();
     h.worker_with(opts).process(delivery(&j)).await.unwrap();
     assert!(
-        start.elapsed() < Duration::from_secs(55),
+        start.elapsed() <= Duration::from_secs(46),
         "ran past the deadline: {:?}",
         start.elapsed()
     );

@@ -53,6 +53,9 @@ struct Cli {
     /// Ask the running engine for /livez on the debug port and exit 0 or 1 (container health check).
     #[arg(long)]
     healthcheck: bool,
+    /// Apply PostgreSQL migrations using AC_DATABASE_URL and exit.
+    #[arg(long, conflicts_with_all = ["healthcheck", "shadow", "role", "workers"])]
+    migrate_only: bool,
 }
 
 fn healthy(port: u16) -> std::io::Result<bool> {
@@ -104,6 +107,7 @@ fn settings(cli: Cli, mut cfg: Config) -> Result<Settings, String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let migrate_only = cli.migrate_only;
     if cli.healthcheck {
         let port = std::env::var("AC_DEBUG_PORT")
             .ok()
@@ -148,7 +152,16 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let code = match startup::run(s).await {
+        let outcome = if migrate_only {
+            async {
+                let db = ae_db::connect(&s.cfg).await.map_err(|e| e.to_string())?;
+                db.migrate().await.map_err(|e| e.to_string())
+            }
+            .await
+        } else {
+            startup::run(s).await
+        };
+        let code = match outcome {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!(error = %e, "fatal");

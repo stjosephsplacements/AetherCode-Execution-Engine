@@ -32,6 +32,8 @@ pub struct Config {
     pub oidc_jwks_url: String,
     pub oidc_audience: String,
     pub database_app_url: String,
+    /// `AC_DB_SEPARATE_ROLES`: require a migrated schema and deployment-specific runtime roles.
+    pub db_separate_roles: bool,
 
     pub rate_limit_per_minute: u32,
     pub rate_limit_burst: u32,
@@ -39,6 +41,8 @@ pub struct Config {
     pub rate_limit_unauth_burst: u32,
     /// 0 means `effective_workers() * 2`, see [`Config::max_queue_depth`].
     pub admission_max_queue_depth: usize,
+    /// `AC_FAIR_QUEUE_MAX_UNITS`: per-tier durable estimated-work limit, or 0 for Redis dispatch.
+    pub fair_queue_max_units: u32,
 
     pub cors_allowed_origins: String,
     pub trusted_proxies: Vec<String>,
@@ -115,12 +119,14 @@ impl Config {
             oidc_jwks_url: s("AC_OIDC_JWKS_URL", "http://127.0.0.1:8087/oauth/v2/keys"),
             oidc_audience: s("AC_OIDC_AUDIENCE", ""),
             database_app_url: s("AC_DATABASE_APP_URL", ""),
+            db_separate_roles: boolean(m, "AC_DB_SEPARATE_ROLES", false)?,
 
             rate_limit_per_minute: num(m, "AC_RATE_LIMIT_PER_MINUTE", 30)?,
             rate_limit_burst: num(m, "AC_RATE_LIMIT_BURST", 10)?,
             rate_limit_unauth_per_minute: num(m, "AC_RATE_LIMIT_UNAUTH_PER_MINUTE", 0)?,
             rate_limit_unauth_burst: num(m, "AC_RATE_LIMIT_UNAUTH_BURST", 5)?,
             admission_max_queue_depth: num(m, "AC_ADMISSION_MAX_QUEUE_DEPTH", 0)?,
+            fair_queue_max_units: num(m, "AC_FAIR_QUEUE_MAX_UNITS", 0)?,
 
             cors_allowed_origins: s("AC_CORS_ALLOWED_ORIGINS", ""),
             trusted_proxies: get(m, "AC_TRUSTED_PROXIES")

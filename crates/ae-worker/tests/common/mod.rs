@@ -435,6 +435,7 @@ impl Harness {
 
     pub fn options(&self) -> WorkerOptions {
         WorkerOptions {
+            fair_queue: false,
             job_timeout: Duration::from_secs(30),
             max_inflight: 4,
             shutdown_grace: Duration::from_secs(120),

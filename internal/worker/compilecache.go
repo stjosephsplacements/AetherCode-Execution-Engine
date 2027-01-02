@@ -35,6 +35,7 @@ type compileCache struct {
 	inflight map[string]*compileFlight
 	ttl      time.Duration
 	rdb      *redis.Client
+	retired  []string
 }
 
 func newCompileCache(ttl time.Duration, rdb *redis.Client) *compileCache {
@@ -193,6 +194,7 @@ func (c *compileCache) get(key string) (string, bool) {
 	}
 	if time.Since(e.created) > c.ttl {
 		delete(c.m, key)
+		c.retired = append(c.retired, e.fileID)
 		return "", false
 	}
 	return e.fileID, true
@@ -204,6 +206,9 @@ func (c *compileCache) put(key, fileID string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if previous, ok := c.m[key]; ok && previous.fileID != fileID {
+		c.retired = append(c.retired, previous.fileID)
+	}
 	c.m[key] = cacheEntry{fileID: fileID, created: time.Now()}
 }
 
@@ -217,13 +222,17 @@ func firstFileID(m map[string]string) string {
 	return ""
 }
 
-func (c *compileCache) evictExpired() {
+func (c *compileCache) evictExpired() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
 	for k, e := range c.m {
 		if now.Sub(e.created) > c.ttl {
 			delete(c.m, k)
+			c.retired = append(c.retired, e.fileID)
 		}
 	}
+	retired := c.retired
+	c.retired = nil
+	return retired
 }

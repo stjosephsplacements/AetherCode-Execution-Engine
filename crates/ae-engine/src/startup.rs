@@ -222,6 +222,16 @@ pub async fn run(s: Settings) -> Result<(), String> {
     tracing::info!("database connected");
     if shadow {
         tracing::info!("shadow mode: migrations left to the authoritative engine");
+    } else if cfg.db_separate_roles {
+        if role.gateway() && role.worker() {
+            return Err("AC_DB_SEPARATE_ROLES requires a dedicated gateway or worker".to_owned());
+        }
+        db.require_current_schema()
+            .await
+            .map_err(|e| e.to_string())?;
+        db.require_runtime_roles(role.gateway())
+            .await
+            .map_err(|e| e.to_string())?;
     } else {
         let Some(m) = or_stop(&token, db.migrate()).await else {
             return interrupted();
@@ -258,14 +268,6 @@ pub async fn run(s: Settings) -> Result<(), String> {
         group = if shadow { shadow::group(&cfg.consumer_group) } else { cfg.consumer_group.clone() },
         "redis connected"
     );
-    // The streams are shared with the authoritative engine in shadow mode: never trim them.
-    if !shadow {
-        queue
-            .trim_stale(cfg.job_timeout)
-            .await
-            .map_err(|e| format!("purge stale queue entries: {e}"))?;
-    }
-
     // Sandbox health and language self-tests.
     let judge = GoJudge::with_request_timeout(&cfg, judge_request_timeout(&cfg))
         .map_err(|e| e.to_string())?;
@@ -279,6 +281,7 @@ pub async fn run(s: Settings) -> Result<(), String> {
         }
         e => format!("language registry: {e}"),
     })?);
+    ae_worker::probe_sql_execution(&registry).await;
     let (up, down): (Vec<_>, Vec<_>) = registry.catalogue().into_iter().partition(|l| l.available);
     tracing::info!(
         available = ?up.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
@@ -287,6 +290,13 @@ pub async fn run(s: Settings) -> Result<(), String> {
     );
 
     let mut sup = Supervisor::default();
+    let sql_registry = registry.clone();
+    sup.spawn("SQL execution availability", async move {
+        loop {
+            tokio::time::sleep(REFRESH_INTERVAL).await;
+            ae_worker::probe_sql_execution(&sql_registry).await;
+        }
+    });
     sup.adopt(
         "language refresher",
         registry
@@ -295,9 +305,13 @@ pub async fn run(s: Settings) -> Result<(), String> {
     );
     sup.adopt(
         "queue sampler",
-        spawn_queue_sampler(queue.clone(), QUEUE_SAMPLE),
+        spawn_queue_sampler(
+            queue.clone(),
+            (cfg.fair_queue_max_units > 0 && !shadow).then(|| db.clone()),
+            QUEUE_SAMPLE,
+        ),
     );
-    if !shadow && cfg.db_retention_days > 0 {
+    if !shadow && role.worker() && cfg.db_retention_days > 0 {
         sup.adopt(
             "retention pruner",
             crate::retention::spawn_retention_pruner(
@@ -335,6 +349,21 @@ pub async fn run(s: Settings) -> Result<(), String> {
             redis.clone(),
         );
         state.ready = ready.clone();
+        if !role.worker() {
+            let drain = state.drain().clone();
+            let db = db.clone();
+            sup.spawn("gateway completion rate", async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(5));
+                loop {
+                    tick.tick().await;
+                    if let Ok(Ok(rate)) =
+                        tokio::time::timeout(Duration::from_secs(2), db.terminal_drain_rate()).await
+                    {
+                        drain.record_shared_rate(rate);
+                    }
+                }
+            });
+        }
         let listener = tokio::net::TcpListener::bind(&cfg.gateway_addr)
             .await
             .map_err(|e| format!("gateway listen {}: {e}", cfg.gateway_addr))?;
@@ -372,10 +401,15 @@ pub async fn run(s: Settings) -> Result<(), String> {
                 }),
                 Arc::new(ShadowBus(queue.clone())),
             ),
-            None => (Arc::new(db.clone()), Arc::new(queue.clone())),
+            None => (
+                Arc::new(db.clone()),
+                Arc::new(ae_worker::DurableBus {
+                    db: db.clone(),
+                    queue: queue.clone(),
+                }),
+            ),
         };
         let mut opts = WorkerOptions::from_config(&cfg);
-        opts.compile_cache_redis = Some(queue.redis_conn());
         opts.shutdown_grace = DRAIN_GRACE;
         opts.observer = match &state {
             Some(st) => st.worker_observer(),
@@ -386,7 +420,23 @@ pub async fn run(s: Settings) -> Result<(), String> {
         let worker = Worker::new(store, bus, sandbox.clone(), registry.clone(), opts);
         sup.spawn("scheduler budget gauge", budget_gauge(worker.clone()));
         if !shadow {
+            if ["EXEC_MYSQL_URL", "EXEC_POSTGRES_URL"]
+                .into_iter()
+                .any(|key| std::env::var(key).is_ok_and(|url| !url.is_empty()))
+            {
+                sup.adopt(
+                    "SQL scope reaper",
+                    tokio::spawn(ae_worker::sql_runner::reap_sql_scopes()),
+                );
+            }
             sup.adopt("orphan reaper", queue.spawn_reaper(db.clone()));
+            sup.adopt(
+                "terminal delivery",
+                tokio::spawn(ae_worker::dispatch_terminal_deliveries(
+                    db.clone(),
+                    queue.clone(),
+                )),
+            );
             draining.push(spawn_legacy_drain(
                 queue.clone(),
                 worker.clone(),

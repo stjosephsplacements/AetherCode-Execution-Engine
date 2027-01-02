@@ -676,7 +676,7 @@ async fn livez_readyz_and_metrics() {
     assert_eq!(st.state.drain().rate(), 0.0);
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert!(st.state.drain().rate() > 0.0, "job_ended feeds the drain");
-    ae_gateway::metrics::sample_queues(&st.queue).await;
+    ae_gateway::metrics::sample_queues(&st.queue, None).await;
     let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let m = ae_gateway::metrics_router(ready.clone());
     for (flag, want) in [(false, 503), (true, 200)] {
@@ -742,11 +742,10 @@ async fn only_execute_is_rate_limited() {
         ..StackOpts::default()
     })
     .await;
-    // Invalid requests are rejected before the limiter and spend no budget (Go order).
-    for _ in 0..5 {
-        let r = post_execute(&st, r#"{"language":"python","source_code":"x"}"#, None).await;
-        assert_eq!(r.status(), 400);
-    }
+    // Invalid requests still spend execution intake budget because the gateway
+    // rate limits before reading the body.
+    let invalid = post_execute(&st, r#"{"language":"python","source_code":"x"}"#, None).await;
+    assert_eq!(invalid.status(), 400);
     let r = post_execute(&st, &run_body("3", ""), None).await;
     assert_eq!(r.status(), 201);
     let v: Value = r.json().await.unwrap();
@@ -777,10 +776,6 @@ async fn only_execute_is_rate_limited() {
             let _ = r.bytes().await;
         }
     }
-    assert_eq!(
-        post_execute(&st, &run_body("3", ""), None).await.status(),
-        201
-    );
     let r = post_execute(&st, &run_body("3", ""), None).await;
     assert!(r.headers().contains_key("retry-after"));
     assert_eq!(error_of(r).await, (429, "rate limit exceeded".into()));

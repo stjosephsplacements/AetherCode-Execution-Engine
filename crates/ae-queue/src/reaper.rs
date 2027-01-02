@@ -5,6 +5,7 @@ use tokio::task::JoinHandle;
 
 /// Go's `reapOrphans` ticker.
 pub const REAP_INTERVAL: Duration = Duration::from_secs(60);
+const DISPATCH_INTERVAL: Duration = Duration::from_secs(5);
 
 impl Queue {
     /// Re-enqueues submissions stuck in `queued` (untouched for 2 minutes, see
@@ -45,6 +46,20 @@ impl Queue {
         Ok(n)
     }
 
+    /// Reprojects notifications for durable jobs awaiting a worker.
+    ///
+    /// # Errors
+    /// Fails on a database lookup error. Failed notifications remain eligible for retry.
+    pub async fn dispatch_due(&self, db: &Db) -> Result<()> {
+        for (id, stream, expires_at) in db.due_dispatches().await? {
+            let deadline = (expires_at > 0).then_some(expires_at);
+            if let Err(error) = self.notify(&stream, &id, deadline).await {
+                tracing::warn!(submission_id = %id, %error, "durable dispatch failed");
+            }
+        }
+        Ok(())
+    }
+
     /// Runs [`reap_orphans_once`] every 60s for the life of the task.
     ///
     /// [`reap_orphans_once`]: Queue::reap_orphans_once
@@ -54,10 +69,19 @@ impl Queue {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(REAP_INTERVAL);
             tick.tick().await;
+            let mut dispatch = tokio::time::interval(DISPATCH_INTERVAL);
             loop {
-                tick.tick().await;
-                if let Err(e) = q.reap_orphans_once(&db).await {
-                    tracing::error!(err = %e, "orphan reaper: query failed");
+                tokio::select! {
+                    _ = tick.tick() => {
+                        if let Err(e) = q.reap_orphans_once(&db).await {
+                            tracing::error!(err = %e, "orphan reaper: query failed");
+                        }
+                    }
+                    _ = dispatch.tick() => {
+                        if let Err(e) = q.dispatch_due(&db).await {
+                            tracing::error!(err = %e, "durable dispatch: query failed");
+                        }
+                    }
                 }
             }
         })

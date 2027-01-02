@@ -4,7 +4,7 @@
   <img src="docs/assets/AetherCode.png" alt="AetherCode Execution Engine" width="100%">
 </p>
 
-An enterprise-grade, high-throughput, on-premise distributed code execution and evaluation engine (**Rust + Go** dual stack after the Pure-Go migration). AetherCode ingests untrusted code submissions over HTTP, safely runs them inside hardware-isolated Linux kernel sandboxes (cgroups v2, seccomp-bpf, network namespaces, and tmpfs overlays), and streams real-time execution lifecycle events and test verdicts back to clients via Server-Sent Events (SSE).
+An enterprise-grade, high-throughput, on-premise distributed code execution and evaluation engine (**Rust + Go** dual stack after the Pure-Go migration). AetherCode ingests untrusted code submissions over HTTP, safely runs them inside Linux process sandboxes (cgroups v2, seccomp-bpf, network namespaces, and tmpfs overlays), and streams real-time execution lifecycle events and test verdicts back to clients via Server-Sent Events (SSE).
 
 Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the production engine. Go (`cmd/`, `internal/`, `Dockerfile`) is the earlier engine, no longer released — same HTTP API, Redis stream layout, Postgres migrations, and Prometheus metric names.
 
@@ -85,7 +85,7 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the production engine. Go 
 - **Multi-Tenant Isolation and Sandbox Boundary:** Submissions execute within secure, unprivileged containers backed by `go-judge`. Every execution is bounded by Linux cgroups v2 (CPU time, memory quotas, swap isolation), PID limits, wall-clock watchdog timers, read-only root filesystems, and syscall filters.
 - **Real-Time Streaming Lifecycle via SSE:** Clients receive immediate feedback across state changes (`QUEUED`, `COMPILING`, `RUNNING`, `TEST_RESULT`, `VERDICT`) over an efficient HTTP Server-Sent Events channel with automatic reconnect resilience and replay buffers.
 - **Zero-Allocation & SIMD Output Evaluation:** Output evaluation (`exact`, `token`, `float`) runs through an in-place whitespace scanner with zero heap allocations (`0 B/op`) and SIMD-accelerated fast paths (`33.19 ns` `judge_exact`, `116.96 ns` `judge_token`).
-- **Rust Hot-Path Architecture (`engine-rs`):** Global `mimalloc` allocator, full `[profile.release]` LTO, `TCP_NODELAY` (`ListenerExt::tap_io`), zero-clone Redis `HSET` enqueueing, and parallel `tokio::join!` rate/admission checks for sub-millisecond ingest at 20,000+ concurrency.
+- **Rust Hot-Path Architecture (`engine-rs`):** Global `mimalloc` allocator, full `[profile.release]` LTO, `TCP_NODELAY` (`ListenerExt::tap_io`), bounded HTTP intake and durable PostgreSQL acceptance before Redis notification.
 - **Interactive Problems Support:** Full bidirectional inter-process communication (`pipeMapping`) connects student solutions with reactive interactor binaries live in the sandbox.
 - **Multi-File Projects & Whitelisted Compiler Flags:** Supports multi-file project archives with strict path traversal validation and fine-grained compiler optimization flags (`-O3`, `-std=c++20`).
 - **Custom Interactive Checkers:** Supports special judges and `testlib.h`-style checkers in C++, Python, or Go with SHA-256 binary caching.
@@ -94,8 +94,8 @@ Rust (`crates/`, `Dockerfile.rs`, binary `engine`) is the production engine. Go 
 - **Dead-Letter Queue (DLQ) Stream Routing:** Failed submissions exceeding maximum retry thresholds are automatically extracted by background reclaimers and deposited into a dedicated `ac:dlq:poison` Redis stream for forensic inspection.
 - **Compilation Artifact Caching:** Compiled binaries (C, C++, Go, Java) are deduplicated by cryptographic SHA-256 hashes and cached across worker nodes, eliminating redundant compile cycles and reducing p95 latency by up to 1,200 ms.
 - **TCP Socket Optimization & SSE Batch Flushing:** Sandbox HTTP transports and SSE client sockets enforce `TCP_NODELAY` to bypass Nagle packet buffering delays, paired with micro-batched event flushes to streamline real-time test event delivery.
-- **3-Tier Weighted Fair Queuing (WFQ):** Redis 7 Streams utilize a weighted consumer model (`ac:submissions:run`, `ac:submissions:submit`, and `ac:submissions:bulk`) preventing background batch workloads from starving interactive user test runs.
-- **Atomic State Persistence:** PostgreSQL 18 state transitions use Compare-And-Swap (CAS) semantics, preventing race conditions, duplicate grading runs, and inconsistent terminal states.
+- **3-Tier Weighted Fair Queuing (WFQ):** Redis 7 Streams schedule message reads across the run, submit and bulk tiers. The weights count messages; sandbox cost varies by job.
+- **Atomic State Persistence:** PostgreSQL owns accepted input and guards terminal writes with a renewable execution lease. A recovered attempt can repeat sandbox work, while a stale attempt cannot commit results.
 
 ---
 
@@ -144,7 +144,31 @@ cp .env.example .env   # set POSTGRES_PASSWORD and AC_JUDGE_TOKEN
 docker compose -f docker-compose.rs.yml up -d --build --scale engine-rs-worker=3
 ```
 
+**Existing Rust Compose installations.** PostgreSQL 18 uses the versioned cluster directory
+`/var/lib/postgresql/18/docker`. The previous Compose file mounted a named volume at
+`/var/lib/postgresql/data`. Before recreating an existing database container, identify the
+mount containing its active cluster, take and verify a PostgreSQL backup, and restore or
+migrate that cluster into the volume mounted at `/var/lib/postgresql`. Verify the restored
+submissions and results before recreating the original service. A new empty project can
+use the corrected Compose file directly.
+
+Compose binds the gateway to host loopback by default. Set `AC_GATEWAY_BIND_IP` for a
+deliberately exposed listener and configure its authentication first. With OIDC enabled,
+execution requires credentials unless `AC_ALLOW_UNAUTH=true` is explicitly set. The local
+`.env.example` enables anonymous access. Set `AC_ALLOW_UNAUTH=false` when enabling OIDC.
+The Rust engine also supports service-key-only access with `AC_API_KEY` set and OIDC disabled.
+Use one active evaluator per database during a Go-to-Rust cutover.
+
+
 - **Kubernetes (Rust gateway and workers on the shared base):** set the image tag in the overlay first.
+
+```bash
+kubectl apply -f deploy/k8s-overlays/rust/migrate-networkpolicy.yaml
+kubectl set image --local -f deploy/k8s-overlays/rust/migrate.yaml "migrate=$ENGINE_IMAGE" -o yaml | kubectl create -f -
+```
+
+Wait for the migration Job to complete, then provision the runtime grants and secrets described
+in [deployment secrets](deploy/SECRETS.md). Apply the overlay with the same engine image.
 
 ```bash
 kubectl apply -k deploy/k8s-overlays/rust/
@@ -213,7 +237,7 @@ go build -o /tmp/loadgen ./cmd/loadgen
 | Compose | `engine` (default) | `engine-rs` (`--profile rust`) |
 | Role today | Earlier engine, no longer released | Live traffic, published by releases |
 
-- **Shadow:** `docker compose --profile rust-shadow up --build engine-rs-shadow` — compare-only worker; verdicts in `ac:shadow:<job_id>`, no Postgres writes. Diff with `ae-shadowdiff`. Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/benchmarks/rust-vs-go.md`](docs/benchmarks/rust-vs-go.md).
+- **Shadow:** set `AC_SHADOW_DATABASE_URL` to a read-only connection, then run `docker compose --profile rust-shadow up --build engine-rs-shadow` — compare-only worker; verdicts in `ac:shadow:<job_id>`, no Postgres writes. Diff with `ae-shadowdiff`. Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/benchmarks/rust-vs-go.md`](docs/benchmarks/rust-vs-go.md).
 - **K8s:** `deploy/k8s-overlays/rust/` (the Rust gateway and workers on the shared base).
 - The Go engine stays buildable: it is the reference for shadow comparison.
 
@@ -251,7 +275,7 @@ The `DualConsumer` driver executes weighted fair queuing: it processes configure
 - **Orphan Job Reaper:** A background monitor periodically inspects PostgreSQL for submissions remaining in `queued` state longer than two minutes, re-enqueuing lost jobs into Redis.
 - **Automatic Stream Reclaimer (`XAUTOCLAIM`):** If a worker node experiences sudden hardware failure or crash, unacknowledged pending messages idle for over 30 seconds are reclaimed and transferred to surviving workers.
 - **Poison Message Dead-Letter Queue (DLQ):** Messages exceeding 5 failed processing attempts are flagged as poison messages, acknowledged out of the main stream, and published to `ac:dlq:poison` with complete diagnostic metadata.
-- **Compare-And-Swap (CAS) Writes:** All PostgreSQL updates employ `WHERE status NOT IN ('completed', 'failed')` conditional queries, safeguarding state integrity against double execution.
+- **Compare-And-Swap (CAS) Writes:** All PostgreSQL updates employ `WHERE status NOT IN ('completed', 'failed')` conditional queries, protecting terminal state on redelivery.
 - **Crash Recovery:** Worker threads and reclaimer loops wrap top-level handlers with panic recovery and backoff restart procedures.
 
 ### Zero-Allocation Judge Evaluator
@@ -285,6 +309,8 @@ Configuration parameters are loaded from environment variables on startup. Refer
 | `AC_LOG_LEVEL` | `info` | Logging verbosity: `debug`, `info`, `warn`, `error` |
 | `AC_LOG_FORMAT` | `json` | Logging format: `json` (production), `text` (development), `gcp` (Google Cloud Logging keys `severity`/`message`), or `cloudwatch` (AWS keys `level`/`message`/`timestamp`) |
 | `AC_AUTH_ENABLED` | `false` | Enable Zitadel OIDC JWT token verification |
+| `AC_DB_SEPARATE_ROLES` | `false` | Rust split deployments require the migration Job and restricted runtime logins when enabled |
+| `AC_FAIR_QUEUE_MAX_UNITS` | `0` | Rust per-tier outstanding work budget in estimated 100 ms CPU units. A zero value uses Redis dispatch |
 | `AC_OIDC_ISSUER` | `https://sso.example.com` | Expected OIDC identity issuer URL |
 | `AC_OIDC_JWKS_URL` | `http://127.0.0.1:8087/oauth/v2/keys` | Internal JWKS public key endpoint |
 | `AC_OIDC_AUDIENCE` | *(Required if auth enabled)* | Target application client ID |
@@ -331,7 +357,7 @@ Submit code for evaluation against test cases.
 
 **Request Headers:**
 - `Content-Type: application/json` (Required)
-- `Authorization: Bearer <token>` (Optional; provides caller identity for user rate-limiting and access policies)
+- `Authorization: Bearer <token>` for OIDC requests, or `X-API-Key` for configured Rust service callers. Anonymous execution requires an explicit opt-in.
 - `Idempotency-Key: <string>` (Optional; deduplicates retry attempts up to 255 characters)
 
 **Request Body Schema:**
@@ -499,13 +525,13 @@ data: {
 
 **Stream Maintenance Signals:**
 - **Heartbeat:** To keep intermediate proxies and firewalls alive, a comment ping (`: heartbeat`) is emitted every 15 seconds.
-- **Auto-Reconnection (`: reconnect`):** If backend communication drops temporarily, the server issues a reconnect directive before closing, prompting browser `EventSource` clients to reconnect with stored `Last-Event-ID`.
+- **Auto-Reconnection (`: reconnect`):** If the backend disconnects or the five-minute connection lifetime expires before a verdict is available, the server sends a reconnect comment and closes the stream. Reconnect with the last received event ID.
 
 ---
 
 ### GET /api/v1/ws
 
-WebSocket alternative to `/api/v1/stream`. Uses the same query parameters (`job_id`, `stream_token`), headers (`Last-Event-ID`, `Authorization`), ownership checks, event-log replay, and live subscription. Each WebSocket **text** message is the JSON event object (equivalent to an SSE `data:` payload). Server keepalive uses WebSocket ping/pong (15s). The connection closes after a terminal `VERDICT` event or the same 5-minute lifetime fallback as SSE.
+WebSocket alternative to `/api/v1/stream`. Uses the same query parameters (`job_id`, `stream_token`), headers (`Last-Event-ID`, `Authorization`), ownership checks, event-log replay, and live subscription. Each WebSocket **text** message is the JSON event object (equivalent to an SSE `data:` payload). Server keepalive uses WebSocket ping/pong (15s). The connection closes after a terminal `VERDICT` event or when the five-minute connection lifetime expires. Reconnect with `Last-Event-ID` if the connection closes before a verdict arrives.
 
 ---
 
@@ -571,7 +597,7 @@ The Rust engine, which releases publish, runs `c`, `cpp`, `java`, `go`, `python`
 | `python` | CPython 3.12 | No | 2.0 s | 512 MB |
 | `javascript` | Node.js 24 LTS | No | 2.0 s | 512 MB |
 | `sqlite` | SQLite 3.45 (`sqlite3 -batch`) | No | 2.0 s | 512 MB |
-| `postgres` | PostgreSQL (`@electric-sql/pglite` via `ae-pg-run`) | No | 5.0 s | 1 GB |
+| `postgres` | PostgreSQL 19 (dedicated SQL execution database) | No | 5.0 s | 1 GB |
 | `mysql` | MySQL 26.10 (own server, `deploy/k8s/exec-mysql.yaml`) | No | 5.0 s | 1 GB |
 | `bash` | Bash | No | 2.0 s | 256 MB |
 | `rust` | rustc 1.85 (`-O --edition=2021`) | Yes | 2.0 s | 512 MB |
