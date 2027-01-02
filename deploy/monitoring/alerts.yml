@@ -52,6 +52,19 @@ groups:
             the Rust engine measures its own stream `ac:dlq:poison:rust`, and both engines
             export the gauge under the same name, which is why this rule keeps the job
             label: read it before assuming the Go stream is the one with entries.
+      # ── Verdict callbacks given up on ───────────────────────────────────────
+      - alert: WebhookCallbacksDropped
+        expr: ac_webhook_callbacks_dropped > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} verdict callback(s) dropped in the last hour"
+          description: >
+            A terminal verdict reached its retry limit and its callback credential was
+            discarded, so the caller that asked for a webhook was never told. The verdict
+            itself is in PostgreSQL and readable through the API. Check the callback target
+            and whether the caller can reconcile from GET /api/v1/submissions/{id}.
 
       # ── Worker stall ────────────────────────────────────────────────────────
       - alert: AllWorkersIdle
