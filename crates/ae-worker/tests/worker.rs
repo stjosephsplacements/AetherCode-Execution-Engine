@@ -5,10 +5,9 @@ mod common;
 
 use ae_core::eventlog::EventType;
 use ae_core::model::{Status, Verdict};
-use ae_sandbox::{CopyIn, FileId, RunResult, STATUS_ACCEPTED, STATUS_INTERNAL_ERROR};
+use ae_sandbox::{CopyIn, FileId, RunResult, STATUS_ACCEPTED};
 use common::{FakeSandbox, Harness, delivery, id};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::method;
@@ -359,6 +358,83 @@ async fn interactive_job_runs_each_test_with_pipes() {
 }
 
 #[tokio::test]
+async fn interactive_verdict_distinguishes_judge_failure_from_rejection() {
+    use ae_sandbox::{
+        STATUS_INTERNAL_ERROR, STATUS_NONZERO_EXIT, STATUS_SIGNALLED, STATUS_TIME_LIMIT_EXCEEDED,
+    };
+
+    for (student, interactor, exit, expected) in [
+        (
+            STATUS_ACCEPTED,
+            STATUS_INTERNAL_ERROR,
+            0,
+            Verdict::InternalError,
+        ),
+        (
+            STATUS_ACCEPTED,
+            STATUS_TIME_LIMIT_EXCEEDED,
+            0,
+            Verdict::InternalError,
+        ),
+        (STATUS_ACCEPTED, STATUS_SIGNALLED, 9, Verdict::InternalError),
+        (
+            STATUS_ACCEPTED,
+            STATUS_NONZERO_EXIT,
+            1,
+            Verdict::WrongAnswer,
+        ),
+        (STATUS_ACCEPTED, STATUS_ACCEPTED, 1, Verdict::WrongAnswer),
+        (
+            STATUS_TIME_LIMIT_EXCEEDED,
+            STATUS_INTERNAL_ERROR,
+            0,
+            Verdict::TimeLimit,
+        ),
+    ] {
+        let h = Harness::new().await;
+        let j = id(1);
+        h.job_with(&j, "python", "print(42)", &[("10", "42")], |s| {
+            s.set.interactor_code = CPP.into();
+            s.set.interactor_language = "cpp".into();
+        });
+        h.sb.set_hook(move |cmd| {
+            let judge = cmd.copy_in.contains_key("/w/input.txt");
+            let mut result = RunResult {
+                status: if judge { interactor } else { student }.into(),
+                exit_status: if judge { exit } else { 0 },
+                ..RunResult::default()
+            };
+            if judge {
+                result
+                    .files
+                    .insert("stderr".into(), "judge diagnostic".into());
+            }
+            Some(result)
+        });
+        h.worker().process(delivery(&j)).await.unwrap();
+        let row = h.store.row(&j);
+        assert_eq!(row.results[0].verdict, expected);
+        let stderr = if student == STATUS_ACCEPTED {
+            "judge diagnostic"
+        } else {
+            ""
+        };
+        assert_eq!(row.results[0].stderr_preview, stderr);
+        let message = if expected == Verdict::InternalError {
+            format!("interactor failed: {interactor}")
+        } else {
+            String::new()
+        };
+        assert_eq!(row.results[0].message, message);
+        assert_eq!(row.verdict, Some(expected));
+        let event = &h.bus.events_of(&j, EventType::Verdict)[0];
+        let data = event.data.as_ref().unwrap();
+        assert_eq!(data["verdict"], serde_json::json!(expected));
+        assert_eq!(data["tests_passed"], 0);
+    }
+}
+
+#[tokio::test]
 async fn custom_checker_runs_after_an_accepted_output() {
     let h = Harness::new().await;
     let j = id(1);
@@ -691,60 +767,4 @@ async fn observer_sees_every_job_end_once() {
             "ended",
         ]
     );
-}
-
-#[tokio::test]
-async fn interactor_internal_error_is_not_the_students_wrong_answer() {
-    let h = Harness::new().await;
-    let j = id(1);
-    h.job_with(&j, "python", "print(42)", &[("10", "42")], |s| {
-        s.set.interactor_code = CPP.into();
-        s.set.interactor_language = "cpp".into();
-    });
-    let calls = Arc::new(AtomicUsize::new(0));
-    let c = calls.clone();
-    h.sb.set_hook(move |_| {
-        let n = c.fetch_add(1, Ordering::SeqCst);
-        Some(RunResult {
-            status: if n == 0 {
-                STATUS_ACCEPTED.into()
-            } else {
-                STATUS_INTERNAL_ERROR.into()
-            },
-            ..RunResult::default()
-        })
-    });
-    h.worker().process(delivery(&j)).await.unwrap();
-    let row = h.store.row(&j);
-    assert_eq!(row.results[0].verdict, Verdict::InternalError);
-    assert_eq!(row.verdict, Some(Verdict::InternalError));
-    let events = h.bus.events.lock().unwrap().clone();
-    let verdict = events
-        .iter()
-        .rev()
-        .find(|e| e.kind == EventType::Verdict)
-        .unwrap();
-    assert_eq!(verdict.data.as_ref().unwrap()["verdict"], "internal_error");
-}
-
-#[tokio::test]
-async fn a_deliberate_interactor_rejection_is_still_a_wrong_answer() {
-    let h = Harness::new().await;
-    let j = id(1);
-    h.job_with(&j, "python", "print(42)", &[("10", "42")], |s| {
-        s.set.interactor_code = CPP.into();
-        s.set.interactor_language = "cpp".into();
-    });
-    let calls = Arc::new(AtomicUsize::new(0));
-    let c = calls.clone();
-    h.sb.set_hook(move |_| {
-        let n = c.fetch_add(1, Ordering::SeqCst);
-        Some(RunResult {
-            status: STATUS_ACCEPTED.into(),
-            exit_status: i32::from(n > 0),
-            ..RunResult::default()
-        })
-    });
-    h.worker().process(delivery(&j)).await.unwrap();
-    assert_eq!(h.store.row(&j).verdict, Some(Verdict::WrongAnswer));
 }
