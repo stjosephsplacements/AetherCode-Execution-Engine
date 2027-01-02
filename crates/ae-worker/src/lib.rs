@@ -38,8 +38,24 @@ pub enum Error {
     /// The program did not compile; carries the compiler's diagnostics.
     #[error("{0}")]
     Compile(String),
+    /// The sandbox could not answer. The attempt is released for another worker instead of
+    /// the submission being failed, bounded by the attempt budget.
+    #[error("transient: {0}")]
+    Transient(String),
     #[error("{0}")]
     Other(String),
+}
+
+impl Error {
+    /// True when the failure is the sandbox's availability, not the submission's outcome.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Transient(_) => true,
+            Self::Sandbox(e) => e.is_transient(),
+            _ => false,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -65,6 +81,11 @@ pub trait Store: Send + Sync + 'static {
     async fn fail_submission(&self, id: &str, verdict: Verdict, stderr: &str) -> Result<bool>;
     /// True only for the first call per submission.
     async fn mark_webhook_delivered(&self, id: &str) -> Result<bool>;
+    /// Returns a claimed attempt to the queue so another worker can retry it. False when the
+    /// attempt can no longer be released: it is terminal, no longer ours, or out of attempts.
+    async fn release_attempt(&self, _id: &str, _owner: &str) -> Result<bool> {
+        Ok(false)
+    }
     /// Claims a job for an attempt. Reference stores can use local status transitions.
     async fn claim(&self, id: &str, _owner: &str) -> Result<Option<Submission>> {
         let sub = self
@@ -171,6 +192,10 @@ impl Store for ae_db::Db {
         Ok(self
             .fail_execution(id, Some(owner), false, verdict, stderr)
             .await?)
+    }
+
+    async fn release_attempt(&self, id: &str, owner: &str) -> Result<bool> {
+        Ok(self.release_execution(id, owner).await?)
     }
 
     async fn get_submission(&self, id: &str) -> Result<Option<Submission>> {

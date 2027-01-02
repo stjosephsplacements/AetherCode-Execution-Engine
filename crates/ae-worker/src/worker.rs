@@ -563,14 +563,7 @@ impl Worker {
                                 Ok(o) => o,
                                 Err(e2) => {
                                     return self
-                                        .fail(
-                                            id,
-                                            owner,
-                                            lang_id,
-                                            started,
-                                            Verdict::InternalError,
-                                            &format!("batch run: {e2}"),
-                                        )
+                                        .retry_or_fail(id, owner, lang_id, started, &e2)
                                         .await;
                                 }
                             }
@@ -602,16 +595,7 @@ impl Worker {
                     }
                 }
                 Err(e) => {
-                    return self
-                        .fail(
-                            id,
-                            owner,
-                            lang_id,
-                            started,
-                            Verdict::InternalError,
-                            &format!("batch run: {e}"),
-                        )
-                        .await;
+                    return self.retry_or_fail(id, owner, lang_id, started, &e).await;
                 }
             }
         };
@@ -626,8 +610,20 @@ impl Worker {
         let cpu: i64 = results.iter().map(|r| r.cpu_time_ns).sum();
         let peak = results.iter().map(|r| r.memory_bytes).max().unwrap_or(0);
         let event_results = verdict_results_for(results, &set.output_mode);
+        // The event carries the output the caller grades from. When it had to be cut, the
+        // record says so instead of storing a verdict that compared a shortened string.
+        let truncated = event_results.iter().any(|e| {
+            e.get("output_truncated")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        });
+        let verdict = if truncated {
+            Verdict::OutputLimit
+        } else {
+            outcome.verdict
+        };
         let mut data = json!({
-            "verdict": outcome.verdict,
+            "verdict": verdict,
             "tests_passed": passed,
             "test_count": results.len(),
             "cpu_time_ns": cpu,
@@ -645,7 +641,7 @@ impl Worker {
         let persist_start = Instant::now();
         let persisted = inner
             .store
-            .finish_attempt(id, owner, outcome.verdict, results, &event)
+            .finish_attempt(id, owner, verdict, results, &event)
             .await?;
         obs.stage("persist", persist_start.elapsed());
         if !persisted {
@@ -657,14 +653,14 @@ impl Worker {
             tracing::warn!(job_id = id, %error, "failed to publish verdict");
         }
         obs.stage("publish", publish_start.elapsed());
-        obs.job_finished(lang_id, outcome.verdict, started.elapsed());
+        obs.job_finished(lang_id, verdict, started.elapsed());
 
         if !set.callback_url.is_empty() && inner.store.webhooks_enabled() {
             match inner.store.mark_webhook_delivered(id).await {
                 Ok(true) => {
                     let payload = WebhookPayload {
                         submission_id: id.to_owned(),
-                        verdict: verdict_name(outcome.verdict),
+                        verdict: verdict_name(verdict),
                         tests_passed: i64::try_from(passed).unwrap_or(i64::MAX),
                         test_count: i64::try_from(results.len()).unwrap_or(i64::MAX),
                         cpu_time_ns: cpu,
@@ -803,6 +799,52 @@ impl Worker {
         if let Err(e) = self.inner.bus.publish(&Event::new(id, kind, data)).await {
             tracing::warn!(job_id = id, event = kind.as_str(), error = %e, "failed to publish event");
         }
+    }
+
+    /// A transient sandbox failure releases the attempt so it is retried (bounded by the
+    /// attempt budget in `release_execution`); anything else records a terminal error.
+    async fn retry_or_fail(
+        &self,
+        id: &str,
+        owner: &str,
+        language: &str,
+        started: Instant,
+        error: &Error,
+    ) -> Result<()> {
+        if error.is_transient() {
+            match self.inner.store.release_attempt(id, owner).await {
+                Ok(true) => {
+                    tracing::warn!(
+                        job_id = id,
+                        error = %error,
+                        "transient sandbox failure; released the attempt for retry"
+                    );
+                    // Unacked on purpose: the reclaimer or the durable dispatcher hands the
+                    // job to a worker again.
+                    return Err(Error::Transient(error.to_string()));
+                }
+                Ok(false) => tracing::warn!(
+                    job_id = id,
+                    error = %error,
+                    "transient sandbox failure but the attempt can no longer be retried"
+                ),
+                Err(release) => tracing::warn!(
+                    job_id = id,
+                    error = %error,
+                    %release,
+                    "transient sandbox failure and the release failed"
+                ),
+            }
+        }
+        self.fail(
+            id,
+            owner,
+            language,
+            started,
+            Verdict::InternalError,
+            &error.to_string(),
+        )
+        .await
     }
 
     /// Records a failed job and, when this call recorded it, publishes its VERDICT.

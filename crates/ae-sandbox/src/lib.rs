@@ -51,6 +51,24 @@ pub enum Error {
     SandboxUnreachable,
 }
 
+impl Error {
+    /// True when the sandbox could not answer rather than the program failing: a transport
+    /// error, an unreadable response, a 5xx or a 429, or a result count that does not match
+    /// the batch. These are worth retrying the attempt; a compile failure or a bad file id
+    /// is not.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Http(_) | Self::Decode(_) | Self::ResultCount { .. } => true,
+            Self::Status { status, .. } => (500..600).contains(status) || *status == 429,
+            Self::TooLarge(_)
+            | Self::InvalidFileId(_)
+            | Self::Config(_)
+            | Self::SandboxUnreachable => false,
+        }
+    }
+}
+
 /// A go-judge file-cache id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileId(pub String);

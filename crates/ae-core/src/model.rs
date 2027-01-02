@@ -8,6 +8,9 @@ pub enum Checker {
     Exact,
     Token,
     Float,
+    /// No comparison: a run that finishes cleanly is accepted. For callers that grade
+    /// outside the engine and must not be told `wrong_answer` for output nobody compared.
+    None,
 }
 
 impl Checker {
@@ -17,6 +20,7 @@ impl Checker {
         match s {
             "token" => Self::Token,
             "float" => Self::Float,
+            "none" => Self::None,
             _ => Self::Exact,
         }
     }

@@ -220,6 +220,7 @@ fn checker_name(c: Checker, checker_code: &str) -> &'static str {
         Checker::Exact => "exact",
         Checker::Token => "token",
         Checker::Float => "float",
+        Checker::None => "none",
     }
 }
 

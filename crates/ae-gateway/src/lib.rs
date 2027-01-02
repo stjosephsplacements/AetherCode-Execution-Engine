@@ -14,7 +14,7 @@ pub mod sse;
 pub mod ws;
 
 pub use handlers::AppState;
-pub use metrics::metrics_router;
+pub use metrics::{metrics_router, metrics_router_with_deps};
 pub use router::{router, serve};
 
 use axum::http::{HeaderValue, StatusCode, header};
