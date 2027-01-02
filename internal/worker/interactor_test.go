@@ -21,10 +21,14 @@ func TestInteractiveVerdicts(t *testing.T) {
 		want       model.Verdict
 	}{
 		{"judge failure", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusInternalErr}, model.VerdictInternalError},
+		{"interactor timeout", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusTimeLimitEx}, model.VerdictInternalError},
+		{"interactor killed", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusSignalled, ExitStatus: 9}, model.VerdictInternalError},
+		{"accepted with a non-zero exit", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusAccepted, ExitStatus: 1}, model.VerdictWrongAnswer},
 		{"rejection", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusNonzeroExit, ExitStatus: 1}, model.VerdictWrongAnswer},
 		{"student timeout takes precedence", sandbox.StatusTimeLimitEx, sandbox.Result{Status: sandbox.StatusInternalErr}, model.VerdictTimeLimitEx},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.interactor.Files = map[string]string{"stderr": "judge diagnostic"}
 			srv := interactiveJudge(sandbox.Result{Status: tc.student}, tc.interactor)
 			defer srv.Close()
 
@@ -37,7 +41,21 @@ func TestInteractiveVerdicts(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(results) != 1 || results[0].Verdict != tc.want || verdict != tc.want || passed != 0 {
-				t.Errorf("want %v and no passes, got results=%+v, verdict=%v, passed=%d", tc.want, results, verdict, passed)
+				t.Fatalf("want %v and no passes, got results=%+v, verdict=%v, passed=%d", tc.want, results, verdict, passed)
+			}
+			wantStderr := ""
+			if tc.student == sandbox.StatusAccepted {
+				wantStderr = "judge diagnostic"
+			}
+			if results[0].StderrPreview != wantStderr {
+				t.Errorf("stderr = %q, want %q", results[0].StderrPreview, wantStderr)
+			}
+			wantMessage := ""
+			if tc.want == model.VerdictInternalError {
+				wantMessage = "interactor failed: " + tc.interactor.Status
+			}
+			if results[0].Message != wantMessage {
+				t.Errorf("message = %q, want %q", results[0].Message, wantMessage)
 			}
 		})
 	}

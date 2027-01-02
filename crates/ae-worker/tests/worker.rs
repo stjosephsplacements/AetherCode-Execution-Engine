@@ -359,7 +359,9 @@ async fn interactive_job_runs_each_test_with_pipes() {
 
 #[tokio::test]
 async fn interactive_verdict_distinguishes_judge_failure_from_rejection() {
-    use ae_sandbox::{STATUS_INTERNAL_ERROR, STATUS_NONZERO_EXIT, STATUS_TIME_LIMIT_EXCEEDED};
+    use ae_sandbox::{
+        STATUS_INTERNAL_ERROR, STATUS_NONZERO_EXIT, STATUS_SIGNALLED, STATUS_TIME_LIMIT_EXCEEDED,
+    };
 
     for (student, interactor, exit, expected) in [
         (
@@ -370,10 +372,18 @@ async fn interactive_verdict_distinguishes_judge_failure_from_rejection() {
         ),
         (
             STATUS_ACCEPTED,
+            STATUS_TIME_LIMIT_EXCEEDED,
+            0,
+            Verdict::InternalError,
+        ),
+        (STATUS_ACCEPTED, STATUS_SIGNALLED, 9, Verdict::InternalError),
+        (
+            STATUS_ACCEPTED,
             STATUS_NONZERO_EXIT,
             1,
             Verdict::WrongAnswer,
         ),
+        (STATUS_ACCEPTED, STATUS_ACCEPTED, 1, Verdict::WrongAnswer),
         (
             STATUS_TIME_LIMIT_EXCEEDED,
             STATUS_INTERNAL_ERROR,
@@ -389,15 +399,33 @@ async fn interactive_verdict_distinguishes_judge_failure_from_rejection() {
         });
         h.sb.set_hook(move |cmd| {
             let judge = cmd.copy_in.contains_key("/w/input.txt");
-            Some(RunResult {
+            let mut result = RunResult {
                 status: if judge { interactor } else { student }.into(),
                 exit_status: if judge { exit } else { 0 },
                 ..RunResult::default()
-            })
+            };
+            if judge {
+                result
+                    .files
+                    .insert("stderr".into(), "judge diagnostic".into());
+            }
+            Some(result)
         });
         h.worker().process(delivery(&j)).await.unwrap();
         let row = h.store.row(&j);
         assert_eq!(row.results[0].verdict, expected);
+        let stderr = if student == STATUS_ACCEPTED {
+            "judge diagnostic"
+        } else {
+            ""
+        };
+        assert_eq!(row.results[0].stderr_preview, stderr);
+        let message = if expected == Verdict::InternalError {
+            format!("interactor failed: {interactor}")
+        } else {
+            String::new()
+        };
+        assert_eq!(row.results[0].message, message);
         assert_eq!(row.verdict, Some(expected));
         let event = &h.bus.events_of(&j, EventType::Verdict)[0];
         let data = event.data.as_ref().unwrap();

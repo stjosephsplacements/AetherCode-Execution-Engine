@@ -14,9 +14,8 @@ use ae_db::truncate;
 use ae_queue::TestData;
 use ae_sandbox::{
     FileId, Language, OutputCaps, RunInput, RunLimits, RunResult, STATUS_ACCEPTED,
-    STATUS_INTERNAL_ERROR, STATUS_MEMORY_LIMIT_EXCEEDED, STATUS_NONZERO_EXIT,
-    STATUS_OUTPUT_LIMIT_EXCEEDED, STATUS_SIGNALLED, STATUS_TIME_LIMIT_EXCEEDED, Sandbox,
-    clock_limit, run_cmd,
+    STATUS_MEMORY_LIMIT_EXCEEDED, STATUS_NONZERO_EXIT, STATUS_OUTPUT_LIMIT_EXCEEDED,
+    STATUS_SIGNALLED, STATUS_TIME_LIMIT_EXCEEDED, Sandbox, clock_limit, run_cmd,
 };
 use futures_util::future::try_join_all;
 use serde_json::{Value, json};
@@ -378,13 +377,24 @@ async fn run_interactive(
         let mut tr = base_result(student, idx);
         tr.verdict = match status_verdict(&student.status) {
             Some(v) => v,
-            None if interactor.status == STATUS_INTERNAL_ERROR => Verdict::InternalError,
             None if interactor.status == STATUS_ACCEPTED && interactor.exit_status == 0 => {
                 Verdict::Accepted
             }
             None => {
                 tr.stderr_preview = interactor.files.get("stderr").cloned().unwrap_or_default();
-                Verdict::WrongAnswer
+                // The sandbox reports a non-zero exit, which is how an interactor
+                // rejects an answer, as its own status. Any other failure is the judge's.
+                if matches!(
+                    interactor.status.as_str(),
+                    STATUS_ACCEPTED | STATUS_NONZERO_EXIT
+                ) {
+                    Verdict::WrongAnswer
+                } else {
+                    tr.message =
+                        truncate(&format!("interactor failed: {}", interactor.status), 512)
+                            .to_owned();
+                    Verdict::InternalError
+                }
             }
         };
         results.push(tr);
