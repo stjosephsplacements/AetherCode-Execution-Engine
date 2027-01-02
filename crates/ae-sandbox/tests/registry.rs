@@ -178,7 +178,8 @@ async fn failed_self_test_marks_language_unavailable() {
     assert!(reg.get("c").is_some());
     assert!(reg.catalogue().contains(&LanguageStatus {
         id: "python".into(),
-        available: false
+        available: false,
+        self_tested: true
     }));
 }
 

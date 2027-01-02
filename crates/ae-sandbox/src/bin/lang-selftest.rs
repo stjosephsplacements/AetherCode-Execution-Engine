@@ -64,17 +64,32 @@ async fn check() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Three states, not two: a language the registry never self-tests has no answer, and
+    // reporting that as a failure would make this check cry wolf on every run.
     let mut unavailable = Vec::new();
+    let mut untested = Vec::new();
     for status in registry.catalogue() {
         let version = registry.toolchain_version(&status.id).unwrap_or_default();
-        let verdict = if status.available { "ok" } else { "FAILED" };
-        println!("{:<10} {:<6} {}", status.id, verdict, version);
-        if !status.available {
-            unavailable.push(status.id);
+        let verdict = match (status.available, status.self_tested) {
+            (true, _) => "ok",
+            (false, true) => "FAILED",
+            (false, false) => "untested",
+        };
+        println!("{:<10} {:<8} {}", status.id, verdict, version);
+        match (status.available, status.self_tested) {
+            (false, true) => unavailable.push(status.id),
+            (false, false) => untested.push(status.id),
+            (true, _) => {}
         }
     }
+    if !untested.is_empty() {
+        println!(
+            "not self-tested by the registry (no hello program): {}",
+            untested.join(", ")
+        );
+    }
     if unavailable.is_empty() {
-        println!("every language compiled and ran its hello program");
+        println!("every self-tested language compiled and ran its hello program");
         ExitCode::SUCCESS
     } else {
         eprintln!("no hello program from: {}", unavailable.join(", "));
