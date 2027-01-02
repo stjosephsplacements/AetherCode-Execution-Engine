@@ -4,7 +4,7 @@ AC_DATABASE_URL=postgres://aethercode:CHANGEME@127.0.0.1:5433/aethercode_exec
 AC_REDIS_ADDR=127.0.0.1:6379
 # AC_REDIS_PASSWORD=
 AC_JUDGE_URL=http://127.0.0.1:5050
-AC_JUDGE_TOKEN=CHANGEME
+AC_JUDGE_TOKEN=CHANGEME-at-least-16-chars
 
 # all | gateway | worker (the --role flag overrides it)
 AC_ROLE=all
