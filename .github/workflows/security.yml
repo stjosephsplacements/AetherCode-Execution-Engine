@@ -11,10 +11,39 @@ name: Security
 on:
   push:
     branches: [development, production]
+    paths:
+      - "crates/**"
+      - "internal/**"
+      - "cmd/**"
+      - "migrations/**"
+      - "api/**"
+      - "deploy/**"
+      - "docker/**"
+      - "scripts/**"
+      - "go.mod"
+      - "go.sum"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/security.yml"
   pull_request:
     branches: [development, production]
+    paths:
+      - "crates/**"
+      - "internal/**"
+      - "cmd/**"
+      - "migrations/**"
+      - "api/**"
+      - "deploy/**"
+      - "docker/**"
+      - "scripts/**"
+      - "go.mod"
+      - "go.sum"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/security.yml"
   schedule:
     - cron: "0 3 * * 1"
+  workflow_dispatch:
 
 concurrency:
   group: security-${{ github.event.pull_request.number || github.ref }}

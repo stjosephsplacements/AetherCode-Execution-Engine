@@ -7,10 +7,39 @@ name: Supply chain
 on:
   push:
     branches: [development, production]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "go.mod"
+      - "go.sum"
+      - "deny.toml"
+      - "osv-scanner.toml"
+      - ".trivyignore.yaml"
+      - "Dockerfile.rust"
+      - "docker/**"
+      - "crates/**"
+      - "migrations/**"
+      - ".github/workflows/supply-chain.yml"
   pull_request:
     branches: [development, production]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "go.mod"
+      - "go.sum"
+      - "deny.toml"
+      - "osv-scanner.toml"
+      - ".trivyignore.yaml"
+      - "Dockerfile.rust"
+      - "docker/**"
+      - "crates/**"
+      - "migrations/**"
+      - ".github/workflows/supply-chain.yml"
   schedule:
     - cron: "30 4 * * 1"
+  workflow_dispatch: # re-run after an advisory lands, without waiting for the schedule
 
 concurrency:
   group: supply-chain-${{ github.event.pull_request.number || github.ref }}
@@ -36,8 +65,11 @@ jobs:
 
       # deny.toml is the policy: advisory ignores with reasons, licence allowlist,
       # wildcard bans, registry pinning. Nothing has ever enforced it in CI.
+      #
+      # No `--all-features`: cargo-deny 0.22 has no such flag on `check`, and it
+      # exited 2 with "unexpected argument" before checking anything.
       - name: cargo deny check
-        run: cargo deny check --all-features
+        run: cargo deny check
 
   osv-scanner:
     name: osv-scanner

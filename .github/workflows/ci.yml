@@ -5,6 +5,12 @@ name: CI
 # check, because on a PR that touches none of the paths the check never runs and
 # the PR sits at "Expected" forever. Both jobs therefore run on every PR.
 #
+# Both engines are covered by these two contexts on purpose. The Go engine
+# (`cmd/`, `internal/`) is still shipped in the image and still graded by the
+# tests in `internal/`, so its build, tests and linters live in `test` and
+# `lint` rather than in a third workflow: a new context would mean a new
+# required check in the ruleset, and the ruleset should stay at four.
+#
 # The schedule exists only for the weekly mutation job; test and lint also run
 # weekly so drift shows up even in a quiet week.
 
@@ -15,6 +21,7 @@ on:
     branches: [development, production]
   schedule:
     - cron: "0 3 * * 1" # Monday 03:00 UTC: the mutation baseline
+  workflow_dispatch: # the `mutants` job below is dispatchable, so the trigger must exist
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -51,12 +58,30 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
+      # Read by `engine --migrate-only` below. The test harnesses do not use it:
+      # they start their own PostgreSQL and Redis through testcontainers, which is
+      # why the runner needs a Docker daemon (asserted below) rather than a Redis
+      # service.
       AC_DATABASE_URL: postgres://aethercode:aethercode@127.0.0.1:5433/aethercode_test
-      AC_REDIS_ADDR: 127.0.0.1:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The Go engine is cheap to check and fails fast, so it runs first: a broken
+      # `internal/` package reports in about two minutes instead of after the
+      # Rust workspace has compiled.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go build and tests
+        run: |
+          set -euo pipefail
+          go build ./...
+          go test -count=1 ./...
 
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -150,6 +175,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go format
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -s -l .)"
+          if [ -n "${unformatted}" ]; then
+            echo "::error::gofmt -s reports files that need formatting:"
+            echo "${unformatted}"
+            exit 1
+          fi
+
+      - name: Go vet
+        run: go vet ./...
+
+      # Pinned: the released binaries built with go1.26 cannot read a go.mod that
+      # declares go 1.27.5, they abort with "can't load config". 2.16.0 is built
+      # with go1.27.4 and reads the module as written.
+      - name: Install golangci-lint
+        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
+        with:
+          tool: golangci-lint@v2.16.0
+
+      - name: golangci-lint
+        run: golangci-lint run --timeout=10m ./...
 
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install

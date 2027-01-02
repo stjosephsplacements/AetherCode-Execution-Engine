@@ -12,6 +12,10 @@ on:
     branches: [development, production]
     types: [opened, edited, synchronize, reopened]
 
+concurrency:
+  group: pr-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

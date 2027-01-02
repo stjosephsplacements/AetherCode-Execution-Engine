@@ -7,8 +7,17 @@ name: Infra
 on:
   push:
     branches: [development, production]
+    paths:
+      - ".github/workflows/**"
+      - "deploy/**"
+      - "docker/**"
   pull_request:
     branches: [development, production]
+    paths:
+      - ".github/workflows/**"
+      - "deploy/**"
+      - "docker/**"
+  workflow_dispatch:
 
 concurrency:
   group: infra-${{ github.event.pull_request.number || github.ref }}
