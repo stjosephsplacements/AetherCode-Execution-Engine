@@ -74,7 +74,7 @@ async fn test_data_and_event_log_have_go_ttls() {
 
 #[tokio::test]
 async fn get_tests_round_trips_every_field() {
-    let mut e = env_with(&[("AC_WEBHOOK_MASTER_KEY", KEY_HEX)]).await;
+    let e = env_with(&[("AC_WEBHOOK_MASTER_KEY", KEY_HEX)]).await;
     let mut j = job("job-all");
     j.checker = Checker::Float;
     j.limits = Limits {
