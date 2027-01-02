@@ -363,6 +363,8 @@ pub fn spawn_engine(infra: &Infra, o: &EngineOpts<'_>) -> Engine {
         .env("AC_REDIS_ADDR", &infra.redis_addr)
         .env("AC_REDIS_DB", infra.redis_db.to_string())
         .env("AC_JUDGE_URL", o.judge_url)
+        // The engine refuses to start below 16 characters, so the harness has to supply one.
+        .env("AC_JUDGE_TOKEN", "harness-judge-token-01")
         .env("AC_GATEWAY_ADDR", format!("127.0.0.1:{port}"))
         .env("AC_DEBUG_PORT", debug_port.to_string())
         .env("AC_LANGUAGES_FILE", &lang_path)
