@@ -147,8 +147,16 @@ pub async fn infra() -> Infra {
         (Some(c), format!("127.0.0.1:{port}"))
     };
     let ((pg, db_url), (rc, redis_addr)) = tokio::join!(pg, redis);
-    // 1..=15; Redis reserves 0 for the default database.
+    // 1..=15; Redis reserves 0 for the default database. The database is flushed before use
+    // so a run that reuses an index starts clean instead of inheriting another test's streams.
     let redis_db = REDIS_DB_NEXT.fetch_add(1, Ordering::SeqCst) % 15 + 1;
+    if rc.is_none() {
+        if let Ok(client) = redis::Client::open(format!("redis://{redis_addr}/{redis_db}")) {
+            if let Ok(mut c) = client.get_connection_manager().await {
+                let _: Result<String, _> = redis::cmd("FLUSHDB").query_async(&mut c).await;
+            }
+        }
+    }
     Infra {
         _pg: pg,
         _redis: rc,
