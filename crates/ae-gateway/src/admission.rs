@@ -123,9 +123,13 @@ pub struct Shed {
 
 impl IntoResponse for Shed {
     fn into_response(self) -> Response {
+        // Distinct from the ingest guard's wording on purpose. Both answer 429 with a
+        // Retry-After, and with one string an operator cannot tell a queue at capacity from a
+        // gateway that is out of ingest capacity, and neither can a load test. The load pass
+        // spent two runs unable to name which guard was refusing 95 percent of the traffic.
         let mut r = json_error(
             StatusCode::TOO_MANY_REQUESTS,
-            "server is busy, try again later",
+            "queue is full, try again later",
         );
         r.headers_mut()
             .insert(header::RETRY_AFTER, retry_after_header(self.retry_after));

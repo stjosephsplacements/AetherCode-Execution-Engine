@@ -96,7 +96,7 @@ impl AppState {
             cfg.max_queue_depth(),
             Arc::new(Drain::new()),
         ));
-        // The cap that sheds "server is busy" is derived from the gateway's own worker count,
+        // The cap that sheds "queue is full" is derived from the gateway's own worker count,
         // which is a guess whenever workers run in other containers. Say the number out loud at
         // startup, so an operator can see it rather than infer it from 429s under load.
         tracing::info!(

@@ -596,7 +596,7 @@ async fn admission_sheds_with_retry_after_from_drain_rate() {
     );
     assert_eq!(
         error_of(r).await,
-        (429, "server is busy, try again later".into())
+        (429, "queue is full, try again later".into())
     );
     // The submit stream is admitted separately.
     let r = post_execute(
