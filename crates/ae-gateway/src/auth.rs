@@ -575,6 +575,8 @@ async fn refresh_loop(jwks: Weak<Jwks>, every: Duration) {
 pub struct AuthLayer {
     auth: Option<Arc<Authenticator>>,
     api_key: Option<Arc<str>>,
+    /// Stable name for the key, so rotating the key value does not change every principal.
+    api_key_id: Option<Arc<str>>,
     allow_unauthenticated_execution: bool,
 }
 
@@ -584,6 +586,7 @@ impl AuthLayer {
         Self {
             auth: Some(auth),
             api_key: None,
+            api_key_id: None,
             allow_unauthenticated_execution: false,
         }
     }
@@ -599,6 +602,44 @@ impl AuthLayer {
     pub fn with_api_key(mut self, key: &str) -> Self {
         self.api_key = (!key.is_empty()).then(|| Arc::from(key));
         self
+    }
+
+    /// Stable id for the API key a request presents, used to scope idempotency for a caller
+    /// that has no user id. `None` when no key is configured, none is presented, or the key
+    /// does not match.
+    #[must_use]
+    pub fn api_key_principal(&self, headers: &HeaderMap) -> Option<String> {
+        let key = self.api_key.as_deref()?;
+        let given = headers.get("x-api-key")?.as_bytes();
+        if !keys_equal(given, key.as_bytes()) {
+            return None;
+        }
+        // A named key keeps one principal across rotations; the digest is the fallback so a
+        // deployment that never sets AC_API_KEY_ID behaves exactly as before.
+        if let Some(id) = self.api_key_id.as_deref() {
+            return Some(format!("key:{id}"));
+        }
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(given);
+        let mut out = String::from("key:");
+        for byte in digest {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        Some(out)
+    }
+
+    /// Names the key so its principal survives a rotation. Without it the principal is the
+    /// key's digest, which changes with the value.
+    #[must_use]
+    pub fn with_api_key_id(mut self, id: &str) -> Self {
+        self.api_key_id = (!id.is_empty()).then(|| Arc::from(id));
+        self
+    }
+
+    /// True when the request carries the configured API key (constant time).
+    #[must_use]
+    pub fn api_key_matches(&self, headers: &HeaderMap) -> bool {
+        self.api_key_principal(headers).is_some()
     }
 
     /// Enable OIDC, service-key authentication, or explicit anonymous execution.
@@ -626,9 +667,11 @@ impl AuthLayer {
             return Ok(Self {
                 auth: None,
                 api_key: None,
+                api_key_id: None,
                 allow_unauthenticated_execution: cfg.allow_unauth,
             }
-            .with_api_key(&cfg.api_key));
+            .with_api_key(&cfg.api_key)
+            .with_api_key_id(&cfg.api_key_id));
         }
         if cfg.oidc_issuer.is_empty() {
             return Err(AuthError::Config(
@@ -663,6 +706,7 @@ impl AuthLayer {
         tracing::info!(issuer = %cfg.oidc_issuer, "auth enabled");
         Ok(Self::new(auth)
             .with_api_key(&cfg.api_key)
+            .with_api_key_id(&cfg.api_key_id)
             .with_anonymous_execution(cfg.allow_unauth))
     }
 }
@@ -787,6 +831,56 @@ mod api_key_tests {
         assert!(!keys_equal(b"abcde", b"abcdef"));
         assert!(!keys_equal(b"abcdefg", b"abcdef"));
         assert!(!keys_equal(b"", b"abcdef"));
+    }
+
+    fn keyed(key: &str) -> AuthLayer {
+        AuthLayer {
+            auth: None,
+            api_key: Some(Arc::from(key)),
+            api_key_id: None,
+            allow_unauthenticated_execution: false,
+        }
+    }
+
+    fn with_key(layer: &AuthLayer, key: &str) -> Option<String> {
+        let mut h = HeaderMap::new();
+        h.insert("x-api-key", HeaderValue::from_str(key).unwrap());
+        layer.api_key_principal(&h)
+    }
+
+    #[test]
+    fn a_named_key_keeps_its_principal_across_a_rotation() {
+        let before = keyed("0123456789abcdef0123456789abcdef").with_api_key_id("platform-2027-01");
+        let after = keyed("ffffffffffffffffffffffffffffffff").with_api_key_id("platform-2027-01");
+        assert_eq!(
+            with_key(&before, "0123456789abcdef0123456789abcdef"),
+            with_key(&after, "ffffffffffffffffffffffffffffffff"),
+            "the same key id is the same principal after the value rotates"
+        );
+        assert_eq!(
+            with_key(&before, "0123456789abcdef0123456789abcdef").as_deref(),
+            Some("key:platform-2027-01")
+        );
+    }
+
+    #[test]
+    fn the_api_key_principal_is_stable_and_key_specific() {
+        let layer = keyed("0123456789abcdef0123456789abcdef");
+        let first = with_key(&layer, "0123456789abcdef0123456789abcdef").expect("matching key");
+        let again = with_key(&layer, "0123456789abcdef0123456789abcdef").expect("matching key");
+        assert_eq!(first, again, "the same key is one idempotency scope");
+        assert!(first.starts_with("key:"));
+        assert_ne!(
+            first,
+            with_key(
+                &keyed("ffffffffffffffffffffffffffffffff"),
+                "ffffffffffffffffffffffffffffffff"
+            )
+            .expect("matching key"),
+            "two keys are two scopes"
+        );
+        assert_eq!(with_key(&layer, "wrong-key-wrong-key-wrong-key-00"), None);
+        assert_eq!(layer.api_key_principal(&HeaderMap::new()), None);
     }
 
     #[test]

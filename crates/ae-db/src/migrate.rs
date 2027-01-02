@@ -28,6 +28,7 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
     m!(13, "013_execution_database_roles.sql"),
     m!(14, "014_cost_weighted_queue.sql"),
     m!(15, "015_legacy_terminal_delivery_worker_grant.sql"),
+    m!(16, "016_submission_principal.sql"),
 ];
 
 impl Db {
