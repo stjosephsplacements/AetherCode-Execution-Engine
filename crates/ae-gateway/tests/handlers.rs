@@ -913,7 +913,10 @@ async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
         .unwrap();
     let status = r.status();
     let body = r.text().await.unwrap();
-    assert_eq!(status, 200, "the first stream token stopped working: {status} {body}");
+    assert_eq!(
+        status, 200,
+        "the first stream token stopped working: {status} {body}"
+    );
 
     // And the retrying caller can read the job with nothing but its key, which is the
     // property the whole change exists for: a retry must not need the first response.
@@ -925,7 +928,10 @@ async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
         .unwrap();
     let status = r.status();
     let body = r.text().await.unwrap();
-    assert_eq!(status, 200, "reading with the key alone returned {status}: {body}");
+    assert_eq!(
+        status, 200,
+        "reading with the key alone returned {status}: {body}"
+    );
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["job_id"], id);
 
