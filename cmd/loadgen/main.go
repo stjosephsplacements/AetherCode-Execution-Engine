@@ -73,8 +73,6 @@ var templates = []struct {
 	{50, []template{ // JavaScript accepted (5%)
 		{Language: "javascript", SourceCode: "const readline = require(\"readline\");\nconst rl = readline.createInterface({ input: process.stdin });\nrl.on(\"line\", (line) => { console.log(parseInt(line) * 2); rl.close(); });", Tests: []testInput{{"21\n", "42\n"}}, ExpectedVerdict: "accepted"},
 	}},
-	{20, []template{ // SQLite accepted (2%)
-	}},
 	{30, []template{ // Go accepted (3%)
 		{Language: "go", SourceCode: "package main\nimport \"fmt\"\nfunc main() {\n\tvar n int\n\tfmt.Scan(&n)\n\tfmt.Println(n * 2)\n}", Tests: []testInput{{"21\n", "42\n"}}, ExpectedVerdict: "accepted"},
 	}},
