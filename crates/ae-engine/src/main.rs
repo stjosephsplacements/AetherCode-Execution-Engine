@@ -14,6 +14,7 @@ mod telemetry;
 
 use ae_core::Config;
 use clap::{Parser, ValueEnum};
+use std::collections::HashMap;
 use std::process::ExitCode;
 
 #[global_allocator]
@@ -118,6 +119,44 @@ fn main() -> ExitCode {
         } else {
             ExitCode::FAILURE
         };
+    }
+    if cli.migrate_only {
+        let mut vars = HashMap::new();
+        if let Ok(url) = std::env::var("AC_DATABASE_URL") {
+            vars.insert("AC_DATABASE_URL".to_owned(), url);
+        }
+        let cfg = match Config::from_map(&vars) {
+            Ok(mut cfg) => {
+                cfg.database_app_url.clear();
+                cfg
+            }
+            Err(e) => {
+                eprintln!("fatal: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("fatal: tokio runtime: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return rt.block_on(async {
+            match ae_db::connect(&cfg).await {
+                Ok(db) => match db.migrate().await {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("fatal: {e}");
+                        ExitCode::FAILURE
+                    }
+                },
+                Err(e) => {
+                    eprintln!("fatal: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        });
     }
     let s = match Config::from_env()
         .map_err(|e| e.to_string())

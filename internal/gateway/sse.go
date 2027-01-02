@@ -11,10 +11,9 @@ import (
 	"github.com/stjosephsplacements/AetherCode-Execution-Engine/internal/auth"
 )
 
-const (
-	sseMaxLifetime    = 5 * time.Minute
-	sseHeartbeatEvery = 15 * time.Second
-)
+const sseHeartbeatEvery = 15 * time.Second
+
+var sseMaxLifetime = 5 * time.Minute
 
 func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 	jobID := r.URL.Query().Get("job_id")

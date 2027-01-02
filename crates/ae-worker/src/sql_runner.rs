@@ -23,9 +23,8 @@ use tokio::time::Instant;
 
 const MAX_SQL_ROWS: usize = 10_000;
 const MAX_SQL_OUTPUT_BYTES: usize = 1_048_576;
-// A scope holds a provisioning connection and a query connection. At the
-// overlay's 20-worker ceiling this reserves at most 160 sessions per SQL server.
-const SQL_SCOPES_PER_WORKER: u32 = 4;
+// Each worker slot must be able to hold a disposable SQL scope.
+const SQL_SCOPES_PER_POD: u32 = 32;
 
 static PG_POOL: OnceLock<std::result::Result<PgPool, String>> = OnceLock::new();
 static MYSQL_POOL: OnceLock<std::result::Result<MySqlPool, String>> = OnceLock::new();
@@ -38,7 +37,7 @@ fn pg_pool() -> std::result::Result<&'static PgPool, Error> {
             .parse()
             .map_err(|_| "invalid PostgreSQL execution database configuration".to_owned())?;
         Ok(PgPoolOptions::new()
-            .max_connections(SQL_SCOPES_PER_WORKER)
+            .max_connections(SQL_SCOPES_PER_POD)
             .acquire_timeout(Duration::from_secs(5))
             .connect_lazy_with(options.disable_statement_logging()))
     });
@@ -63,14 +62,20 @@ fn mysql_pool() -> std::result::Result<&'static MySqlPool, Error> {
 pub async fn probe_sql_execution(registry: &ae_sandbox::Registry) {
     let postgres = async {
         match pg_pool() {
-            Ok(pool) => sqlx::query("SELECT 1").execute(pool).await.is_ok(),
-            Err(_) => false,
+            Ok(pool) => match sqlx::query("SELECT 1").execute(pool).await {
+                Ok(_) => Some(true),
+                Err(_) => Some(false),
+            },
+            Err(_) => Some(false),
         }
     };
     let mysql = async {
         match mysql_pool() {
-            Ok(pool) => sqlx::query("SELECT 1").execute(pool).await.is_ok(),
-            Err(_) => false,
+            Ok(pool) => match sqlx::query("SELECT 1").execute(pool).await {
+                Ok(_) => Some(true),
+                Err(_) => Some(false),
+            },
+            Err(_) => Some(false),
         }
     };
     let timeout = Duration::from_secs(3);
@@ -78,8 +83,8 @@ pub async fn probe_sql_execution(registry: &ae_sandbox::Registry) {
         tokio::time::timeout(timeout, postgres),
         tokio::time::timeout(timeout, mysql),
     );
-    registry.set_external_availability("postgres", matches!(pg, Ok(true)));
-    registry.set_external_availability("mysql", matches!(my, Ok(true)));
+    registry.refresh_external_availability("postgres", pg.ok().flatten());
+    registry.refresh_external_availability("mysql", my.ok().flatten());
 }
 
 #[derive(Debug)]

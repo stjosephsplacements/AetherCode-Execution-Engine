@@ -226,12 +226,14 @@ pub async fn run(s: Settings) -> Result<(), String> {
         if role.gateway() && role.worker() {
             return Err("AC_DB_SEPARATE_ROLES requires a dedicated gateway or worker".to_owned());
         }
-        db.require_current_schema()
-            .await
-            .map_err(|e| e.to_string())?;
-        db.require_runtime_roles(role.gateway())
-            .await
-            .map_err(|e| e.to_string())?;
+        let validation = async {
+            db.require_current_schema().await?;
+            db.require_runtime_roles(role.gateway()).await
+        };
+        let Some(v) = or_stop(&token, validation).await else {
+            return interrupted();
+        };
+        v.map_err(|e| e.to_string())?;
     } else {
         let Some(m) = or_stop(&token, db.migrate()).await else {
             return interrupted();
@@ -307,7 +309,7 @@ pub async fn run(s: Settings) -> Result<(), String> {
         "queue sampler",
         spawn_queue_sampler(
             queue.clone(),
-            (cfg.fair_queue_max_units > 0 && !shadow).then(|| db.clone()),
+            (role.worker() && cfg.fair_queue_max_units > 0 && !shadow).then(|| db.clone()),
             QUEUE_SAMPLE,
         ),
     );
@@ -398,6 +400,7 @@ pub async fn run(s: Settings) -> Result<(), String> {
                 Arc::new(ShadowStore {
                     db: db.clone(),
                     sink,
+                    claims: std::sync::Mutex::new(std::collections::HashSet::new()),
                 }),
                 Arc::new(ShadowBus(queue.clone())),
             ),

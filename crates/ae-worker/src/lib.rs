@@ -65,19 +65,8 @@ pub trait Store: Send + Sync + 'static {
     async fn fail_submission(&self, id: &str, verdict: Verdict, stderr: &str) -> Result<bool>;
     /// True only for the first call per submission.
     async fn mark_webhook_delivered(&self, id: &str) -> Result<bool>;
-    /// Claims a job for an attempt. Reference stores can use local status transitions.
-    async fn claim(&self, id: &str, _owner: &str) -> Result<Option<Submission>> {
-        let sub = self
-            .get_submission(id)
-            .await?
-            .ok_or_else(|| Error::Other(format!("worker: submission {id} not found")))?;
-        if matches!(sub.status, Status::Completed | Status::Failed)
-            || !self.set_status(id, Status::Running).await?
-        {
-            return Ok(None);
-        }
-        Ok(Some(sub))
-    }
+    /// Claims a job for an attempt atomically; implementations must compare-and-set.
+    async fn claim(&self, id: &str, owner: &str) -> Result<Option<Submission>>;
     async fn set_attempt_status(&self, id: &str, _owner: &str, status: Status) -> Result<bool> {
         self.set_status(id, status).await
     }

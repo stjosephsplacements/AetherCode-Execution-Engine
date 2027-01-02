@@ -78,7 +78,7 @@ services:
       AC_JUDGE_URL: "http://go-judge:5050"
       AC_JUDGE_TOKEN: "${AC_JUDGE_TOKEN}"
       AC_AUTH_ENABLED: "${AC_AUTH_ENABLED:-false}"
-      AC_ALLOW_UNAUTH: "${AC_ALLOW_UNAUTH:-false}"
+      AC_ALLOW_UNAUTH: "${AC_ALLOW_UNAUTH:-true}"
       AC_API_KEY: "${AC_API_KEY:-}"
       AC_OIDC_ISSUER: "${AC_OIDC_ISSUER:-https://sso.example.com}"
       AC_OIDC_JWKS_URL: "${AC_OIDC_JWKS_URL:-http://127.0.0.1:8087/oauth/v2/keys}"

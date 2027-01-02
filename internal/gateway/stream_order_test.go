@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -62,6 +63,55 @@ func TestStreamDeadlineLeavesPendingJobOpenForItsCommittedVerdict(t *testing.T) 
 		ID: id, TenantID: model.DefaultTenantID, Language: "python", Status: model.StatusRunning,
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	func TestHandleStreamDeadlineEmitsCommittedVerdict(t *testing.T) {
+		oldLifetime := sseMaxLifetime
+		sseMaxLifetime = 20 * time.Millisecond
+		t.Cleanup(func() { sseMaxLifetime = oldLifetime })
+
+		ctx := t.Context()
+		pool := newFakePGPool(t)
+		_, rdb := newTestRedis(t)
+		ps := queue.NewPubSub(rdb)
+		h := &Handler{pool: pool, rdb: rdb, pubsub: ps}
+		id := uuid.New()
+		if err := db.InsertSubmission(ctx, pool, &model.Submission{
+			ID: id, TenantID: model.DefaultTenantID, Language: "python", Status: model.StatusRunning,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rdb.Set(ctx, streamTokenKeyPrefix+id.String(), "token", time.Minute).Err(); err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(h.HandleStream))
+		t.Cleanup(srv.Close)
+
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			_ = db.UpdateSubmissionVerdict(ctx, pool, id, model.StatusCompleted, model.VerdictAccepted, "", 0, 0, 1, 1)
+		}()
+
+		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet,
+			srv.URL+"?job_id="+id.String()+"&stream_token=token", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		scanner := bufio.NewScanner(resp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.Contains(line, "event: VERDICT") {
+				return
+			}
+		}
+		t.Fatalf("deadline handler did not emit VERDICT: %v", scanner.Err())
 	}
 	if event, ok := h.terminalEvent(ctx, id, delivered{}); ok {
 		t.Fatalf("pending job produced a terminal event: %+v", event)

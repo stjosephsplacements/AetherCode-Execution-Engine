@@ -67,7 +67,7 @@ pub(crate) async fn terminal_event(
             .verdict
             .map(crate::metrics::verdict_label)
             .unwrap_or_default();
-        return Some(Event::new(
+        let ev = Event::new(
             job_id,
             EventType::Verdict,
             Some(serde_json::json!({
@@ -75,7 +75,8 @@ pub(crate) async fn terminal_event(
                 "tests_passed": sub.tests_passed,
                 "test_count": sub.test_count,
             })),
-        ));
+        );
+        return seen.admit(&ev.id).then(|| ev);
     }
     None
 }

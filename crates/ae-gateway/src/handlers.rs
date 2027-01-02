@@ -660,8 +660,12 @@ async fn execute_traced(
     .to_owned();
     let scheduled = (st.fair_queue_max_units > 0).then(|| {
         let weight = match req.priority.as_str() {
-            "submit" if !st.queue.submit_stream().is_empty() => st.submit_weight,
-            "bulk" if !st.queue.bulk_stream().is_empty() => st.bulk_weight,
+            "submit" if !st.queue.submit_stream().is_empty() => {
+                if st.submit_weight == 0 { 3 } else { st.submit_weight }
+            }
+            "bulk" if !st.queue.bulk_stream().is_empty() => {
+                if st.bulk_weight == 0 { 1 } else { st.bulk_weight }
+            }
             _ => 1,
         };
         let cpu = if cpu_ns == 0 {

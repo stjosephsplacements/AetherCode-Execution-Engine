@@ -68,9 +68,10 @@ func (h *Handler) terminalEvent(ctx context.Context, id uuid.UUID, seen delivere
 	if err != nil || (sub.Status != model.StatusCompleted && sub.Status != model.StatusFailed) {
 		return eventlog.Event{}, false
 	}
-	return eventlog.New(jobID, eventlog.EventVerdict, map[string]any{
+	ev := eventlog.New(jobID, eventlog.EventVerdict, map[string]any{
 		"verdict":      sub.Verdict,
 		"tests_passed": sub.TestsPassed,
 		"test_count":   sub.TestCount,
-	}), true
+	})
+	return ev, seen.admit(ev.ID)
 }

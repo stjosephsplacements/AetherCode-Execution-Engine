@@ -216,3 +216,48 @@ fn node_memory() -> Option<u64> {
         .and_then(|s| s.trim().parse::<u64>().ok());
     Some(cgroup.map_or(total, |c| c.min(total)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bypass_releases_blocked_head_after_capacity_returns() {
+        let scheduler = Scheduler::new(Cost {
+            cpu_millis: 1_000,
+            mem_bytes: 1_000,
+        });
+        let held = scheduler.acquire(Cost {
+            cpu_millis: 600,
+            mem_bytes: 600,
+        }).await;
+
+        let blocked = scheduler.acquire(Cost {
+            cpu_millis: 800,
+            mem_bytes: 800,
+        });
+        tokio::pin!(blocked);
+        tokio::select! {
+            _ = &mut blocked => panic!("blocked head unexpectedly acquired"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let small = scheduler.acquire(Cost {
+            cpu_millis: 300,
+            mem_bytes: 300,
+        });
+
+        let small_permit = tokio::time::timeout(std::time::Duration::from_secs(1), small)
+            .await
+            .expect("small waiter should bypass the blocked head")
+            .await;
+
+        drop(small_permit);
+        drop(held);
+
+        let blocked_permit = tokio::time::timeout(std::time::Duration::from_secs(1), &mut blocked)
+            .await
+            .expect("blocked head should be admitted after capacity returns")
+            .await;
+        drop(blocked_permit);
+    }
+}

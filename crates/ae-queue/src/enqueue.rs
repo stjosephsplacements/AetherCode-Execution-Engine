@@ -232,6 +232,11 @@ impl Queue {
         if set.callback_url.is_empty() {
             return Ok(None);
         }
+        if self.master_key.is_none() && set.callback_secret.as_bytes().starts_with(ENC_SENTINEL) {
+            return Err(Error::Crypto(
+                "callback_secret uses a reserved ciphertext prefix".into(),
+            ));
+        }
         let secret = match &self.master_key {
             Some(key) if !set.callback_secret.is_empty() => encrypt(key, &set.callback_secret)?,
             _ => set.callback_secret.as_bytes().to_vec(),
@@ -262,6 +267,13 @@ impl Queue {
     /// # Errors
     /// Fails if encryption or encoding fails.
     pub fn encode_execution_input(&self, spec: &mut JobSpec) -> Result<Vec<u8>> {
+        if self.master_key.is_none()
+            && spec.set.callback_secret.as_bytes().starts_with(ENC_SENTINEL)
+        {
+            return Err(Error::Crypto(
+                "callback_secret uses a reserved ciphertext prefix".into(),
+            ));
+        }
         let encrypted = self
             .master_key
             .as_ref()

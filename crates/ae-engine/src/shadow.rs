@@ -101,10 +101,18 @@ impl Sink {
 pub struct ShadowStore {
     pub db: ae_db::Db,
     pub sink: Sink,
+    pub(crate) claims: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 #[async_trait]
 impl Store for ShadowStore {
+    async fn claim(&self, id: &str, _owner: &str) -> Result<Option<Submission>> {
+        let mut claims = self.claims.lock().unwrap();
+        if !claims.insert(id.to_owned()) {
+            return Ok(None);
+        }
+        self.get_submission(id).await
+    }
     /// The row as the Go engine left it, presented as queued: the shadow run must not
     /// depend on how far the authoritative engine got.
     async fn get_submission(&self, id: &str) -> Result<Option<Submission>> {

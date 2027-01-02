@@ -125,8 +125,60 @@ async fn check_runtime_role(pool: &PgPool, required: &str) -> Result<()> {
             AND NOT EXISTS (
                 SELECT 1 FROM pg_class c WHERE c.oid IN (
                     'public.submissions'::regclass, 'public.submission_test_results'::regclass,
-                    'public.execution_job_payloads'::regclass, 'public.schema_version'::regclass
+                    'public.execution_job_payloads'::regclass,
+                    'public.execution_terminal_deliveries'::regclass,
+                    'public.execution_tier_service'::regclass, 'public.schema_version'::regclass,
+                    'public.tenants'::regclass, 'public.users'::regclass,
+                    'public.languages'::regclass, 'public.problems'::regclass,
+                    'public.problem_versions'::regclass, 'public.test_cases'::regclass
                 ) AND pg_has_role(runtime.oid, c.relowner, 'MEMBER')
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relkind = 'r'
+                  AND (
+                    has_table_privilege(runtime.oid, c.oid, 'INSERT')
+                    OR has_table_privilege(runtime.oid, c.oid, 'UPDATE')
+                    OR has_table_privilege(runtime.oid, c.oid, 'DELETE')
+                    OR has_table_privilege(runtime.oid, c.oid, 'TRUNCATE')
+                    OR has_table_privilege(runtime.oid, c.oid, 'REFERENCES')
+                    OR has_table_privilege(runtime.oid, c.oid, 'TRIGGER')
+                  )
+                  AND NOT (
+                    ($1 = 'aether_exec_gateway' AND c.relname IN (
+                        'users','submissions','execution_job_payloads'
+                    ))
+                    OR ($1 = 'aether_exec_worker' AND c.relname IN (
+                        'submissions','submission_test_results','execution_job_payloads',
+                        'execution_terminal_deliveries'
+                    ))
+                    OR ($1 = 'aether_exec_scoped' AND c.relname IN (
+                        'submissions','submission_test_results'
+                    ))
+                  )
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relkind = 'r'
+                  AND has_table_privilege(runtime.oid, c.oid, 'SELECT')
+                  AND NOT (
+                    ($1 = 'aether_exec_gateway' AND c.relname IN (
+                        'tenants','users','submissions','submission_test_results','schema_version'
+                    ))
+                    OR ($1 = 'aether_exec_worker' AND c.relname IN (
+                        'schema_version','submissions','submission_test_results',
+                        'execution_job_payloads','execution_terminal_deliveries'
+                    ))
+                    OR ($1 = 'aether_exec_scoped' AND c.relname IN (
+                        'submissions','submission_test_results'
+                    ))
+                  )
             )
          FROM pg_roles runtime WHERE rolname = current_user",
     )

@@ -164,11 +164,29 @@ Use one active evaluator per database during a Go-to-Rust cutover.
 
 ```bash
 kubectl apply -f deploy/k8s-overlays/rust/migrate-networkpolicy.yaml
+export ENGINE_IMAGE=ghcr.io/stjosephsplacements/aethercode-exec-rs:<release-tag>
+kustomize edit set image "ghcr.io/stjosephsplacements/aethercode-exec-rs=$ENGINE_IMAGE"
+
+# Create the migrator Secret first; runtime grants and gateway/worker Secrets come after migration.
+kubectl apply -f deploy/k8s-overlays/rust/migrate-networkpolicy.yaml
 kubectl set image --local -f deploy/k8s-overlays/rust/migrate.yaml "migrate=$ENGINE_IMAGE" -o yaml | kubectl create -f -
 ```
 
-Wait for the migration Job to complete, then provision the runtime grants and secrets described
-in [deployment secrets](deploy/SECRETS.md). Apply the overlay with the same engine image.
+Wait for the migration Job to complete. Then provision the runtime grants and gateway/worker
+secrets described in [deployment secrets](deploy/SECRETS.md).
+
+Before applying the Rust overlay, explicitly remove the old Go objects so no old HPA or worker
+can remain active:
+
+```bash
+kubectl -n aethercode delete deployment aethercode-exec --ignore-not-found
+kubectl -n aethercode delete hpa aethercode-exec-hpa --ignore-not-found
+kubectl -n aethercode delete service aethercode-exec-svc --ignore-not-found
+kubectl -n aethercode delete pdb aethercode-exec-pdb --ignore-not-found
+kubectl -n aethercode delete networkpolicy aethercode-exec-network-policy --ignore-not-found
+kustomize edit set image "ghcr.io/stjosephsplacements/aethercode-exec-rs=$ENGINE_IMAGE"
+kubectl apply -k deploy/k8s-overlays/rust/
+```
 
 ```bash
 kubectl apply -k deploy/k8s-overlays/rust/

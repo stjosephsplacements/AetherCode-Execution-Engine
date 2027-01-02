@@ -37,7 +37,7 @@ type Worker struct {
 func New(pool *pgxpool.Pool, judge *sandbox.Client, consumer *queue.DualConsumer, pubsub *queue.PubSub, jobTimeout time.Duration, testParallelism int, compileCacheTTL time.Duration) *Worker {
 	toolchain := os.Getenv("AC_JUDGE_TOOLCHAIN_ID")
 	if toolchain == "" {
-		compileCacheTTL = 0
+		toolchain = "go-judge-default"
 	}
 	return &Worker{
 		pool:            pool,
@@ -88,7 +88,9 @@ func (w *Worker) Start(ctx context.Context, n int, wg *sync.WaitGroup) {
 					retired := w.cc.evictExpired()
 					w.artifactGate.Unlock()
 					for _, id := range retired {
-						w.deleteArtifact(ctx, id)
+						if !w.deleteArtifact(ctx, id) {
+							w.cc.retainRetired(id)
+						}
 					}
 				}
 			}
@@ -97,15 +99,17 @@ func (w *Worker) Start(ctx context.Context, n int, wg *sync.WaitGroup) {
 	slog.Info("workers started", "count", n)
 }
 
-func (w *Worker) deleteArtifact(ctx context.Context, id string) {
+func (w *Worker) deleteArtifact(ctx context.Context, id string) bool {
 	if id == "" {
-		return
+		return true
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	if err := w.judge.DeleteFile(cleanupCtx, id); err != nil {
 		slog.Warn("could not delete judge artifact", "id", id, "err", err)
+		return false
 	}
+	return true
 }
 
 func (w *Worker) runWorker(ctx context.Context, consumer string) (panicked bool) {

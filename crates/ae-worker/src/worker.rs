@@ -144,6 +144,7 @@ impl Worker {
         let slots = Arc::new(Semaphore::new(cap));
         let mut jobs = JoinSet::new();
         tracing::info!(slots = cap, budget = ?self.inner.scheduler.budget(), "workers started");
+        let mut prefer_scheduled = false;
         loop {
             let slot = tokio::select! {
                 () = shutdown.cancelled() => break,
@@ -155,13 +156,10 @@ impl Worker {
             // A database claim is not cancellation-safe. Complete the transaction
             // before racing the legacy stream read against the next poll.
             let (delivery, scheduled) = loop {
-                if let Ok(d) = rx.try_recv() {
-                    break (Some(d), None);
-                }
                 if shutdown.is_cancelled() {
                     break (None, None);
                 }
-                if self.inner.opts.fair_queue {
+                if prefer_scheduled && self.inner.opts.fair_queue {
                     let owner = ae_core::requestid::new_request_id();
                     match self.inner.store.claim_scheduled(&owner).await {
                         Ok(Some(sub)) => break (None, Some((sub, owner))),
@@ -169,6 +167,18 @@ impl Worker {
                         Err(error) => tracing::warn!(%error, "durable scheduler claim failed"),
                     }
                 }
+                if let Ok(d) = rx.try_recv() {
+                    break (Some(d), None);
+                }
+                if !prefer_scheduled && self.inner.opts.fair_queue {
+                    let owner = ae_core::requestid::new_request_id();
+                    match self.inner.store.claim_scheduled(&owner).await {
+                        Ok(Some(sub)) => break (None, Some((sub, owner))),
+                        Ok(None) => (),
+                        Err(error) => tracing::warn!(%error, "durable scheduler claim failed"),
+                    }
+                }
+                prefer_scheduled = !prefer_scheduled;
                 tokio::select! {
                     () = shutdown.cancelled() => break (None, None),
                     d = rx.recv() => break (d, None),
@@ -185,8 +195,10 @@ impl Worker {
                 let run = async {
                     if let Some((sub, owner)) = scheduled {
                         let started = Instant::now();
+                        let lost = CancellationToken::new();
+                        let _heartbeat = w.heartbeat(&sub.id, &owner, lost.clone());
                         let spec = w.inner.bus.get_tests(&sub.id).await;
-                        w.process_attempt(&owner, started, spec, sub).await
+                        w.process_attempt_with_lost(&owner, started, spec, sub, lost).await
                     } else if let Some(d) = delivery {
                         w.process(d).await
                     } else {
@@ -243,14 +255,14 @@ impl Worker {
         let id = d.job_id.as_str();
         let started = Instant::now();
         let owner = ae_core::requestid::new_request_id();
-        let (spec, claim) = tokio::join!(
-            self.inner.bus.get_tests(id),
-            self.inner.store.claim(id, &owner),
-        );
+        let claim = self.inner.store.claim(id, &owner).await;
         let Some(sub) = claim? else {
             return self.inner.bus.ack(&d).await;
         };
-        self.process_attempt(&owner, started, spec, sub).await?;
+        let lost = CancellationToken::new();
+        let _heartbeat = self.heartbeat(id, &owner, lost.clone());
+        let spec = self.inner.bus.get_tests(id).await;
+        self.process_attempt_with_lost(&owner, started, spec, sub, lost).await?;
         self.inner.bus.ack(&d).await
     }
 
@@ -266,6 +278,22 @@ impl Worker {
         let span = job_span(&id, traceparent);
         let lost = CancellationToken::new();
         let _heartbeat = self.heartbeat(&id, owner, lost.clone());
+        self.process_attempt_with_lost(owner, started, spec, sub, lost)
+            .instrument(span)
+            .await
+    }
+
+    async fn process_attempt_with_lost(
+        &self,
+        owner: &str,
+        started: Instant,
+        spec: Result<ae_queue::JobSpec>,
+        sub: ae_core::model::Submission,
+        lost: CancellationToken,
+    ) -> Result<()> {
+        let id = sub.id.clone();
+        let traceparent = spec.as_ref().map_or("", |s| s.set.traceparent.as_str());
+        let span = job_span(&id, traceparent);
         tokio::select! {
             biased;
             result = self.handle(&id, owner, started, spec, sub).instrument(span) => result,
@@ -784,7 +812,14 @@ impl Worker {
         let (store, id, owner) = (self.inner.store.clone(), id.to_owned(), owner.to_owned());
         AbortOnDrop(tokio::spawn(async move {
             let mut tick = tokio::time::interval(HEARTBEAT);
-            tick.tick().await;
+            if !matches!(
+                tokio::time::timeout(HEARTBEAT, store.renew_attempt(&id, &owner)).await,
+                Ok(Ok(true))
+            ) {
+                tracing::warn!(job_id = id, "execution lease could not be renewed");
+                lost.cancel();
+                return;
+            }
             loop {
                 tick.tick().await;
                 if !matches!(

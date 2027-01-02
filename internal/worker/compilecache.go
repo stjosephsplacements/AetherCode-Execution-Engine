@@ -236,3 +236,9 @@ func (c *compileCache) evictExpired() []string {
 	c.retired = nil
 	return retired
 }
+
+func (c *compileCache) retainRetired(ids ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retired = append(c.retired, ids...)
+}

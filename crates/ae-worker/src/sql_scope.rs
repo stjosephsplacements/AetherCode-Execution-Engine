@@ -5,7 +5,7 @@ use sqlx::{AssertSqlSafe, Connection, MySqlConnection, MySqlPool, PgConnection, 
 use std::time::Duration;
 
 const ISO_PREFIX: &str = "sb_iso_";
-pub(crate) const LEGACY_MYSQL_PREFIX: &str = "sb_run_";
+pub(crate) const LEGACY_MYSQL_PREFIX: &str = "sb_";
 const PG_LOCK_SEED: i64 = 1_571_332_027;
 
 struct ScopeName(String);
@@ -230,7 +230,7 @@ pub(crate) async fn reap_mysql(pool: &MySqlPool) -> sqlx::Result<()> {
     let mut conn = MySqlConnection::connect_with(&pool.connect_options()).await?;
     let names: Vec<String> = sqlx::query_scalar(
         "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA
-         WHERE (SCHEMA_NAME LIKE 'sb!_iso!_%' ESCAPE '!' OR SCHEMA_NAME LIKE 'sb!_run!_%' ESCAPE '!')
+         WHERE (SCHEMA_NAME LIKE 'sb!_iso!_%' ESCAPE '!' OR SCHEMA_NAME LIKE 'sb!_%' ESCAPE '!')
            AND IS_FREE_LOCK(SCHEMA_NAME) = 1 ORDER BY SCHEMA_NAME LIMIT 256",
     ).fetch_all(&mut conn).await?;
     for raw in names {

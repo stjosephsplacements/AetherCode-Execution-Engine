@@ -82,6 +82,9 @@ spec:
             - name: AC_API_KEY
               valueFrom:
                 secretKeyRef: {name: aethercode-exec-secrets, key: AC_API_KEY, optional: true}
+            - name: AC_ALLOW_UNAUTH
+              valueFrom:
+                secretKeyRef: {name: aethercode-exec-secrets, key: AC_ALLOW_UNAUTH, optional: true}
             - name: AC_WEBHOOK_MASTER_KEY
               valueFrom:
                 secretKeyRef: {name: aethercode-exec-secrets, key: AC_WEBHOOK_MASTER_KEY, optional: true}

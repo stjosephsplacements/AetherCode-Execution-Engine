@@ -21,9 +21,15 @@ GRANT UPDATE (stream_token_hash, status, verdict, updated_at) ON submissions TO 
 GRANT INSERT ON execution_job_payloads TO aether_exec_gateway;
 GRANT SELECT ON submission_test_results TO aether_exec_gateway;
 
-GRANT SELECT, UPDATE, DELETE ON submissions TO aether_exec_worker;
+GRANT SELECT, DELETE ON submissions TO aether_exec_worker;
+GRANT UPDATE (status, execution_owner, execution_lease_until, execution_attempts, verdict,
+              compile_stderr, cpu_time_ns, memory_bytes, test_count, tests_passed,
+              updated_at, webhook_delivered_at)
+  ON submissions TO aether_exec_worker;
 GRANT SELECT, INSERT, DELETE ON submission_test_results TO aether_exec_worker;
-GRANT SELECT, UPDATE ON execution_job_payloads, execution_terminal_deliveries TO aether_exec_worker;
+GRANT SELECT, UPDATE (next_dispatch_at) ON execution_job_payloads TO aether_exec_worker;
+GRANT SELECT, UPDATE (next_attempt_at, published_at, callback_attempts, callback, event)
+  ON execution_terminal_deliveries TO aether_exec_worker;
 GRANT SELECT ON submissions, submission_test_results TO aether_exec_scoped;
 GRANT UPDATE (status, verdict, updated_at) ON submissions TO aether_exec_scoped;
 

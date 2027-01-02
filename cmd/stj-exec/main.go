@@ -349,7 +349,16 @@ func reapOrphans(ctx context.Context, pool *pgxpool.Pool, rdb *redis.Client, run
 			}
 			for _, job := range due {
 				stream := queue.NewStream(rdb, job.Stream, runStream.GroupName())
+				claimed, err := rdb.SetNX(ctx, "ac:dispatch:"+job.ID, "1", 45*time.Second).Result()
+				if err != nil {
+					slog.Warn("durable dispatch dedupe failed", "submission_id", job.ID, "err", err)
+					continue
+				}
+				if !claimed {
+					continue
+				}
 				if err := stream.Enqueue(ctx, job.ID); err != nil {
+					_ = rdb.Del(ctx, "ac:dispatch:"+job.ID).Err()
 					slog.Warn("durable dispatch failed", "submission_id", job.ID, "err", err)
 				}
 			}

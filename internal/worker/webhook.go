@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 )
 
@@ -53,6 +54,25 @@ var ssrfBlockedPrefixes = []netip.Prefix{
 // errSSRFBlocked is returned by the custom dialer when the resolved address is
 // in a blocked range.
 var errSSRFBlocked = errors.New("webhook: target address is in a blocked IP range (SSRF protection)")
+
+func webhookErrorCategory(err error) string {
+	if errors.Is(err, errSSRFBlocked) {
+		return "ssrf_blocked"
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "redirect"):
+		return "redirect"
+	case strings.Contains(message, "tls"):
+		return "tls"
+	case strings.Contains(message, "timeout"):
+		return "timeout"
+	case strings.Contains(message, "no such host"), strings.Contains(message, "lookup"):
+		return "dns"
+	default:
+		return "network"
+	}
+}
 
 // ssrfSafeDialContext is a net.Dialer.DialContext replacement that resolves the
 // destination hostname and rejects the connection when any resolved IP falls
@@ -134,7 +154,7 @@ func dispatchWebhook(ctx context.Context, callbackURL, secret string, payload We
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, callbackURL, bytes.NewReader(body))
 		if err != nil {
 			if log != nil {
-				log.Warn("failed to build webhook request")
+				log.Warn("failed to build webhook request", "category", "request_url")
 			}
 			return false
 		}
@@ -162,7 +182,8 @@ func dispatchWebhook(ctx context.Context, callbackURL, secret string, payload We
 				log.Warn("webhook returned non-2xx status", "attempt", attempt, "status", resp.StatusCode)
 			}
 		} else if log != nil {
-			log.Warn("webhook attempt failed", "attempt", attempt)
+			category := webhookErrorCategory(err)
+			log.Warn("webhook attempt failed", "attempt", attempt, "category", category)
 		}
 
 		select {

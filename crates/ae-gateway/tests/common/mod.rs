@@ -356,6 +356,8 @@ pub struct StackOpts {
     pub missing: Vec<&'static str>,
     /// Validate bearer tokens against a local JWKS; otherwise auth is disabled.
     pub auth: bool,
+    /// Allow unauthenticated execution when `auth` is enabled.
+    pub allow_anonymous: bool,
     /// `AC_ADMISSION_MAX_QUEUE_DEPTH`; 0 keeps the default.
     pub max_depth: usize,
     /// Start a worker consuming the streams.
@@ -436,7 +438,7 @@ pub async fn stack(opts: StackOpts) -> Stack {
         )
         .await;
         (
-            AuthLayer::new(a).with_anonymous_execution(true),
+            AuthLayer::new(a).with_anonymous_execution(opts.allow_anonymous),
             Some(key),
             Some(jwks),
         )

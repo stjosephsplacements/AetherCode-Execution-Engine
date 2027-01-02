@@ -16,7 +16,7 @@ groups:
 
       # ── Worker stall ────────────────────────────────────────────────────────
       - alert: AllWorkersIdle
-        expr: (sum(ac_active_workers) == 0) and (max(ac_queue_depth) > 0)
+        expr: (max(ac_queue_depth) > 0) and (sum(ac_active_workers) == 0)
         for: 2m
         labels:
           severity: critical

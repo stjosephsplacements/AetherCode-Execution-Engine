@@ -113,6 +113,18 @@ pub enum WebhookError {
     Http(String),
 }
 
+impl WebhookError {
+    fn category(&self) -> &'static str {
+        match self {
+            Self::Blocked => "ssrf_blocked",
+            Self::Redirect => "redirect",
+            Self::Url(_) => "request_url",
+            Self::Status(_) => "http_status",
+            Self::Http(_) => "network",
+        }
+    }
+}
+
 /// Hex HMAC-SHA256 of `body` keyed by `secret`.
 pub fn sign(secret: &str, body: &[u8]) -> String {
     // HMAC accepts keys of any length.
@@ -332,7 +344,11 @@ impl WebhookClient {
                 Err(WebhookError::Status(status)) => {
                     tracing::warn!(attempt, status, "webhook returned non-2xx status");
                 }
-                Err(e) => tracing::warn!(attempt, error = %e, "webhook attempt failed"),
+                Err(e) => tracing::warn!(
+                    attempt,
+                    category = e.category(),
+                    "webhook attempt failed"
+                ),
             }
             if attempt < ATTEMPTS {
                 tokio::time::sleep(BACKOFF).await;

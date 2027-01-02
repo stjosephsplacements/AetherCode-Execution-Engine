@@ -251,6 +251,35 @@ impl FakeStore {
 
 #[async_trait]
 impl Store for FakeStore {
+    async fn claim(&self, id: &str, _owner: &str) -> Result<Option<Submission>> {
+        let mut rows = self.rows.lock().unwrap();
+        let r = rows
+            .get_mut(id)
+            .ok_or_else(|| Error::Other("missing".into()))?;
+        if matches!(r.status, Some(Status::Completed | Status::Failed))
+            || matches!(r.status, Some(Status::Running | Status::Compiling))
+        {
+            return Ok(None);
+        }
+        r.status = Some(Status::Running);
+        Ok(Some(Submission {
+            id: id.to_owned(),
+            tenant_id: ae_core::model::DEFAULT_TENANT_ID.into(),
+            user_id: None,
+            idempotency_key: None,
+            language: r.language.clone(),
+            source_code: r.source.clone(),
+            status: Status::Running,
+            verdict: r.verdict,
+            compile_stderr: r.stderr.clone(),
+            cpu_time_ns: 0,
+            memory_bytes: 0,
+            test_count: 0,
+            tests_passed: 0,
+            created_at: 0,
+            updated_at: 0,
+        }))
+    }
     async fn get_submission(&self, id: &str) -> Result<Option<Submission>> {
         Ok(self.rows.lock().unwrap().get(id).map(|r| Submission {
             id: id.to_owned(),

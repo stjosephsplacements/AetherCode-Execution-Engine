@@ -369,9 +369,14 @@ pub async fn sample_queues(queue: &Queue, database: Option<&ae_db::Db>) {
         };
         if let Ok(d) = queue.depth(s).await {
             #[allow(clippy::cast_precision_loss)]
-            m.queue_depth
-                .with_label_values(&[s])
-                .set(d as f64 + scheduled.map_or(0, |(count, _)| count) as f64);
+            if database.is_some() && scheduled.is_none() {
+                let gauge = m.queue_depth.with_label_values(&[s]);
+                let _ = gauge.get();
+            } else {
+                m.queue_depth
+                    .with_label_values(&[s])
+                    .set(d as f64 + scheduled.map_or(0, |(count, _)| count) as f64);
+            }
         } else if let Some((count, _)) = scheduled.filter(|_| database.is_some()) {
             #[allow(clippy::cast_precision_loss)]
             m.queue_depth.with_label_values(&[s]).set(count as f64);
@@ -379,9 +384,14 @@ pub async fn sample_queues(queue: &Queue, database: Option<&ae_db::Db>) {
             let _ = m.queue_depth.remove_label_values(&[s]);
         }
         if let Ok(age) = queue.oldest_age(s).await {
-            m.queue_age
-                .with_label_values(&[s])
-                .set(age.as_secs_f64().max(scheduled.map_or(0.0, |(_, age)| age)));
+            if database.is_some() && scheduled.is_none() {
+                let gauge = m.queue_age.with_label_values(&[s]);
+                let _ = gauge.get();
+            } else {
+                m.queue_age
+                    .with_label_values(&[s])
+                    .set(age.as_secs_f64().max(scheduled.map_or(0.0, |(_, age)| age)));
+            }
         } else if let Some((_, age)) = scheduled.filter(|_| database.is_some()) {
             m.queue_age.with_label_values(&[s]).set(age);
         } else {

@@ -18,8 +18,11 @@ Receivers should deduplicate deliveries by submission ID. Callback secrets use t
 webhook master key while awaiting delivery.
 
 Migration `012_durable_execution_input.sql` adds the intake, lease and delivery data.
-Submissions already in flight at migration time can still use their legacy Redis test
-hash. They cannot recover input that Redis lost before migration. Rollout requires both
+The retry guarantee applies to submissions admitted after durable intake is active. Submissions
+already in flight at migration time can still use their legacy Redis test hash and its existing
+callback path; they cannot recover input or callback state that Redis lost before migration.
+Legacy callbacks require the documented worker retry path and must be drained before removal.
+Rollout requires both
 gateway and worker binaries to understand the new schema and envelope. Drain an already
 deployed Go authority before routing traffic to the Rust overlay.
 

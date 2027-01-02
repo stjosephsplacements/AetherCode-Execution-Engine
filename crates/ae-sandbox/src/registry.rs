@@ -179,7 +179,21 @@ impl Registry {
             );
     }
 
-    /// An available language (or one with no answer yet).
+    /// Updates SQL-language availability while preserving a previously definite answer on transient
+    /// probe errors. A missing answer plus an error remains unavailable until one probe succeeds.
+    pub fn refresh_external_availability(&self, id: &str, probe: Option<bool>) {
+        if let Some(available) = probe {
+            self.set_external_availability(id, available);
+            return;
+        }
+        let mut answers = self.answers.write().unwrap_or_else(PoisonError::into_inner);
+        answers
+            .entry(id.to_owned())
+            .or_insert_with(Answer::unavailable);
+    }
+
+    /// An available language. SQL languages remain unavailable until
+    /// `set_external_availability` or `refresh_external_availability` records a probe result.
     pub fn get(&self, id: &str) -> Option<&Language> {
         self.languages.get(id).filter(|_| self.is_available(id))
     }

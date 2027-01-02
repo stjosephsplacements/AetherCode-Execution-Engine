@@ -52,8 +52,12 @@ impl Queue {
     /// Fails on a database lookup error. Failed notifications remain eligible for retry.
     pub async fn dispatch_due(&self, db: &Db) -> Result<()> {
         for (id, stream, expires_at) in db.due_dispatches().await? {
+            if !self.claim_dispatch(&id).await.unwrap_or(false) {
+                continue;
+            }
             let deadline = (expires_at > 0).then_some(expires_at);
             if let Err(error) = self.notify(&stream, &id, deadline).await {
+                let _ = self.release_dispatch(&id).await;
                 tracing::warn!(submission_id = %id, %error, "durable dispatch failed");
             }
         }

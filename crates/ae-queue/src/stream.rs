@@ -55,6 +55,29 @@ impl Queue {
         Ok(())
     }
 
+    pub(crate) async fn claim_dispatch(&self, job_id: &str) -> Result<bool> {
+        let mut conn = self.conn.clone();
+        let key = format!("ac:dispatch:{job_id}");
+        let claimed: Option<String> = redis::cmd("SET")
+            .arg(key)
+            .arg("1")
+            .arg("NX")
+            .arg("EX")
+            .arg(45)
+            .query_async(&mut conn)
+            .await?;
+        Ok(claimed.is_some())
+    }
+
+    pub(crate) async fn release_dispatch(&self, job_id: &str) -> Result<()> {
+        let mut conn = self.conn.clone();
+        let _: () = redis::cmd("DEL")
+            .arg(format!("ac:dispatch:{job_id}"))
+            .query_async(&mut conn)
+            .await?;
+        Ok(())
+    }
+
     /// Jobs waiting or in flight on a stream: the group's undelivered `lag` plus its pending
     /// (delivered, unacknowledged) entries. `XLEN` is only the retained history, because acked
     /// entries stay until `MAXLEN` trims them; admitting on it sheds every request once the stream
