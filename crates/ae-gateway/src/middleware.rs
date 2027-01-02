@@ -109,6 +109,27 @@ pub fn normalize_path(p: &str) -> &'static str {
     }
 }
 
+/// Metric label for a request path: the templated route, so the status endpoint every
+/// client polls does not collapse into `other` with everything else. Fixed strings only, so
+/// a caller cannot grow the label set.
+///
+/// Kept apart from [`normalize_path`], which the request log uses and whose contract is
+/// pinned by `crates/ae-gateway/tests/middleware.rs`.
+#[must_use]
+pub fn route_label(p: &str) -> &'static str {
+    match p {
+        "/api/v1/execute" => "/api/v1/execute",
+        "/api/v1/stream" => "/api/v1/stream",
+        "/api/v1/ws" => "/api/v1/ws",
+        "/api/v1/health" => "/api/v1/health",
+        "/api/v1/languages" => "/api/v1/languages",
+        "/livez" => "/livez",
+        "/readyz" => "/readyz",
+        _ if p.starts_with("/api/v1/submissions/") => "/api/v1/submissions/:id",
+        _ => "other",
+    }
+}
+
 /// Request id (UUIDv7) stored in request extensions and echoed as `X-Request-Id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestId(pub String);

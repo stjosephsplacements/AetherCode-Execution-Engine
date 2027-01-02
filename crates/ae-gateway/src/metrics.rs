@@ -316,10 +316,11 @@ fn probe_router() -> Router {
 }
 
 /// Records `ac_http_requests_total` and `ac_http_request_duration_seconds` with the route
-/// label from [`crate::middleware::normalize_path`] (Go's logging middleware).
+/// label from [`crate::middleware::route_label`], so the polling endpoint and the streaming
+/// routes are visible as themselves rather than as `other`.
 pub async fn record_http(req: Request, next: Next) -> Response {
     let method = method_label(req.method()).to_owned();
-    let path = crate::middleware::normalize_path(req.uri().path());
+    let path = crate::middleware::route_label(req.uri().path());
     let start = Instant::now();
     let resp = next.run(req).await;
     let m = metrics();
