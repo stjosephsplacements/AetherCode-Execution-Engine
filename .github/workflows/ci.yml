@@ -151,15 +151,20 @@ jobs:
             echo "::error::cargo test produced no log"
             exit 1
           fi
+          # CARGO_TERM_COLOR is `always` for this job, so cargo wraps "Running" and the
+          # counts in escape codes and a plain grep never matches them. Strip the codes
+          # once, then match the stripped copy; without this the guard fails a job whose
+          # suites all ran, which is the opposite of what it is for.
+          sed -E 's/\x1b\[[0-9;]*m//g' /tmp/test.log > /tmp/test.plain.log
           missing=0
           for target in tests/db.rs tests/queue.rs tests/worker.rs tests/handlers.rs; do
-            if ! grep -q "Running ${target}" /tmp/test.log; then
+            if ! grep -q "Running ${target}" /tmp/test.plain.log; then
               echo "::error::${target} never ran"
               missing=1
             fi
           done
           [ "${missing}" = "0" ] || exit 1
-          passed="$(grep -oE 'test result: ok\. [0-9]+ passed' /tmp/test.log \
+          passed="$(grep -oE 'test result: ok\. [0-9]+ passed' /tmp/test.plain.log \
             | grep -oE '[0-9]+' | awk '{s += $1} END {print s + 0}')"
           echo "tests passed: ${passed}"
           if [ "${passed}" -lt 100 ]; then
