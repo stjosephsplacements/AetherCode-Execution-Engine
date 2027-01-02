@@ -22,7 +22,8 @@ func TestInteractiveVerdicts(t *testing.T) {
 	}{
 		{"judge failure", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusInternalErr}, model.VerdictInternalError},
 		{"interactor timeout", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusTimeLimitEx}, model.VerdictInternalError},
-		{"interactor killed", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusSignalled, ExitStatus: 9}, model.VerdictInternalError},
+		{"interactor killed on the closed pipe", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusSignalled, ExitStatus: 13}, model.VerdictWrongAnswer},
+		{"interactor crashed on its own", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusSignalled, ExitStatus: 11}, model.VerdictInternalError},
 		{"accepted with a non-zero exit", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusAccepted, ExitStatus: 1}, model.VerdictWrongAnswer},
 		{"rejection", sandbox.StatusAccepted, sandbox.Result{Status: sandbox.StatusNonzeroExit, ExitStatus: 1}, model.VerdictWrongAnswer},
 		{"student timeout takes precedence", sandbox.StatusTimeLimitEx, sandbox.Result{Status: sandbox.StatusInternalErr}, model.VerdictTimeLimitEx},
