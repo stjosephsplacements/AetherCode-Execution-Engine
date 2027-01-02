@@ -203,10 +203,48 @@ impl IdentityStore for FakeStore {
 }
 
 /// A Redis to test against: `AC_TEST_REDIS_ADDR` when set (no Docker needed), else a
-/// container.
-pub async fn redis() -> (Option<ContainerAsync<Redis>>, String) {
+/// container of its own.
+///
+/// Either way the fixture carries a database index, because a container is not always what
+/// answers. With `AC_TEST_REDIS_ADDR` set, every test in the binary talks to one server, and
+/// database 0 would then hold every test's rate-limit buckets, admission sets and streams:
+/// one test's leftover key decides another test's result, and a re-run inherits the previous
+/// run's streams. The index rotates through 1..=15 (0 is Redis's default and stays out of
+/// it) and a shared server's database is flushed before use. This mirrors `postgres()`,
+/// which gives every test its own scratch database.
+pub struct RedisFixture {
+    pub container: Option<ContainerAsync<Redis>>,
+    pub addr: String,
+    pub db: u32,
+}
+
+impl RedisFixture {
+    /// A connection on this fixture's own database.
+    pub async fn conn(&self) -> redis::aio::ConnectionManager {
+        redis_conn(&self.addr, self.db).await
+    }
+}
+
+/// Which database the next fixture gets. A process-wide counter, like the engine harness's:
+/// tests run in parallel in one binary, so a per-test name would have to be random to be
+/// unique, and Redis databases are numbered, not named.
+static REDIS_DB_NEXT: AtomicUsize = AtomicUsize::new(0);
+
+pub async fn redis() -> RedisFixture {
+    // 1..=15: 0 is the default database, which a shared server may already be using.
+    let db = (REDIS_DB_NEXT.fetch_add(1, Ordering::SeqCst) % 15 + 1) as u32;
     if let Ok(addr) = std::env::var("AC_TEST_REDIS_ADDR") {
-        return (None, addr);
+        let fixture = RedisFixture {
+            container: None,
+            addr,
+            db,
+        };
+        let mut conn = fixture.conn().await;
+        redis::cmd("FLUSHDB")
+            .query_async::<String>(&mut conn)
+            .await
+            .expect("flush the scratch redis database");
+        return fixture;
     }
     let mut attempt = 0;
     loop {
@@ -217,15 +255,21 @@ pub async fn redis() -> (Option<ContainerAsync<Redis>>, String) {
             .await
             .expect("start redis:7 (is docker running?)");
         match c.get_host_port_ipv4(6379).await {
-            Ok(p) => return (Some(c), format!("127.0.0.1:{p}")),
+            Ok(p) => {
+                return RedisFixture {
+                    container: Some(c),
+                    addr: format!("127.0.0.1:{p}"),
+                    db,
+                };
+            }
             Err(e) if attempt < 5 => eprintln!("retrying redis container: {e}"),
             Err(e) => panic!("redis port: {e}"),
         }
     }
 }
 
-pub async fn redis_conn(addr: &str) -> redis::aio::ConnectionManager {
-    redis::Client::open(format!("redis://{addr}/"))
+pub async fn redis_conn(addr: &str, db: u32) -> redis::aio::ConnectionManager {
+    redis::Client::open(format!("redis://{addr}/{db}"))
         .unwrap()
         .get_connection_manager()
         .await
@@ -498,10 +542,16 @@ impl Drop for Stack {
 }
 
 pub async fn stack(opts: StackOpts) -> Stack {
-    let ((pg, db_url), (rc, redis_addr)) = tokio::join!(postgres(), redis());
+    let ((pg, db_url), redis) = tokio::join!(postgres(), redis());
+    let RedisFixture {
+        container: redis_container,
+        addr: redis_addr,
+        db: redis_db,
+    } = redis;
     let mut env = HashMap::from([
         ("AC_DATABASE_URL".to_owned(), db_url),
         ("AC_REDIS_ADDR".to_owned(), redis_addr.clone()),
+        ("AC_REDIS_DB".to_owned(), redis_db.to_string()),
         ("AC_BLOCK_READ_TIMEOUT".to_owned(), "100ms".to_owned()),
         ("AC_WORKER_COUNT".to_owned(), "1".to_owned()),
         // Pinned: unset, the worker count is a quarter of this machine's cores.
@@ -569,7 +619,7 @@ pub async fn stack(opts: StackOpts) -> Stack {
         sb.clone() as Arc<dyn Sandbox>,
         registry.clone(),
         auth,
-        redis_conn(&redis_addr).await,
+        redis_conn(&redis_addr, redis_db).await,
     );
     state.set_ready(!opts.not_ready);
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -596,7 +646,7 @@ pub async fn stack(opts: StackOpts) -> Stack {
     }
     Stack {
         pg,
-        _redis: rc,
+        _redis: redis_container,
         redis_addr,
         cfg,
         db,
