@@ -59,6 +59,9 @@ pub struct AppState {
     pub admission: Arc<Admission>,
     pub auth: AuthLayer,
     pub rate_limit: RateLimitLayer,
+    /// Per-caller limit on the read and stream routes, so polling cannot be driven as a
+    /// load generator the way `/execute` already cannot.
+    pub read_limit: crate::ratelimit::ReadLimitLayer,
     pub cors: CorsLayer,
     /// Capacity [`INGEST_CONCURRENCY`]; an execute that cannot take a permit gets 429.
     pub ingest: Arc<Semaphore>,
@@ -100,7 +103,11 @@ impl AppState {
             registry,
             admission,
             auth,
-            rate_limit: RateLimitLayer::from_config(cfg, redis),
+            rate_limit: RateLimitLayer::from_config(cfg, redis.clone()),
+            read_limit: crate::ratelimit::ReadLimitLayer::new(
+                redis,
+                crate::middleware::parse_trusted_proxies(&cfg.trusted_proxies),
+            ),
             cors: CorsLayer::new(&cfg.cors_allowed_origins),
             ingest: Arc::new(Semaphore::new(INGEST_CONCURRENCY)),
             ingest_bytes: Arc::new(Semaphore::new(INGEST_BYTE_BUDGET / INGEST_BYTE_UNIT)),
