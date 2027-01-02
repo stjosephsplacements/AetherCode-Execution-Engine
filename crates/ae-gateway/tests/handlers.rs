@@ -920,7 +920,8 @@ async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["job_id"], id);
 
-    // Another key is not the same principal and must not see it.
+    // A deployment configures one key, so a different one is not a second principal: it is
+    // unauthenticated and can neither read this job nor submit under this key's scope.
     let r = http()
         .get(&url)
         .header("x-api-key", OTHER)
@@ -928,10 +929,8 @@ async fn a_duplicate_api_key_post_returns_the_same_job_and_can_stream_it() {
         .await
         .unwrap();
     assert_eq!(r.status(), 401);
-
-    // A second key posting the same idempotency key is a separate submission.
-    let other = post_execute_key(&st, body, OTHER).await;
-    assert_eq!(other.status(), 201);
+    let r = post_execute_key(&st, body, OTHER).await;
+    assert_eq!(r.status(), 401);
 }
 
 async fn post_execute_key(st: &common::Stack, body: &str, key: &str) -> reqwest::Response {
