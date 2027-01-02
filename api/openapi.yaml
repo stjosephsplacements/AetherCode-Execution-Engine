@@ -75,12 +75,15 @@ components:
         - exact
         - token
         - float
+        - none
       default: exact
       description: |
         How a test's output is compared with `expected_output`.
         `exact` — equal after normalising trailing whitespace and CRLF line endings.
         `token` — equal as whitespace-separated tokens.
         `float` — tokens compared as numbers with an absolute tolerance of 1e-6; non-numeric tokens must match exactly.
+        `none` — no comparison at all: a run that finishes cleanly is accepted, for callers that grade
+        outside the engine and must not be told `wrong_answer` for output nobody compared.
 
     Verdict:
       type: string
@@ -182,10 +185,16 @@ components:
           default: full
           description: |
             How much of each test's output the VERDICT event, the event log and the
-            webhook carry. `full` includes stdout and stderr in full (up to 8 MB per
-            test) beside the 256-byte previews. `preview` keeps only the previews and
-            `none` drops all output text. A large job's full output goes through Redis
-            and every SSE client, so callers that only need verdicts should not ask for it.
+            webhook carry. `full` includes stdout and stderr in full beside the 256-byte
+            previews. `preview` keeps only the previews and `none` drops all output text.
+            A large job's full output goes through Redis and every SSE client, so callers
+            that only need verdicts should not ask for it.
+
+            `full` has one limit: an 8 MiB budget shared across all of a submission's
+            tests. Output past it is cut, and that test carries `output_truncated: true`
+            with its verdict unchanged, because the verdict is the one the comparison
+            produced from the whole output. Read `output_truncated` before treating the
+            text as complete; the submission itself is graded correctly either way.
           example: preview
         stack_limit_kb:
           type: integer

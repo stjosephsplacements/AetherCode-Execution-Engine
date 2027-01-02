@@ -7,11 +7,19 @@ metadata:
   namespace: aethercode
 data:
   AC_DB_SEPARATE_ROLES: "true"
-  AC_WORKERS: "16"             # concurrency budget per worker pod (0 = a quarter of the cores)
+  # 8, not 16: go-judge is a DaemonSet with -parallelism=8 per node, so a worker pod
+  # cannot usefully hold more than eight jobs in flight. Sixteen only counted sixteen
+  # slots busy while eight sat inside the sandbox, which inflates in-flight CPU estimates
+  # and burns the fair-queue budget on waiting. The sandbox is the ceiling per node: two
+  # worker pods on one node still share those eight slots, so scale by adding nodes (or
+  # raising go-judge's parallelism with the node's size) rather than by raising this.
+  AC_WORKERS: "8"
   # Outstanding estimated 100 ms CPU units per tier, including in-flight jobs.
   AC_FAIR_QUEUE_MAX_UNITS: "64000"
   AC_COMPILE_CACHE_MAX_MB: "512"
-  AC_PREWARM: "16"
+  # Matches AC_WORKERS and the sandbox parallelism: prewarming more compilers than that
+  # just queues them behind the same eight sandbox slots.
+  AC_PREWARM: "8"
   AC_DEBUG_PORT: "6060"
   # /metrics, /livez, /readyz are bound to the pod IP so Prometheus and the kubelet can
   # reach them; networkpolicy.yaml restricts 6060 to Prometheus (the kubelet is exempt).
