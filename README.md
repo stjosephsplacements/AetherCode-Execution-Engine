@@ -157,6 +157,10 @@ deliberately exposed listener and configure its authentication first. With OIDC 
 execution requires credentials unless `AC_ALLOW_UNAUTH=true` is explicitly set. The local
 `.env.example` enables anonymous access. Set `AC_ALLOW_UNAUTH=false` when enabling OIDC.
 The Rust engine also supports service-key-only access with `AC_API_KEY` set and OIDC disabled.
+Set `AC_API_KEY_ID` alongside it, to a stable name for that key: idempotency and the key's
+read access are scoped by it, so naming the key is what lets you rotate `AC_API_KEY` without
+every in-flight job losing its owner and every retry creating a second submission. Without an
+id the principal is the key's digest, which changes with the key.
 Use one active evaluator per database during a Go-to-Rust cutover.
 
 
