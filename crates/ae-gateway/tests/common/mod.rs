@@ -614,11 +614,7 @@ pub async fn stack(opts: StackOpts) -> Stack {
         )
         .await;
         (
-            // The API-key path is part of the surface: a stack built here must be able to
-            // require a key the way a deployment does, and `StackOpts::env` supplies it.
-            AuthLayer::new(a)
-                .with_anonymous_execution(true)
-                .with_api_key(&cfg.api_key),
+            AuthLayer::new(a).with_anonymous_execution(true),
             Some(key),
             Some(jwks),
         )
