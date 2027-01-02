@@ -65,21 +65,28 @@ async fn open(url: &str, min: usize, max: usize) -> Result<PgPool> {
         ]))
         .await?;
     // A pool larger than the server allows is not a bigger pool, it is a queue of connect
-    // attempts that fail: every process adds its own, and the server's `max_connections`
-    // (100 by default) is the real ceiling. Say so once at boot rather than leaving it to be
-    // discovered as acquire timeouts under load.
+    // attempts that fail: every process opens its own, and the server's `max_connections`
+    // (100 by default) is the real ceiling. The load pass found this the expensive way. Two
+    // processes configured for 128 connections each, against a server allowing 100, lost 856 of
+    // the 10,494 submissions the gateway had accepted: the gateway's own acquire timed out and
+    // answered 500, the workers could not claim what had been accepted, the reaper could not
+    // re-enqueue, and the lease reaper marked the leftovers failed. Raising the server's limit
+    // to 300 in the same run took the losses to zero, so the number was the bug. Refusing to
+    // start beats discovering it as acquire timeouts under load.
     if let Ok(server_max) = sqlx::query_scalar::<_, i32>("SHOW max_connections")
         .fetch_one(&pool)
         .await
     {
         if i64::try_from(max).unwrap_or(i64::MAX) >= i64::from(server_max) {
-            tracing::warn!(
-                pool_max_connections = max,
-                server_max_connections = server_max,
-                "AC_DB_MAX_CONNS is not smaller than the server's max_connections; every process \
-                 opens its own pool, so the server will refuse connections and callers will see \
-                 acquire timeouts"
-            );
+            return Err(crate::Error::Value(format!(
+                "AC_DB_MAX_CONNS is {max} but the server's max_connections is {server_max}. This \
+                 process alone asks for more connections than the database will ever have, and a \
+                 deployment runs at least two processes that each open their own pool, so the \
+                 arithmetic is {max} x processes against {server_max}. The server refuses the \
+                 excess, callers see acquire timeouts, and accepted submissions are lost. Set \
+                 AC_DB_MAX_CONNS to at most {server_max} divided by the number of processes \
+                 sharing this database, or raise max_connections."
+            )));
         }
     }
     Ok(pool)
